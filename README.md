@@ -1,19 +1,19 @@
 # Espforge
 
-A scaffolding++ tool: start with a `.espf` file and a simple `src/app.rs`, and it
-generates an esp32 `no_std` esp-hal based rust project with the boilerplate taken
-care of for you.
+A scaffolding++ tool: start with a `.espf.txt` file and a simple `src/app.rs`, and it
+generates an esp32 `no_std` esp-hal based rust project with the tedious boilerplate taken
+care of.
 
 ## Features
 - instead of esphome style yaml, use a custom format that combines markdown headers
-  with xml self-closing tags (see espf file format https://github.com/mohankumargupta/espf)
+  with xml self-closing tags (see espf file format https://github.com/mohankumargupta/espforge/tree/main/docs/003-espf-file-format.md)
 - Pre-built components and devices that sit on top of esphal https://github.com/esp-rs/esp-hal
 - Supports both bare-metal blocking execution and async execution using the embassy framework.
 - Wokwi integration and working examples
 
 ## Essence of espforge - blink example
 
-Given blink.espf
+Given blink.espf.txt
 
 ```xml
 ====================
@@ -52,34 +52,84 @@ pub fn forever(ctx: &mut Context) {
 when you run
 
 ```sh
-espforge build blink.espf
+espforge build
 ```
 
-then you should have an esp32 no_std rust project ready to upload. `espforge build` writes the
-project to `build/` (change it with `--out`) and compiles it.
+then you should have an esp32 no_std rust project ready to go.
 
-`build/` is disposable output: everything in it is rewritten on every build, so you can
-delete it (or `.gitignore` it) at any time. Everything you control lives next to the
-`.espf` instead: `src/app.rs`, `diagram.json` / `wokwi.toml`, `partitions.csv`,
-`rust-toolchain.toml`, `.cargo/*.toml`, and `Cargo.extra.toml` (extra `[dependencies]`,
-`[patch]`, `[profile]` and `[lints]` merged into the generated manifest).
+## How `espforge` Works
 
-Values that do not belong in the spec — Wi-Fi credentials, a bench-specific pin — can be
-written as `env:NAME` in any attribute. `espforge` replaces them with `NAME` from
-`substitutions.env` beside the `.espf`, or from the process environment (which wins), and
-reports a missing name at the attribute instead of failing later inside `cargo`.
-`substitutions.env` is git-ignored rather than copied into `build/`; `espforge new` starts
-one with a commented example. See [research/09-substitutions.md](research/09-substitutions.md).
+```text
+  YOUR PROJECT (Source of Truth)                ESPFORGE PIPELINE                GENERATED CRATE (Disposable)
+  ──────────────────────────────                ─────────────────                ────────────────────────────
+  project.espf / *.espf.txt  ───┐                                           ┌──► build/Cargo.toml
+  src/app.rs (or app/rust/)  ───┼──► parse ─► check ─► lower ─► emit ───────┼──► build/src/generated.rs
+  substitutions.env          ───┤     (espf)  (chips,   (pins,   (rust,     ├──► build/src/bin/main.rs
+  drivers/*.kdl              ───┤              buses,    modes,   cargo,    ├──► build/src/app.rs
+  Cargo.extra.toml / overlays───┘              traits)   ota)     wokwi)    └──► build/diagram.json & wokwi.toml
+```
+
+- **You own** your `.espf` spec, `src/app.rs`, `substitutions.env`, `drivers/`, and any overlay files (`Cargo.extra.toml`, `diagram.json`, `partitions.csv`).
+- **`espforge` owns `build/`**—it is regenerated cleanly on every `espforge gen` or `espforge build` and can be deleted or git-ignored at any time.
+
+---
+
+## User Project Structure
+
+A minimal project needs only two files (`.espf`/`.espf.txt` and `src/app.rs`). Optional files next to the spec customize Cargo, Wokwi, partitions, secrets, and external drivers:
+
+```text
+my-esp-app/
+│
+├── REQUIRED
+│   ├── my-esp-app.espf          # Hardware spec (or *.espf.txt)
+│   └── src/
+│       └── app.rs               # setup() and forever() (or app/rust/app.rs)
+│
+├── OPTIONAL: SECRETS & DRIVERS
+│   ├── substitutions.env        # Key=value pairs for env:NAME attributes (never copied to build/)
+│   ├── drivers/                 # Local v2 driver manifests (*.kdl)
+│   └── .espforge/
+│       └── drivers.lock         # SHA-256 lockfile for local and cached drivers
+│
+├── OPTIONAL: BUILD & TOOLCHAIN OVERLAYS (layered over generated defaults)
+│   ├── Cargo.extra.toml         # Merged into build/Cargo.toml (dependencies, patch, lints, profiles)
+│   ├── partitions.csv           # Custom flash partition table (auto-passed to espflash)
+│   ├── rust-toolchain.toml      # Custom Rust toolchain channel/targets
+│   └── .cargo/
+│       ├── config.toml          # Custom runner / rustflags
+│       └── esp-config.toml      # Custom ESP_LOG / [env] config (or ./esp-config.toml)
+│
+├── OPTIONAL: WOKWI SIMULATION OVERLAYS
+│   ├── diagram.json             # Custom circuit ({{ board }}, {{ serialMonitor }}, {{ <id>.pin }})
+│   ├── wokwi.toml               # Custom Wokwi config
+│   ├── chip.json / chip.wasm    # Custom Wokwi chip binary (+ chip/ Zig sources if enabled)
+│
+└── GENERATED (disposable — do not edit)
+    └── build/                   # Output directory (--out <dir> to change)
+        ├── Cargo.toml
+        ├── build.rs
+        ├── rust-toolchain.toml
+        ├── diagram.json / wokwi.toml / partitions.csv
+        ├── README.txt
+        ├── .cargo/{config.toml, esp-config.toml}
+        ├── .espforge/source.espf.txt
+        └── src/{app.rs, generated.rs, lib.rs, bin/main.rs}
+```
+
+> **Path discovery rules:** When you run `espforge check`, `gen`, or `build` with no path argument, `espforge` looks for the single `.espf` or `.espf.txt` file in the current directory, and looks for app logic at `src/app.rs` first, then `app/rust/app.rs`.
+
+---
 
 If you want to see the examples in this repo in action, click [here](https://github.com/mohankumargupta/espforge_wokwi)
 
-If you want to see what is the generated rust no_std examples look like,
+If you want to see the generated rust no_std examples look like,
 click [here](https://github.com/mohankumargupta/espforge-extras/tree/main/espforge-examples-generated)
 
 ## Drivers(advanced)
 
 Bundled drivers live in `espforge-drivers/manifests/<tag>.kdl`; a project can
-add its own under `drivers/`, or fetch one and keep it in the cache:
+add its own under `drivers/`:
 
 ```sh
 espforge driver add drivers/my_sensor.kdl
@@ -88,7 +138,6 @@ espforge driver add git+https://example.com/my_sensor#<commit>
 espforge driver add my_sensor@0.1.0 --registry https://example.com/index.json
 espforge driver list
 espforge driver verify
-espforge driver migrate old_driver.kdl --write
 ```
 see https://github.com/mohankumargupta/espforge-building-blocks for working examples
 
