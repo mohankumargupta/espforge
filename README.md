@@ -5,11 +5,12 @@ generates an esp32 `no_std` esp-hal based rust project with the tedious boilerpl
 care of.
 
 ## Features
-- instead of esphome style yaml, use a custom format that combines markdown headers
+- inspired by esphome yaml, using a custom format that combines markdown headers
   with xml self-closing tags (see espf file format https://github.com/mohankumargupta/espforge/tree/main/docs/003-espf-file-format.md)
 - Pre-built components and devices that sit on top of esphal https://github.com/esp-rs/esp-hal
 - Supports both bare-metal blocking execution and async execution using the embassy framework.
 - Wokwi integration and working examples
+- extend support for external drivers without changing espforge
 
 ## Essence of espforge - blink example
 
