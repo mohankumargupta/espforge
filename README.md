@@ -5,7 +5,8 @@ generates an esp32 `no_std` esp-hal based rust project with the tedious boilerpl
 care of.
 
 ## Features
-- inspired by esphome yaml, using a custom format that combines markdown headers
+- using spec inspired by esphome yaml, avoid boilerplate by
+writing custom format that combines markdown headers
   with xml self-closing tags (see espf file format https://github.com/mohankumargupta/espforge/tree/main/docs/003-espf-file-format.md)
 - Pre-built components and devices that sit on top of esphal https://github.com/esp-rs/esp-hal
 - Supports both bare-metal blocking execution and async execution using the embassy framework.
@@ -57,6 +58,9 @@ espforge build
 ```
 
 then you should have an esp32 no_std rust project ready to go.
+
+If you want to see the examples in this repo in action, or see the generated code, 
+click [here](https://github.com/mohankumargupta/espforge-extras)
 
 ## How `espforge` Works
 
@@ -121,11 +125,6 @@ my-esp-app/
 > **Path discovery rules:** When you run `espforge check`, `gen`, or `build` with no path argument, `espforge` looks for the single `.espf` or `.espf.txt` file in the current directory, and looks for app logic at `src/app.rs` first, then `app/rust/app.rs`.
 
 ---
-
-If you want to see the examples in this repo in action, click [here](https://github.com/mohankumargupta/espforge_wokwi)
-
-If you want to see the generated rust no_std examples look like,
-click [here](https://github.com/mohankumargupta/espforge-extras/tree/main/espforge-examples-generated)
 
 ## Drivers(advanced)
 
