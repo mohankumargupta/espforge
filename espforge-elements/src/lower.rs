@@ -2111,6 +2111,7 @@ driver "rmt_async" {
             ]
         );
         assert_eq!(oled.driver.feature, "ssd1306");
+        assert!(!oled.driver.external, "a bundled feature implements it");
         assert_eq!(board.driver_features(), ["ssd1306"]);
         assert_eq!(board.driver_deps(), ["embedded-graphics"]);
     }
@@ -2425,13 +2426,7 @@ driver "touch" {
         };
         assert_eq!(air.tag, "sht31");
         assert!(air.driver.feature.is_empty(), "no bundled feature");
-        assert_eq!(
-            air.driver
-                .package
-                .as_ref()
-                .map(|package| package.package.as_str()),
-            Some("embedded-sht3x")
-        );
+        assert!(air.driver.external, "an external crate implements it");
         assert!(
             board.driver_features().is_empty(),
             "a project using it names no espforge-drivers feature"
@@ -2615,8 +2610,7 @@ driver "touch" {
                     async_new: None,
                     async_awaits: true,
                     async_feature: None,
-                    package: None,
-                    expose: Vec::new(),
+                    external: false,
                     dependencies: Vec::new(),
                     manifest: None,
                 },

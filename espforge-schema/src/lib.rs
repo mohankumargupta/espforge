@@ -153,11 +153,10 @@ pub struct Element {
     /// its network provider, config fields and arguments rather than its own
     /// Rust file.
     pub service_recipe: Option<ServiceRecipe>,
-    /// The `crate` block, when this element is an external driver package
-    /// rather than one the bundled `espforge-drivers` umbrella implements.
-    pub package: Option<PackageRef>,
-    /// Crates whose traits the driver's types expose to app code.
-    pub expose: Vec<Expose>,
+    /// The crate whose type this driver's codegen names, when an external
+    /// package implements it rather than the bundled `espforge-drivers`
+    /// umbrella. `None` for a bundled feature driver.
+    pub implementation: Option<Dependency>,
     /// Every crate the manifest names, in declaration order.
     ///
     /// A v2 `driver` fills this from its `dependency` blocks; a v1 `element`
@@ -231,38 +230,6 @@ impl Dependency {
             "git"
         } else {
             "version"
-        }
-    }
-
-    /// The v1 `crate` block, converted to the one dependency shape.
-    pub fn from_package(package: &PackageRef) -> Self {
-        Self {
-            package: package.package.clone(),
-            version: package.version.clone(),
-            path: package.path.clone(),
-            git: package.git.clone(),
-            rev: package.rev.clone(),
-            features: package.features.clone(),
-            async_features: Vec::new(),
-            async_default_features: None,
-            default_features: true,
-            modes_are_exclusive: false,
-        }
-    }
-
-    /// One v1 `expose` block: a version-only crate.
-    pub fn from_expose(expose: &Expose) -> Self {
-        Self {
-            package: expose.package.clone(),
-            version: expose.version.clone(),
-            path: None,
-            git: None,
-            rev: None,
-            features: Vec::new(),
-            async_features: Vec::new(),
-            async_default_features: None,
-            default_features: true,
-            modes_are_exclusive: false,
         }
     }
 
@@ -340,49 +307,6 @@ impl Dependency {
             self.default_features = default_features;
         }
     }
-}
-
-/// The `crate` block of an external driver element: which Rust crate
-/// implements it, and where that crate comes from.
-///
-/// Exactly one of `version`, `path` or `git` (with `rev`) names the source, so
-/// the generated `Cargo.toml` line is never ambiguous. A bundled element has no
-/// `crate` block and keeps using the `espforge-drivers` feature instead.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PackageRef {
-    /// The crate name, as it appears in the generated `Cargo.toml`.
-    pub package: String,
-    /// A crates.io version.
-    pub version: Option<String>,
-    /// A path to a directory containing the crate, relative to the manifest.
-    pub path: Option<String>,
-    /// A git repository URL.
-    pub git: Option<String>,
-    /// The revision `git` is pinned to.
-    pub rev: Option<String>,
-    /// Features to switch on for the dependency.
-    pub features: Vec<String>,
-}
-
-impl PackageRef {
-    /// Which of `version`, `path` or `git` names the source.
-    pub fn source(&self) -> &'static str {
-        if self.path.is_some() {
-            "path"
-        } else if self.git.is_some() {
-            "git"
-        } else {
-            "version"
-        }
-    }
-}
-
-/// One `expose` block: a crate the driver's public types come from, which the
-/// generated project must name so app code can implement its traits.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Expose {
-    pub package: String,
-    pub version: Option<String>,
 }
 
 /// The `recipe` child of a `# devices` element: how to build it from an id,
@@ -1562,16 +1486,17 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
         .and_then(|node| parse_device_recipe(node, &tag, &section_name, &attrs, errors));
     let service_recipe = service_recipe_node
         .and_then(|node| parse_service_recipe(node, &tag, &section_name, &attrs, errors));
-    let package = package_node.and_then(|node| parse_package(node, &tag, &section_name, errors));
-    let expose: Vec<Expose> = expose_nodes
+    let implementation =
+        package_node.and_then(|node| parse_package(node, &tag, &section_name, errors));
+    let expose: Vec<Dependency> = expose_nodes
         .iter()
         .filter_map(|node| parse_expose(node, errors))
         .collect();
     let mut dependencies: Vec<Dependency> = Vec::new();
-    if let Some(package) = &package {
-        dependencies.push(Dependency::from_package(package));
+    if let Some(implementation) = &implementation {
+        dependencies.push(implementation.clone());
     }
-    dependencies.extend(expose.iter().map(Dependency::from_expose));
+    dependencies.extend(expose.iter().cloned());
     if let Some(recipe) = &device_recipe {
         for dep in &recipe.deps {
             if !dependencies.iter().any(|known| &known.package == dep) {
@@ -1590,7 +1515,7 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
             }
         }
     }
-    if (package.is_some() || !expose.is_empty()) && device_recipe.is_none() {
+    if (implementation.is_some() || !expose.is_empty()) && device_recipe.is_none() {
         errors.push(err(
             span.clone(),
             format!("`{tag}` names a crate but has no `device_recipe`"),
@@ -1625,8 +1550,7 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
         recipe,
         device_recipe,
         service_recipe,
-        package,
-        expose,
+        implementation,
         dependencies,
         format: Format::V1,
         source: None,
@@ -1634,7 +1558,8 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
     });
 }
 
-/// Parse the `crate` block of an external driver element.
+/// Parse the `crate` block of an external driver element as the dependency
+/// that implements it.
 ///
 /// The block is data the generated `Cargo.toml` copies: a package name and
 /// exactly one source (`version`, `path`, or `git` + `rev`), plus features.
@@ -1645,7 +1570,7 @@ fn parse_package(
     tag: &str,
     section: &str,
     errors: &mut Vec<SchemaError>,
-) -> Option<PackageRef> {
+) -> Option<Dependency> {
     let span = node_range(node);
     if section != "devices" {
         errors.push(err(
@@ -1731,18 +1656,22 @@ fn parse_package(
         }
     }
 
-    Some(PackageRef {
+    Some(Dependency {
         package,
         version,
         path,
         git,
         rev,
         features,
+        async_features: Vec::new(),
+        async_default_features: None,
+        default_features: true,
+        modes_are_exclusive: false,
     })
 }
 
 /// Parse one `expose` block: a crate the driver's public API comes from.
-fn parse_expose(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Expose> {
+fn parse_expose(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Dependency> {
     let span = node_range(node);
     let mut names = positional_strings(node, errors);
     if names.is_empty() {
@@ -1764,7 +1693,18 @@ fn parse_expose(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Expose>
             ));
         }
     }
-    Some(Expose { package, version })
+    Some(Dependency {
+        package,
+        version,
+        path: None,
+        git: None,
+        rev: None,
+        features: Vec::new(),
+        async_features: Vec::new(),
+        async_default_features: None,
+        default_features: true,
+        modes_are_exclusive: false,
+    })
 }
 
 /// Parse and validate the `recipe` child of an element.

@@ -325,9 +325,9 @@ mod tests {
         assert_eq!(recipe.address_allowed, Some((0x44, 0x45)));
         assert_eq!(
             sht31
-                .package
+                .implementation
                 .as_ref()
-                .map(|package| package.package.as_str()),
+                .map(|dependency| dependency.package.as_str()),
             Some("embedded-sht3x"),
             "the implementation crate is the external one"
         );
@@ -397,9 +397,9 @@ mod tests {
         assert_eq!(recipe.address, espforge_schema::AddressNeed::None);
         assert_eq!(
             mhz19b
-                .package
+                .implementation
                 .as_ref()
-                .map(|package| package.package.as_str()),
+                .map(|dependency| dependency.package.as_str()),
             Some("edrv-mhz19"),
             "the implementation crate is the external one"
         );

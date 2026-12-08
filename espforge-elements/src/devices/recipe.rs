@@ -664,8 +664,7 @@ fn lower_recipe<'s>(
         async_new,
         async_awaits: recipe.async_mode.awaits,
         async_feature: recipe.async_mode.feature.clone(),
-        package: element.package.clone(),
-        expose: element.expose.clone(),
+        external: element.implementation.is_some(),
         dependencies: if recipe.dependencies.is_empty() {
             element.dependencies.clone()
         } else {

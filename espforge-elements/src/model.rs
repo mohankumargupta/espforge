@@ -1326,11 +1326,10 @@ pub struct Driver {
     pub async_awaits: bool,
     /// The `espforge-drivers` feature the async type needs.
     pub async_feature: Option<String>,
-    /// The external crate implementing this driver, when its manifest declares
-    /// a `crate` block. `None` means the bundled `espforge-drivers` feature.
-    pub package: Option<espforge_schema::PackageRef>,
-    /// Crates the driver's public types come from (`embedded-graphics`).
-    pub expose: Vec<espforge_schema::Expose>,
+    /// Whether an external crate implements this driver rather than the
+    /// bundled `espforge-drivers` feature. Its error type is then a foreign
+    /// one, so a constructor failure reports as `Init`.
+    pub external: bool,
     /// Every crate the manifest names, including the implementation package.
     /// The emitter writes one deduplicated line per package.
     pub dependencies: Vec<espforge_schema::Dependency>,
@@ -1541,7 +1540,7 @@ impl crate::element::Lowered for PinsDevice {
         let device = Literal::string(id.raw.as_str());
         let fail = if !driver.fallible {
             quote! {}
-        } else if driver.package.is_some() {
+        } else if driver.external {
             quote! {
                 .map_err(|_| espforge_runtime::DeviceError {
                     device: #device,
@@ -1802,7 +1801,7 @@ impl crate::element::Lowered for BusDevice {
         let device = Literal::string(id.raw.as_str());
         let fail = if !driver.fallible {
             quote! {}
-        } else if driver.package.is_some() {
+        } else if driver.external {
             quote! {
                 .map_err(|_| espforge_runtime::DeviceError {
                     device: #device,
@@ -2210,7 +2209,7 @@ impl Board {
                 let driver = device.driver()?;
                 // An external package names its own crate in `Cargo.toml`; its
                 // feature belongs to that crate, not to `espforge-drivers`.
-                if driver.package.is_some() {
+                if driver.external {
                     return None;
                 }
                 Some(if self.device_is_async(device) {
@@ -2310,32 +2309,12 @@ impl Board {
             })
     }
 
-    /// The external driver packages this board uses, one per package name.
-    ///
-    /// Two devices from one crate share one dependency line, so
-    /// `Cargo.toml` names each package once.
-    pub fn driver_packages(&self) -> Vec<&espforge_schema::PackageRef> {
-        self.devices
-            .iter()
-            .filter_map(Device::driver)
-            .filter_map(|driver| driver.package.as_ref())
-            .fold(Vec::new(), |mut out, package| {
-                if !out
-                    .iter()
-                    .any(|known: &&espforge_schema::PackageRef| known.package == package.package)
-                {
-                    out.push(package);
-                }
-                out
-            })
-    }
-
     /// Every dependency the board's drivers name, deduplicated by package.
     ///
-    /// A v2 manifest names its full dependency set; a v1 element is converted
-    /// from `crate`, `expose` and the bundled `deps` list. Two drivers naming
-    /// one package with different sources are refused here, with both manifest
-    /// paths, rather than letting Cargo silently pick one.
+    /// A driver manifest names its full dependency set; a bundled manifest
+    /// falls back to its `deps` list. Two drivers naming one package with
+    /// different sources are refused here, with both manifest paths, rather
+    /// than letting Cargo silently pick one.
     pub fn driver_dependencies(&self) -> Result<Vec<espforge_schema::Dependency>, String> {
         let mut out: Vec<espforge_schema::Dependency> = Vec::new();
         let mut from: std::collections::BTreeMap<String, String> =
@@ -2346,15 +2325,6 @@ impl Board {
             };
             let mut dependencies = driver.dependencies.clone();
             if dependencies.is_empty() {
-                if let Some(package) = &driver.package {
-                    dependencies.push(espforge_schema::Dependency::from_package(package));
-                }
-                dependencies.extend(
-                    driver
-                        .expose
-                        .iter()
-                        .map(espforge_schema::Dependency::from_expose),
-                );
                 for dep in &driver.deps {
                     if !dependencies.iter().any(|known| &known.package == dep) {
                         dependencies.push(espforge_schema::Dependency {
@@ -2425,22 +2395,6 @@ impl Board {
         Ok(out)
     }
 
-    /// The crates the board's drivers expose to app code, one per name.
-    pub fn expose_deps(&self) -> Vec<&espforge_schema::Expose> {
-        self.devices
-            .iter()
-            .filter_map(Device::driver)
-            .flat_map(|driver| driver.expose.iter())
-            .fold(Vec::new(), |mut out, expose| {
-                if !out
-                    .iter()
-                    .any(|known: &&espforge_schema::Expose| known.package == expose.package)
-                {
-                    out.push(expose);
-                }
-                out
-            })
-    }
 }
 
 /// The control line a deferred factory or a `then` step builds from the

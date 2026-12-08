@@ -1,0 +1,27 @@
+After inspecting https://github.com/tangency-labs/solidcraft (including its AGENTS.md[1], docs/architecture.md[2], docs/book/src/dev/schemas.md[3], CONTRIBUTING.md[4], glossary.md[5], and plugin architecture[6]), there are several deeper, building-block lessons from SolidCraft that directly explain and resolve the structural friction in espforge 0.9.4.
+
+Below is what stands out in the live SolidCraft repo, followed by an updated apply-solidcraft-principles-espforge.md tailored to your exact codebase.
+
+Key Takeaways from tangency-labs/solidcraft
+
+Strict Layer Ladder (L0–L5 + shared + apps) enforced by cargo xtask layers[1][2]:
+
+L0 (geom, kernel-api) defines pure domain primitives and an abstract trait interface[2].
+L1 (crates/kernel) is the only adapter touching the underlying kernel (truck / solidcore)[1][2].
+L2 (doc) holds parameters, expressions, and evaluation[2].
+L4 (engine) holds the session and command registry[2].
+In espforge today: espforge-elements mixes L2 (lowering/resource graph) with L1/L3 Rust code emission (quote!, esp_hal::*, unsafe { clone_unchecked() } inside bus_emit.rs, raw_bus.rs, model.rs, devices/pin.rs), and depends directly on espforge-drivers (which is both a host manifest bundle and a target no_std crate).
+checked! + #[schemars(deny_unknown_fields)] + Doc Comments as Schema Docs (schemas.md)[3]:
+
+Every command declares a typed Contract (Params) and Reply (Result)[3].
+Unknown keys are rejected (deny_unknown_fields), doc comments on struct fields are the schema documentation, and coverage_tests.rs verifies both schema presence and that checked! actually wraps the handler[3].
+Hostile Input / Crash-Safety Rule (AGENTS.md)[1]:
+
+"Never crash: no unwrap/expect/panic/unsafe outside tests; errors use Result; input is hostile: clippy -D warnings, hostile_params_never_panic."[1]
+In espforge today: dynamic_attrs.rs + devices/recipe.rs + model.rs still rely on .unwrap_or(0), .expect(...), panic!(...), and val_offset + val.len() span math that breaks after env:NAME substitution.
+Inert Inspection & Explicit Trust Boundary for External Extensions (Plugins in README.md)[6]:
+
+plugin.inspect reads a package inertly and returns declared commands, limits, and a content-addressed approval SHA-256; plugin.run only runs with that exact hash and explicit permission scopes[6].
+Ubiquitous Language (glossary.md + docs/compatibility.md)[5]:
+
+"One idea, one term / One term, one idea" across IDs, keys, diagnostics, and docs, with legacy spellings kept strictly as documented aliases[5].

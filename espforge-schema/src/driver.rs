@@ -556,26 +556,13 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
         transport.kind = kind.clone();
     }
 
-    // v1 compatibility fields: `package` is the implementation crate, `expose`
-    // the auxiliary ones. The emitter reads `dependencies` first; the pair is
-    // kept so path resolution and lock v1 readers see the same shape.
-    let package = if recipe.feature.is_empty() {
+    // The crate whose type the codegen names, when no bundled feature
+    // implements the driver.
+    let implementation = if recipe.feature.is_empty() {
         implementation_dependency(&recipe, &dependencies)
     } else {
         None
     };
-    let expose: Vec<Expose> = dependencies
-        .iter()
-        .filter(|dependency| {
-            package
-                .as_ref()
-                .is_none_or(|package| package.package != dependency.package)
-        })
-        .map(|dependency| Expose {
-            package: dependency.package.clone(),
-            version: dependency.version.clone(),
-        })
-        .collect();
 
     schema.elements.push(Element {
         tag,
@@ -589,8 +576,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
         recipe: None,
         device_recipe: Some(recipe),
         service_recipe: None,
-        package,
-        expose,
+        implementation,
         dependencies,
         format: Format::V2,
         source: None,
@@ -888,7 +874,7 @@ fn add_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
 fn implementation_dependency(
     recipe: &DeviceRecipe,
     dependencies: &[Dependency],
-) -> Option<PackageRef> {
+) -> Option<Dependency> {
     let type_root = recipe.ty.split("::").next().unwrap_or_default().to_string();
     let normalized = |name: &str| name.replace('-', "_");
     let chosen = dependencies
@@ -900,14 +886,7 @@ fn implementation_dependency(
                 .find(|dependency| dependency.path.is_some() || dependency.git.is_some())
         })
         .or_else(|| dependencies.first())?;
-    Some(PackageRef {
-        package: chosen.package.clone(),
-        version: chosen.version.clone(),
-        path: chosen.path.clone(),
-        git: chosen.git.clone(),
-        rev: chosen.rev.clone(),
-        features: chosen.features.clone(),
-    })
+    Some(chosen.clone())
 }
 
 // ------------------------------------------------------------------- blocks

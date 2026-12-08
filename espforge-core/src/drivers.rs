@@ -275,6 +275,17 @@ pub struct LockCrate {
     pub path: Option<String>,
 }
 
+impl LockCrate {
+    /// The lock's crate half for the dependency that implements a driver.
+    fn from_dependency(dependency: &espforge_schema::Dependency) -> Self {
+        Self {
+            package: dependency.package.clone(),
+            version: dependency.version.clone(),
+            path: dependency.path.clone(),
+        }
+    }
+}
+
 /// The metadata written beside a cache entry.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct SourceMeta {
@@ -394,11 +405,7 @@ fn lock_entry(element: &Element, file: &Manifest) -> LockEntry {
                 payload_sha256: meta.payload_sha256,
                 dependencies,
                 cache_path: Some(file.path.clone()),
-                krate: element.package.as_ref().map(|package| LockCrate {
-                    package: package.package.clone(),
-                    version: package.version.clone(),
-                    path: package.path.clone(),
-                }),
+                krate: element.implementation.as_ref().map(LockCrate::from_dependency),
                 package_sha256: None,
             };
         }
@@ -416,11 +423,7 @@ fn lock_entry(element: &Element, file: &Manifest) -> LockEntry {
         source: file.path.display().to_string(),
         manifest_sha256: sha256_hex(file.text.as_bytes()),
         dependencies,
-        krate: element.package.as_ref().map(|package| LockCrate {
-            package: package.package.clone(),
-            version: package.version.clone(),
-            path: package.path.clone(),
-        }),
+        krate: element.implementation.as_ref().map(LockCrate::from_dependency),
         ..LockEntry::default()
     }
 }
@@ -563,12 +566,6 @@ pub fn resolve_package_paths(board: &mut Board, project_dir: &Path) -> Result<()
             let resolved = resolve_one(&base, &allowed, tag, &dependency.package, &path)?;
             dependency.path = Some(resolved);
         }
-        if let Some(package) = &mut driver.package
-            && let Some(path) = package.path.clone()
-        {
-            let resolved = resolve_one(&base, &allowed, tag, &package.package, &path)?;
-            package.path = Some(resolved);
-        }
     }
     Ok(())
 }
@@ -670,19 +667,15 @@ pub fn add(project_dir: &Path, manifest: &Path, local: bool) -> Result<String, S
                     path: dependency.path.clone(),
                 })
                 .collect(),
-            krate: element.package.as_ref().map(|package| LockCrate {
-                package: package.package.clone(),
-                version: package.version.clone(),
-                path: package.path.clone(),
-            }),
+            krate: element.implementation.as_ref().map(LockCrate::from_dependency),
             ..LockEntry::default()
         },
     );
     write_lock(project_dir, &lock)?;
     let crate_name = element
-        .package
+        .implementation
         .as_ref()
-        .map(|package| package.package.as_str())
+        .map(|dependency| dependency.package.as_str())
         .unwrap_or("espforge-drivers");
     Ok(format!(
         "added `<{tag}>` from '{}' -> {} (sha256 {})",
@@ -928,11 +921,7 @@ fn install_cache(
                 })
                 .collect(),
             cache_path: Some(manifest_path.clone()),
-            krate: element.package.as_ref().map(|package| LockCrate {
-                package: package.package.clone(),
-                version: package.version.clone(),
-                path: package.path.clone(),
-            }),
+            krate: element.implementation.as_ref().map(LockCrate::from_dependency),
             package_sha256: None,
         },
     );
@@ -1086,11 +1075,7 @@ pub fn update(
                             path: dependency.path.clone(),
                         })
                         .collect();
-                    entry.krate = element.package.as_ref().map(|package| LockCrate {
-                        package: package.package.clone(),
-                        version: package.version.clone(),
-                        path: package.path.clone(),
-                    });
+                    entry.krate = element.implementation.as_ref().map(LockCrate::from_dependency);
                     entry.manifest_sha256.clone()
                 };
                 write_lock(project_dir, &lock)?;
@@ -1243,30 +1228,30 @@ fn migrate_element(element: &Element) -> Result<String, String> {
     }
     out.push_str(&format!("    category \"{}\"\n", escape(&recipe.kind)));
 
-    if let Some(package) = &element.package {
-        out.push_str(&format!("    dependency \"{}\" {{\n", package.package));
-        if let Some(version) = &package.version {
+    if let Some(implementation) = &element.implementation {
+        out.push_str(&format!("    dependency \"{}\" {{\n", implementation.package));
+        if let Some(version) = &implementation.version {
             out.push_str(&format!("        version \"{}\"\n", escape(version)));
         }
-        if let Some(path) = &package.path {
+        if let Some(path) = &implementation.path {
             out.push_str(&format!("        path \"{}\"\n", escape(path)));
         }
-        if let Some(git) = &package.git {
+        if let Some(git) = &implementation.git {
             out.push_str(&format!("        git \"{}\"\n", escape(git)));
         }
-        if let Some(rev) = &package.rev {
+        if let Some(rev) = &implementation.rev {
             out.push_str(&format!("        rev \"{}\"\n", escape(rev)));
         }
-        if !package.features.is_empty() {
+        if !implementation.features.is_empty() {
             out.push_str("        features ");
-            for feature in &package.features {
+            for feature in &implementation.features {
                 out.push_str(&format!("\"{}\" ", escape(feature)));
             }
             out.push('\n');
         }
         out.push_str("    }\n");
     }
-    if element.package.is_none() {
+    if element.implementation.is_none() {
         for dependency in &element.dependencies {
             if dependency.package == "espforge-drivers" {
                 continue;
@@ -1289,7 +1274,7 @@ fn migrate_element(element: &Element) -> Result<String, String> {
         }
     } else {
         for dependency in &element.dependencies {
-            if Some(&dependency.package) == element.package.as_ref().map(|p| &p.package) {
+            if Some(&dependency.package) == element.implementation.as_ref().map(|p| &p.package) {
                 continue;
             }
             out.push_str(&format!("    dependency \"{}\" {{\n", dependency.package));
@@ -1637,6 +1622,41 @@ mod tests {
         let problems = verify(Some(&DriversLock::new()), &used).expect_err("missing");
         assert!(problems[0].to_string().contains("DRIVER_LOCK_MISSING"));
         assert!(problems[0].to_string().contains("driver add --local"));
+    }
+
+    /// The lock's crate half names the dependency that implements the driver,
+    /// and a bundled feature driver records no crate at all.
+    #[test]
+    fn a_lock_entry_names_the_implementing_crate() {
+        let file = Manifest {
+            path: PathBuf::from("espforge-drivers/manifests/sht31.kdl"),
+            tier: Tier::Bundled,
+            text: String::new(),
+        };
+        let schema = espforge_schema::load_all(&[
+            espforge_schema::SCHEMA_KDL,
+            include_str!("../../espforge-drivers/manifests/sht31.kdl"),
+        ])
+        .expect("the external manifest loads");
+        assert_eq!(
+            lock_entry(schema.element("sht31").expect("the sensor"), &file).krate,
+            Some(LockCrate {
+                package: "embedded-sht3x".into(),
+                version: Some("0.2.0".into()),
+                path: None,
+            })
+        );
+
+        let schema = espforge_schema::load_all(&[
+            espforge_schema::SCHEMA_KDL,
+            include_str!("../../espforge-drivers/manifests/ssd1306.kdl"),
+        ])
+        .expect("the bundled manifest loads");
+        assert_eq!(
+            lock_entry(schema.element("ssd1306").expect("the display"), &file).krate,
+            None,
+            "a bundled feature records no crate"
+        );
     }
 
     #[test]
