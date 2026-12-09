@@ -464,3 +464,39 @@ green, `just --list` parses.
 `espforge-drivers` (a root-level file would apply to the host crates too, so it
 needs one file per embedded crate), and installing the pre-push hook on
 machines that want it (`just install-hooks`).
+
+### Session 2
+
+**G2.1 legacy macros**
+
+- Deleted `macro_rules! async_device` and `macro_rules! component` from
+  `espforge-emit/src/codegen/rust.rs`, and inverted their two unit assertions
+  into absence checks. `device!` and `signal!` are now the only surface, on
+  both runtimes.
+- Re-blessed all 58 goldens. The diff is `532` deletions and **zero**
+  insertions: 7 lines per blocking golden (`component!`), 14 per embassy
+  golden (`async_device!` + `component!`). No other golden line moved.
+
+**G2.2 `.leak()`**
+
+- `parse_constructor` now builds `allowed` as `Vec<String>`, so
+  `pin_alias(...)` is pushed by value instead of leaked. `validate_placeholders`
+  became generic over `T: AsRef<str>` so the existing `Vec<&str>` call sites
+  (type names, the empty endpoint list) keep working unchanged. No `'static`
+  str is manufactured per parsed pin anymore.
+
+**G2.3 duplicate helpers**
+
+- One `span_of` implementation: `espf::diag::attr_val_span(node, attr)`, built
+  on the existing `attr_span`. `devices::span_of` and `services::span_of` are
+  now one-line wrappers (their call sites are many and read better
+  unqualified), and `services/wifi_station.rs` imports the shared one instead
+  of carrying a fourth copy.
+- One `hex_byte`: `espforge_schema::hex_byte` is now `pub`; the copy in
+  `espforge-elements/src/dynamic_attrs.rs` is deleted and its one call site
+  calls the schema function.
+
+**Verified:** `cargo fmt --all -- --check` 0, `cargo clippy --workspace
+--all-targets` 0 errors / 68 warnings, `cargo test --workspace` green (no
+failures), and `git grep` finds no `macro_rules! async_device`/`component`
+under `espforge/tests/golden`.

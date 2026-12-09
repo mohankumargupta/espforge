@@ -1630,7 +1630,7 @@ pub(crate) fn is_rust_path(text: &str) -> bool {
 }
 
 /// A `0x..` or decimal byte.
-pub(crate) fn hex_byte(text: &str) -> Option<u8> {
+pub fn hex_byte(text: &str) -> Option<u8> {
     match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         Some(hex) => u8::from_str_radix(hex, 16).ok(),
         None => text.parse().ok(),

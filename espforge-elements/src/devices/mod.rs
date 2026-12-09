@@ -29,9 +29,7 @@ use crate::model::{Direction, Ident};
 /// The value span of one attribute on `node`, or the node itself.
 pub(crate) fn span_of(node: &ParsedNode<'_>, attr: &str) -> Range<usize> {
     // (the value span: an auxiliary pin reference is wrong at its value)
-    node.get_attr_spanned(attr)
-        .map(|a| a.val_offset..a.val_offset + a.val.len())
-        .unwrap_or_else(|| node_span(node))
+    espf::diag::attr_val_span(node, attr)
 }
 
 /// A device id that cannot become a Rust identifier.

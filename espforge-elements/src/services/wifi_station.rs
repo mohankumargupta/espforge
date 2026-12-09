@@ -20,6 +20,7 @@ use crate::element::{Element, EmitCx, LowerCx, Lowered, Reported, Section, is_ru
 use crate::generated::wifi_station::{Attrs, Auth};
 use crate::model::{Board, Ident, Service};
 use crate::registry::ELEMENTS;
+use crate::services::span_of;
 
 /// The `<wifi_station>` element.
 pub struct WifiStationElement;
@@ -232,13 +233,6 @@ impl Lowered for WifiStationService {
                 .expect("wifi start failed");
         });
     }
-}
-
-/// The value span of one attribute on `node`, or the node itself.
-fn span_of(node: &ParsedNode<'_>, attr: &str) -> std::ops::Range<usize> {
-    node.get_attr_spanned(attr)
-        .map(|a| a.val_offset..a.val_offset + a.val.len())
-        .unwrap_or_else(|| node_span(node))
 }
 
 /// This element's wording for a schema-level problem.

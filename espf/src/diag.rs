@@ -38,6 +38,14 @@ pub fn attr_span(attr: &crate::context::TagAttribute) -> Range<usize> {
     start..start + attr.val.len()
 }
 
+/// A diagnostic pointing at the value of `attr` on `node`, or at the node
+/// when it has no such attribute.
+pub fn attr_val_span(node: &crate::context::ParsedNode, attr: &str) -> Range<usize> {
+    node.get_attr_spanned(attr)
+        .map(attr_span)
+        .unwrap_or_else(|| node_span(node))
+}
+
 /// A diagnostic pointing at an attribute's key (`<key>="value"`).
 pub fn key_span(attr: &crate::context::TagAttribute) -> Range<usize> {
     let start = attr.key_offset;

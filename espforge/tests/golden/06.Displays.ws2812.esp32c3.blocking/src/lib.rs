@@ -9,13 +9,6 @@ macro_rules! device {
         & mut $ctx .devices. $name
     };
 }
-/// Backward compatibility alias for `device!`
-#[macro_export]
-macro_rules! component {
-    ($ctx:expr, $name:ident) => {
-        $crate::device!($ctx, $name)
-    };
-}
 /// Access a service from the `Context`. Usage: `service!(ctx, wifi)`
 #[macro_export]
 macro_rules! service {

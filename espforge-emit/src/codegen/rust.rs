@@ -257,14 +257,6 @@ fn lib(meta: &Meta, has_devices: bool) -> Result<String> {
                     $ctx.devices.$name.lock().await
                 };
             }
-
-            #[doc = " Backward compatibility alias for `device!`"]
-            #[macro_export]
-            macro_rules! async_device {
-                ($ctx:expr, $name:ident) => {
-                    $crate::device!($ctx, $name)
-                };
-            }
         },
         (true, Runtime::Blocking) => quote::quote! {
             #[doc = " Access a device from the `Context`. Usage: `device!(ctx, my_screen)`"]
@@ -320,14 +312,6 @@ fn lib(meta: &Meta, has_devices: bool) -> Result<String> {
         pub use espforge_runtime::embedded_hal;
 
         #device_macro
-
-        #[doc = " Backward compatibility alias for `device!`"]
-        #[macro_export]
-        macro_rules! component {
-            ($ctx:expr, $name:ident) => {
-                $crate::device!($ctx, $name)
-            };
-        }
 
         #[doc = " Access a service from the `Context`. Usage: `service!(ctx, wifi)`"]
         #[macro_export]
@@ -1574,8 +1558,8 @@ mod tests {
         let lib = lib(&case.meta, true).unwrap();
         assert!(lib.contains("lock()"), "{lib}");
         assert!(lib.contains("await"), "{lib}");
-        assert!(lib.contains("macro_rules! async_device"), "{lib}");
-        assert!(lib.contains("macro_rules! component"), "{lib}");
+        assert!(!lib.contains("macro_rules! async_device"), "{lib}");
+        assert!(!lib.contains("macro_rules! component"), "{lib}");
         assert!(!lib.contains("borrow_mut"), "{lib}");
         assert!(!lib.contains("& mut $ctx .devices"), "{lib}");
     }

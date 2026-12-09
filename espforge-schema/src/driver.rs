@@ -1744,7 +1744,13 @@ fn parse_runtime(
                             ),
                         )),
                         None => {
-                            validate_placeholders(&value, &[], at.clone(), "endpoint", errors);
+                            validate_placeholders::<&str>(
+                                &value,
+                                &[],
+                                at.clone(),
+                                "endpoint",
+                                errors,
+                            );
                             validate_type_in(&value, "endpoint", at, errors);
                             runtime.endpoint = Some(value);
                         }
@@ -2639,22 +2645,22 @@ fn parse_constructor(
     // A busless constructor takes no bus and no address: its slots are the
     // declared pins, mapped attributes and fixed expressions.
     let busless = ctx.bus.kind == "none";
-    let mut allowed: Vec<&str> = if busless {
+    let mut allowed: Vec<String> = if busless {
         Vec::new()
     } else {
-        vec!["bus_device"]
+        vec!["bus_device".to_string()]
     };
     match ctx.bus.kind.as_str() {
-        "i2c" => allowed.push("address"),
-        "spi" => allowed.extend(["cs_pin", "spi_device"]),
+        "i2c" => allowed.push("address".to_string()),
+        "spi" => allowed.extend(["cs_pin".to_string(), "spi_device".to_string()]),
         _ => {}
     }
-    allowed.extend(ctx.attrs.iter().map(|attr| attr.name.as_str()));
+    allowed.extend(ctx.attrs.iter().map(|attr| attr.name.clone()));
     for pin in ctx.pins {
-        allowed.push(pin.name.as_str());
+        allowed.push(pin.name.clone());
         // `{dc_pin}` is the spelling the phase-8 format uses; `{dc}` is the
         // pin's own name. Both mean the same claimed line.
-        allowed.push(pin_alias(pin.name.as_str()).leak());
+        allowed.push(pin_alias(pin.name.as_str()));
     }
     validate_placeholders(text, &allowed, span.clone(), "constructor", errors);
 
@@ -2938,9 +2944,9 @@ fn validate_expr(text: &str, span: Range<usize>, errors: &mut Vec<SchemaError>) 
     }
 }
 
-fn validate_placeholders(
+fn validate_placeholders<T: AsRef<str>>(
     text: &str,
-    allowed: &[&str],
+    allowed: &[T],
     span: Range<usize>,
     block: &str,
     errors: &mut Vec<SchemaError>,
@@ -2967,11 +2973,12 @@ fn validate_placeholders(
                     return;
                 };
                 let name = name.trim();
-                if !allowed.contains(&name) {
+                if !allowed.iter().any(|allowed| allowed.as_ref() == name) {
+                    let known: Vec<&str> = allowed.iter().map(AsRef::as_ref).collect();
                     errors.push(err(
                         span.clone(),
                         format!("`{{{name}}}` is not available in `{block}`"),
-                        format!("known placeholders: {}", allowed.join(", ")),
+                        format!("known placeholders: {}", known.join(", ")),
                     ));
                 }
                 rest = after;
