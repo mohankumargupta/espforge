@@ -523,7 +523,11 @@ mod tests {
         };
         assert_eq!(device.tag, "hx711");
         assert_eq!(device.id.raw, "scale");
-        assert_eq!(device.driver.pins.len(), 2, "both declared lines are claimed");
+        assert_eq!(
+            device.driver.pins.len(),
+            2,
+            "both declared lines are claimed"
+        );
         assert_eq!(
             board.resources.claim_of(Pin(4)).unwrap().owner.kind,
             OwnerKind::Device("hx711".into())

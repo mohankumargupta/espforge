@@ -167,9 +167,7 @@ impl WifiStation {
 /// Separate from association so a client can hold `stack()` at construction
 /// time (see [`WifiStation::stack`]); [`spawn_station`] is what configures and
 /// connects the radio, and it drives the same stack through this runner.
-fn build_stack(
-    storage: &'static WifiStorage,
-) -> (Stack<'static>, Runner<'static, Interface>) {
+fn build_stack(storage: &'static WifiStorage) -> (Stack<'static>, Runner<'static, Interface>) {
     let rng = esp_hal::rng::Rng::new();
     let seed = (u64::from(rng.random()) << 32) | u64::from(rng.random());
     embassy_net::new(

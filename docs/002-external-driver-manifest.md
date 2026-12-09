@@ -689,8 +689,8 @@ rejection, a `compile_fail` case.
 
 ## 10. Not supported yet
 
-These are deliberately absent; `plandriverfixes.md` tracks them and their
-order.
+These are deliberately absent. The order they would land in was tracked by
+`plandriverfixes.md`, which now lives only in git history.
 
 - **CS-less SPI.** `cs_via` accepts only `"pin_or_ref"`, and `cs` is always a
   required attribute. `ws2812b`/`apa102` over SPI need a CS-less bus endpoint.

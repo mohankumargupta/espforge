@@ -10,3 +10,6 @@ repository.workspace = true
 
 [dependencies]
 annotate-snippets = { workspace = true }
+
+[lints]
+workspace = true

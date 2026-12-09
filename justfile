@@ -69,3 +69,33 @@ cratesio:
 test-compile-fail:
     @echo "==> [compile-fail] Mutating and compiling the two guard cases..."
     cargo test -p espforge --test compile_fail -- --ignored
+
+# Fast local gate: formatting plus the host crates that carry the logic.
+# Warnings are not denied here yet: the baseline is 68, and the ones that must
+# never ship (`dbg!/todo!/unimplemented`, unused imports) are denied in
+# `[workspace.lints]` instead of by a `-D warnings` that would fail on style.
+check-fast:
+    @echo "==> [check-fast] fmt + clippy on the parsing crates"
+    cargo fmt --all -- --check
+    cargo clippy -q -p espf -p espforge-schema -p espforge-elements --all-targets
+
+# The two cores the examples target: catches a `cfg` that only exists on riscv.
+check-target:
+    @echo "==> [check-target] check runtime and drivers on riscv32"
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imc-unknown-none-elf
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imac-unknown-none-elf
+
+# The manual CI workflow's steps, run locally. Safe by construction: AGENTS.md
+# forbids editing .github/workflows, so this recipe is the per-change gate and
+# the workflow stays the release-day one.
+check-full: check-fast check-target
+    @echo "==> [check-full] workspace tests + golden compile"
+    cargo test --workspace
+    cargo test -p espforge --test golden_projects -- --ignored
+
+# Install the pre-push hook that runs `check-full`.
+install-hooks:
+    @mkdir -p .git/hooks
+    @printf '#!/bin/sh\nexec just check-full\n' > .git/hooks/pre-push
+    @chmod +x .git/hooks/pre-push
+    @echo "==> installed .git/hooks/pre-push -> just check-full"

@@ -25,6 +25,21 @@ documentation = "https://github.com/mohankumargupta/espforge"
 keywords = ["esp32", "embedded", "hal", "framework", "esphome"]
 categories = ["embedded", "hardware-support", "no-std"]
 
+# Every member opts in with `[lints] workspace = true`. Denied lints are the
+# ones the tree is already clean of, so a hit is a mistake rather than noise.
+[workspace.lints.rust]
+unused_imports = "deny"
+# Deliberately not enabled: `unused_qualifications` fires 66 times on the
+# `crate::` paths this codebase writes on purpose, which is noise, not signal.
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+# Warned, not denied: one real instance exists, and an `allow` to silence it
+# would defeat the purpose.
+large_enum_variant = "warn"
+
 [workspace.dependencies]
 winnow = { version = "0.7", features = ["simd"] }
 annotate-snippets = "0.12"

@@ -376,8 +376,12 @@ const STEP_RECEIVER_IDENT: &str = "__espforge_receiver";
 /// manifest is read, and only emission knows the local it became.
 pub(crate) fn step_call(text: &str) -> Result<RustExpr, (String, String)> {
     let (substituted, _) = substitute(text)?;
-    RustExpr::parse(&format!("{STEP_RECEIVER_IDENT}.{substituted}"))
-        .map_err(|error| (format!("`{text}` is not a Rust expression"), error.to_string()))
+    RustExpr::parse(&format!("{STEP_RECEIVER_IDENT}.{substituted}")).map_err(|error| {
+        (
+            format!("`{text}` is not a Rust expression"),
+            error.to_string(),
+        )
+    })
 }
 
 /// Whether a parsed step's receiver is the device placeholder.

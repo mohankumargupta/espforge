@@ -11,3 +11,6 @@ repository.workspace = true
 [dependencies]
 winnow = { workspace = true }
 espforge-diagnostics = { workspace = true }
+
+[lints]
+workspace = true

@@ -11,8 +11,8 @@ name = "ws2812"
 path = "./src/bin/main.rs"
 
 [dependencies]
-espforge-runtime = { version = "0.9.3", features = ["rmt"] }
-espforge-drivers = { version = "0.9.3", features = ["ws2812-rmt"] }
+espforge-runtime = { version = "0.9.4", features = ["rmt"] }
+espforge-drivers = { version = "0.9.4", features = ["ws2812-rmt"] }
 static_cell = "2.1.1"
 critical-section = "1.2.0"
 log = "0.4.27"

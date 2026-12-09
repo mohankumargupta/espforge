@@ -244,10 +244,7 @@ fn lower_recipe<'s>(
             return Err(cx.report(
                 codes::DEVICE_INVALID,
                 span_of(node, bus_attr),
-                format!(
-                    "{} needs a {} bus",
-                    element_recipe.kind, element_recipe.bus
-                ),
+                format!("{} needs a {} bus", element_recipe.kind, element_recipe.bus),
                 format!(
                     "<{tag} id=\"{}\"> binds to `{bus_name}`, which is an <{kind}>, but this \
                          {} drives an <{}>",
@@ -548,14 +545,7 @@ fn lower_recipe<'s>(
             && let Some(found) = declared.filter(|found| *found != wanted)
         {
             return Err(wrong_direction(
-                cx,
-                node,
-                tag,
-                id,
-                &arg.name,
-                &name,
-                wanted,
-                found,
+                cx, node, tag, id, &arg.name, &name, wanted, found,
             ));
         }
         let need = match wanted {
@@ -952,8 +942,8 @@ fn lower_recipe<'s>(
 /// parser wrote into the element as each transport's bus attributes.
 fn transport_attrs(recipe: &DriverRecipe) -> Vec<&'static str> {
     match recipe.bus.as_str() {
-        "i2c" if !matches!(recipe.address, AddressNeed::None)
-            || recipe.address_allowed.is_some() =>
+        "i2c"
+            if !matches!(recipe.address, AddressNeed::None) || recipe.address_allowed.is_some() =>
         {
             vec!["address"]
         }

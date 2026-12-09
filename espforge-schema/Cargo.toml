@@ -24,3 +24,6 @@ semver = { workspace = true }
 
 [dev-dependencies]
 espf = { workspace = true }
+
+[lints]
+workspace = true

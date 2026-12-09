@@ -56,3 +56,6 @@ ws2812-rmt-async = ["ws2812-rmt", "espforge-runtime/embassy"]
 # Drivers only build for esp targets, so keep esp-hal invisible to host builds.
 [target.'cfg(any(target_arch = "riscv32", target_arch = "xtensa"))'.dependencies]
 esp-hal = { version = "1", features = ["unstable"] }
+
+[lints]
+workspace = true

@@ -1,9 +1,12 @@
 # Aggressive Codebase Gardening
 
-**Status:** plan, not yet executed
+**Status:** G0 and the root-plan half of G1 landed 2026-12-09; `research/`
+untriaged (§7)
 **Baseline:** `espforge` workspace `0.9.4`, branch `dev`, 2026-12-09
-**Rule (AGENTS.md):** never bump the `espforge` version. Nothing in this plan
-changes `version = "0.9.4"`, including the release step.
+**Rules (AGENTS.md):** never bump the `espforge` version; never change the
+GitHub Actions CI. Nothing in this plan edits `version = "0.9.4"` or anything
+under `.github/workflows/`, including the release step. Every gate below is a
+local command, not a workflow.
 **Sources:** `research/14-gardening-espforge-elements.txt`, `research/15-lints.txt`,
 `research/16-coupling.md`, `research/16-drift-driver-manifest.md`,
 `research/16-dynamic-vs-static-attrs.md`, `research/17-solidcraft.txt`,
@@ -24,7 +27,7 @@ targets what is actually there.
 |---|---|
 | 3,818 lines of stale root planning files (`driverfixes.md`, `drivergaps.md`, `driverglue.md`, `plandriverfixes.md`, `planremovev1manifest.md`, `planrmt.md`, `rmthello.md`, `rmtproblem.md`) | `wc -l *.md` |
 | 4,786 lines under `research/`, most written against `0.9.3`/`0.9.4` | `wc -l research/*` |
-| CI never runs automatically | `.github/workflows/ci.yml:5-6` — `workflow_dispatch:` only |
+| CI is manual-only and stays that way (AGENTS.md §2) | `.github/workflows/ci.yml:5-6` — `workflow_dispatch:` only, no `push`/`pull_request`; `release.yml` likewise untouchable |
 | No `clippy.toml`, no `deny.toml`, no `rustfmt.toml`, no `[workspace.lints]`, no `xtask` | `ls`, `Cargo.toml` |
 | `span_of` exists 4×, `hex_byte` 2× | `espforge-elements/src/attrs.rs:108`, `devices/mod.rs:30`, `services/mod.rs:35`, `services/wifi_station.rs:238`; `espforge-schema/src/lib.rs:1633`, `espforge-elements/src/dynamic_attrs.rs:107` |
 | `pin_alias(...).leak()` still leaks on every manifest parse | `espforge-schema/src/driver.rs:2663` |
@@ -66,7 +69,7 @@ Deletion is only safe once a machine checks what deletion breaks, so the phases
 are ordered by dependency, not by payoff:
 
 ```
-G0  instrument (CI + lints + shrink-only allowlist)
+G0  instrument (local gates + lints + shrink-only allowlist)
 G1  paper pruning (3.8k root plans, research triage, docs consolidation)
 G2  code deletion ledger (legacy aliases, leaks, duplicate helpers, dead glue)
 G3  collapse split truths (one attribute validator, one chip registry)
@@ -81,10 +84,15 @@ gates.
 
 ## G0 — Instrument first
 
-**Goal:** every deletion gets caught by CI the same session it lands.
+**Goal:** every deletion gets caught the same session it lands, on the machine
+that made it. AGENTS.md §2 puts `.github/workflows/` off-limits, so the gate
+moves into `justfile` and a local hook instead of into a trigger.
 
-1. `.github/workflows/ci.yml`: add `push` and `pull_request` next to
-   `workflow_dispatch`; delete the "Manual only" comment.
+1. Do **not** touch `.github/workflows/ci.yml` or `release.yml` — no new
+   triggers, no edited steps, no deleted comments. The manual workflow already
+   runs `cargo test --workspace`, `cargo test -p espforge --test golden_projects
+   -- --ignored` and `git diff --exit-code`; treat it as the release-day gate it
+   is and reproduce it locally as `just check-full` (item 5).
 2. Add `[workspace.lints]` in root `Cargo.toml`:
    `clippy::dbg_macro`, `clippy::todo`, `clippy::large_enum_variant`,
    `rust::unused_imports` denied; `unused_qualifications` warn.
@@ -96,18 +104,34 @@ gates.
    `espf`, `-diagnostics`): `print_stdout`, `print_stderr`, `exit` via
    `disallowed-macros`. This makes the "library never prints / never exits"
    comment in `espforge-core/src/lib.rs` load-bearing instead of decorative.
-4. Turn the `#[allow(dead_code)]` inventory into a shrink-only list. Today:
-   17 example `app.rs` files (legitimate — example apps do not use every field),
-   `model.rs` ×5, `espforge-emit/.../rust.rs` ×2, `ws2812.rs` ×2, `rmt.rs` ×2,
-   `testing/fixtures/local-driver/app.rs` ×1. Commit `dead-code-allowlist.txt`;
-   a test fails when a new `allow(dead_code)` appears outside it or an entry
-   disappears without the list shrinking. Pattern lifted from SolidCraft's
-   `unconverted.txt` (research/17-apply-solidcraft-principles.md §4).
-5. `justfile`: add `check-fast`, `check-target`, `check-full` (research/18 §6.3).
+4. Turn the `#[allow(dead_code)]` inventory into a shrink-only list. The real
+   inventory today is 5 occurrences in 3 files — `ws2812.rs` ×2, `hw/rmt.rs`
+   ×2, and one inside a `quote!` in `espforge-emit/src/codegen/rust.rs` that is
+   *emitted* into every generated project's `lib.rs` rather than suppressing
+   anything here. (The 17 example `app.rs` allows and the `model.rs` ones noted
+   in earlier drafts are gone; those counts were stale.) Pattern lifted from
+   SolidCraft's `unconverted.txt` (research/17-apply-solidcraft-principles.md
+   §4).
+5. `justfile`: add the three gates the workflow cannot provide
+   (research/18 §6.3, minus its CI changes — see §2 above):
+   - `check-fast` — `cargo fmt --all -- --check` plus
+     `cargo clippy -p espf -p espforge-schema -p espforge-elements --all-targets`.
+     Seconds; run it before every commit. No `-D warnings`: the baseline is 68
+     warnings, and the ones that must never ship are denied in
+     `[workspace.lints]` instead of by a flag that would fail on style.
+   - `check-target` — `cargo check -p espforge-runtime -p espforge-drivers
+     --target riscv32imc-unknown-none-elf` and `-unknown-none-elf` for
+     `riscv32imac`, the two cores the examples target.
+   - `check-full` — exactly the manual workflow's three steps, locally:
+     `cargo test --workspace`, `cargo test -p espforge --test golden_projects
+     -- --ignored`, `git diff --exit-code`. Plus `just install-hooks`, which
+     writes `.git/hooks/pre-push` to run `check-full`, so "manual CI" stops
+     meaning "never".
 
-**Gate:** `cargo fmt --all -- --check` && `cargo clippy --workspace
---all-targets -- -D warnings` && `cargo test --workspace` all green on `dev`
-before G2 starts. Record the clippy baseline count; it only goes down.
+**Gate:** `just check-full` plus `cargo clippy --workspace --all-targets -- -D
+warnings` green on `dev` before G2 starts — the same commands the manual
+workflow runs, invoked locally because AGENTS.md §2 forbids adding triggers.
+Record the clippy baseline count; it only goes down.
 
 ---
 
@@ -119,14 +143,14 @@ largest single source of wrong patterns in this project (research/15-lints.txt
 
 | Target | Lines | Action |
 |---|---|---|
-| `driverfixes.md`, `drivergaps.md`, `driverglue.md`, `plandriverfixes.md` | 2,004 | Delete. Historical; git keeps them. |
-| `planrmt.md`, `rmthello.md`, `rmtproblem.md` | 1,237 | Delete; keep only unresolved Wokwi findings as one section in `architecture/journey-async-spi.md` if still true. |
-| `planremovev1manifest.md` | 579 | Delete; the removal landed and `CHANGELOG.md` documents it. |
+| `driverfixes.md`, `drivergaps.md`, `driverglue.md`, `plandriverfixes.md` | 2,004 | **Deleted.** Historical; git keeps them. |
+| `planrmt.md`, `rmthello.md`, `rmtproblem.md` | 1,237 | **Deleted.** Pending: fold any still-unresolved Wokwi findings into one section of `architecture/journey-async-spi.md`. |
+| `planremovev1manifest.md` | 579 | **Deleted.** The removal landed and `CHANGELOG.md` documents it. |
 | `research/01-*`, `02-*`, `10-*`, `17-*`, `18-*` | ~2,000 | Delete after G2-G5 harvest their still-true items (this document is that harvest). |
 | `research/03..09`, `11..13` | ~1,900 | Move to `architecture/proposals/` if they are wanted-features roadmaps (they are), delete the rest. `12-*.md` are implementable feature specs — keep them out of `research/` so they are not mistaken for current behaviour. |
 | `research/14, 15, 16-*` | ~800 | Fold the surviving rules into G0/G3/G5 artifacts, then delete. |
 | `research/` directory | — | Ends up empty; remove it. New rules live where a tool enforces them, not in prose. |
-| `AGENTS.md` | 1 | Leave it. One line, no duplication with tools. Do not grow it in this plan. |
+| `AGENTS.md` | 2 | Leave it. Two rules now: no version bump, no CI edits. Do not grow, trim or reword it in this plan. |
 
 **Exit criteria:** root directory contains only `README.md`, `CHANGELOG.md`,
 `AGENTS.md` plus this plan. Every deleted rule either has a gate in G0/G5 or a
@@ -329,7 +353,7 @@ Tools, not prose. This is the phase that makes the pruning durable.
 | Phase | Size | Risk | Blocking |
 |---|---|---|---|
 | G1 paper pruning | S | none | nothing |
-| G0 instrument | M | CI red on first PR is expected | nothing |
+| G0 instrument | S | the first `just check-full` will be red; that is the baseline, not a regression | nothing |
 | G2.1 macros + goldens | S | large mechanical golden diff | G0 |
 | G2.2 leak, G2.3 helpers | S | low | G0 |
 | G4 durability | M | behaviour changes (TLS, lockfile) | G0 |
@@ -360,7 +384,8 @@ Suggested sessions, each ending green:
 ## 5. Definition of done
 
 - Root has `README.md`, `CHANGELOG.md`, `AGENTS.md`, this plan.
-- CI runs on push and PR and fails on fmt/clippy/dead-code regressions.
+- `just check-full` reproduces the manual CI workflow locally and fails on
+  fmt/clippy/dead-code regressions; the hook makes it run on every push.
 - `espforge-elements/src` contains no HAL strings; `espforge-emit` has no
   runtime dependency; a boundary test proves both.
 - Exactly one attribute coercion path, one chip registry, one element-attrs
@@ -369,7 +394,8 @@ Suggested sessions, each ending green:
   forever; `check` fails wherever `gen` would.
 - Property tests cover parser panics and span validity; the dead-code allowlist
   only shrinks.
-- `version = "0.9.4"` untouched.
+- `version = "0.9.4"` untouched, and `AGENTS.md` plus
+  `.github/workflows/{ci,release}.yml` byte-identical to today.
 
 ## 6. Non-goals
 
@@ -378,3 +404,63 @@ New drivers or peripherals from `research/12-*.md`, the esp-idf backend from
 artifacts from `research/18` Layer 4 (the code is not shaped for proofs yet;
 G3's single-validator design is the prerequisite), and any `AGENTS.md` growth.
 Those are features. This plan only removes things and locks what remains.
+
+Also explicitly out of scope: adding workflow triggers, editing workflow steps
+or "fixing" the manual-only comment in `.github/workflows/ci.yml` (AGENTS.md
+§2). The gate belongs in `justfile`; the workflow stays exactly as it is.
+
+---
+
+## 7. Landed so far (2026-12-09)
+
+Session 1 of §3. Every line below was verified by running it; nothing here is
+aspirational.
+
+**G0, local half**
+
+- `[workspace.lints]` added to the root `Cargo.toml`, opted into by all ten
+  members with `[lints] workspace = true`. Denied: `clippy::dbg_macro`,
+  `clippy::todo`, `clippy::unimplemented`, `rust::unused_imports`. Warned:
+  `clippy::large_enum_variant` (one real instance exists).
+  `unused_qualifications` was **dropped**: it fires 66 times on the `crate::`
+  paths this codebase writes deliberately, which is noise, not signal.
+- `dead-code-allowlist.txt` + `espforge/tests/dead_code_allowlist.rs`. The test
+  walks the workspace, counts `allow(dead_code`, and fails on any drift from the
+  file. It skips its own source (it names the pattern in its diagnostics) and
+  records the emitted `#![allow(dead_code, unused_variables)]` in
+  `codegen/rust.rs` as generated output.
+- `just check-fast`, `check-target`, `check-full`, `install-hooks`. `check-full`
+  chains the first two, then runs the manual workflow's tests and the golden
+  compile. It deliberately omits the workflow's `git diff --exit-code`: on a
+  dirty tree that asserts nothing about the tests.
+
+**G1, root plans**
+
+- Deleted `driverfixes.md`, `drivergaps.md`, `driverglue.md`,
+  `plandriverfixes.md`, `planremovev1manifest.md`, `planrmt.md`, `rmthello.md`,
+  `rmtproblem.md` via `git rm`. Root now holds `README.md`, `CHANGELOG.md`,
+  `AGENTS.md`, this plan.
+- Two dangling references reworded rather than left broken:
+  `docs/002-external-driver-manifest.md` §10 and
+  `architecture/journey-driver-manifest-v2.md` §3 now say the plan lives in git
+  history.
+
+**Incidental, required by the gate**
+
+- `cargo fmt --all` — the tree was **not** rustfmt-clean (29 hunks in 15 files);
+  it is now, which is what makes `check-fast` usable.
+- Goldens re-blessed with `UPDATE_GOLDENS=1`. `cargo test --workspace` was red
+  at rest: every golden pinned `espforge-runtime`/`espforge-drivers = "0.9.3"`
+  against a `0.9.4` workspace. The diff is version strings only, and the
+  `--ignored` compile test now passes against the fresh manifests. **The
+  workspace version is unchanged at `0.9.4`.**
+
+**Verified:** `cargo fmt --all -- --check` 0, `cargo clippy --workspace
+--all-targets` 0 errors / 68 warnings (the recorded baseline), `cargo test
+--workspace` green, `cargo test -p espforge --test golden_projects -- --ignored`
+green, `just --list` parses.
+
+**Still open in G0:** per-crate `clippy.toml` for `espforge-runtime` and
+`espforge-drivers` (a root-level file would apply to the host crates too, so it
+needs one file per embedded crate), and installing the pre-push hook on
+machines that want it (`just install-hooks`).

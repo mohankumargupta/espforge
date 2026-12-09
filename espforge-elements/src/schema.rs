@@ -226,10 +226,7 @@ mod tests {
                 .element(tag)
                 .unwrap_or_else(|| panic!("`<{tag}>` is in the composed schema"));
             assert_eq!(element.section, "devices");
-            assert!(
-                element.driver.is_some(),
-                "`<{tag}>` is a device recipe"
-            );
+            assert!(element.driver.is_some(), "`<{tag}>` is a device recipe");
             assert!(
                 element.source.as_deref().is_some(),
                 "`<{tag}>` records the source it came from"

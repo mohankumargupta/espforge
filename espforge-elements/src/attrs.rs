@@ -145,7 +145,12 @@ pub fn unknown_attribute<'a>(
 ) -> Option<Issue<'a>> {
     node.attributes
         .iter()
-        .find(|attr| !element.attrs.iter().any(|declared| declared.name == attr.key))
+        .find(|attr| {
+            !element
+                .attrs
+                .iter()
+                .any(|declared| declared.name == attr.key)
+        })
         .map(|attr| Issue::Unknown {
             attr: attr.key,
             known: &[],
@@ -637,7 +642,10 @@ mod tests {
         let n = node("devices", "# devices\n  <led id=\"l\" />\n");
         let address = hex_or(&n, "address", 0x3C).unwrap();
         assert_eq!(address.value, 0x3C);
-        assert_eq!(address.span.start, n.offset, "a default is anchored at the node");
+        assert_eq!(
+            address.span.start, n.offset,
+            "a default is anchored at the node"
+        );
     }
 
     #[test]

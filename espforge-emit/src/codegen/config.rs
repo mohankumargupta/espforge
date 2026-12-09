@@ -303,10 +303,8 @@ mod tests {
             )
         );
         // The overlay layer must not append a second table flag.
-        let patched = with_partition_table(
-            &cargo_config(&opts, &chip("esp32c3")).unwrap(),
-        )
-        .unwrap();
+        let patched =
+            with_partition_table(&cargo_config(&opts, &chip("esp32c3")).unwrap()).unwrap();
         assert_eq!(patched.matches("--partition-table").count(), 1, "{patched}");
     }
 

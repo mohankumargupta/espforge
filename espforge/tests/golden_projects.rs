@@ -301,10 +301,7 @@ fn every_declared_cell_is_byte_identical_to_its_golden() {
             .iter()
             .filter(|path| {
                 !BASE_FILES.contains(&path.as_str())
-                    && !matches!(
-                        path.as_str(),
-                        "chip.json" | "chip.wasm" | "partitions.csv"
-                    )
+                    && !matches!(path.as_str(), "chip.json" | "chip.wasm" | "partitions.csv")
             })
             .collect();
         assert!(

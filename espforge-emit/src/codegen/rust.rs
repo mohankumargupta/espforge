@@ -1412,7 +1412,10 @@ mod tests {
         }
         board.devices.push(dev);
         let text = generated(&collect(&board), &case.meta).unwrap();
-        assert!(text.contains("impl espforge_runtime::DeferredInit"), "{text}");
+        assert!(
+            text.contains("impl espforge_runtime::DeferredInit"),
+            "{text}"
+        );
         assert!(text.contains("let mut demo_device"), "{text}");
         assert!(text.contains(".init(0x3F)"), "{text}");
         assert!(text.contains("Ok(demo_device)"), "{text}");

@@ -26,3 +26,6 @@ tar = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 espforge-drivers = { workspace = true }
+
+[lints]
+workspace = true

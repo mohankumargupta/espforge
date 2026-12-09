@@ -390,7 +390,10 @@ fn lock_entry(element: &Element, file: &Manifest) -> LockEntry {
                 payload_sha256: meta.payload_sha256,
                 dependencies,
                 cache_path: Some(file.path.clone()),
-                krate: element.implementation.as_ref().map(LockCrate::from_dependency),
+                krate: element
+                    .implementation
+                    .as_ref()
+                    .map(LockCrate::from_dependency),
                 package_sha256: None,
             };
         }
@@ -408,7 +411,10 @@ fn lock_entry(element: &Element, file: &Manifest) -> LockEntry {
         source: file.path.display().to_string(),
         manifest_sha256: sha256_hex(file.text.as_bytes()),
         dependencies,
-        krate: element.implementation.as_ref().map(LockCrate::from_dependency),
+        krate: element
+            .implementation
+            .as_ref()
+            .map(LockCrate::from_dependency),
         ..LockEntry::default()
     }
 }
@@ -650,7 +656,10 @@ pub fn add(project_dir: &Path, manifest: &Path, local: bool) -> Result<String, S
                     path: dependency.path.clone(),
                 })
                 .collect(),
-            krate: element.implementation.as_ref().map(LockCrate::from_dependency),
+            krate: element
+                .implementation
+                .as_ref()
+                .map(LockCrate::from_dependency),
             ..LockEntry::default()
         },
     );
@@ -904,7 +913,10 @@ fn install_cache(
                 })
                 .collect(),
             cache_path: Some(manifest_path.clone()),
-            krate: element.implementation.as_ref().map(LockCrate::from_dependency),
+            krate: element
+                .implementation
+                .as_ref()
+                .map(LockCrate::from_dependency),
             package_sha256: None,
         },
     );
@@ -1058,7 +1070,10 @@ pub fn update(
                             path: dependency.path.clone(),
                         })
                         .collect();
-                    entry.krate = element.implementation.as_ref().map(LockCrate::from_dependency);
+                    entry.krate = element
+                        .implementation
+                        .as_ref()
+                        .map(LockCrate::from_dependency);
                     entry.manifest_sha256.clone()
                 };
                 write_lock(project_dir, &lock)?;

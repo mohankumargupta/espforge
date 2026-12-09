@@ -148,3 +148,6 @@ esp-radio = { version = "1.0.0-beta.1", features = ["wifi", "requires-unstable"]
 esp-storage = { version = "0.10.0", features = ["embedded-storage"], optional = true }
 esp-hal-ota = { version = "0.7.2", features = ["log"], optional = true }
 
+
+[lints]
+workspace = true

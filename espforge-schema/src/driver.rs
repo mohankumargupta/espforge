@@ -283,10 +283,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
             }
             "transport" => {
                 if let Some(transport) = parse_transport(child, errors) {
-                    if transports
-                        .iter()
-                        .any(|known| known.kind == transport.kind)
-                    {
+                    if transports.iter().any(|known| known.kind == transport.kind) {
                         errors.push(err(
                             transport.span,
                             format!("duplicate `transport` `{}`", transport.kind),
@@ -437,9 +434,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
                     kind: AttrKind::Ref { to: kinds },
                     // Omitting the bus selects the manifest's own busless
                     // variant, when it has one.
-                    required: !transports
-                        .iter()
-                        .any(|transport| transport.kind == "none"),
+                    required: !transports.iter().any(|transport| transport.kind == "none"),
                     default: None,
                     range: None,
                     help: None,
@@ -528,10 +523,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
         // driver name at all" for readers that do not pick a transport.
         // Emission reads each recipe's own list, so a project never enables
         // the features of a transport it did not use.
-        for dependency in built
-            .iter()
-            .flat_map(|recipe| recipe.dependencies.iter())
-        {
+        for dependency in built.iter().flat_map(|recipe| recipe.dependencies.iter()) {
             match dependencies
                 .iter_mut()
                 .find(|known| known.package == dependency.package)
@@ -932,8 +924,13 @@ fn parse_dependency(
 
     for child in children(node) {
         match child.name().value() {
-            "version" | "path" | "git" | "rev" | "default_features"
-            | "async_default_features" | "modes_are_exclusive" => {}
+            "version"
+            | "path"
+            | "git"
+            | "rev"
+            | "default_features"
+            | "async_default_features"
+            | "modes_are_exclusive" => {}
             "features" => features.extend(
                 positional_strings(child, errors)
                     .into_iter()
@@ -2421,14 +2418,10 @@ fn build_recipe(
             // Two constructors of one driver must take the same things in the
             // same order, constants included: a dual-mode driver whose halves
             // ask for different values is a manifest bug.
-            let async_args: Vec<ArgShape<'_>> = async_args
-                .iter()
-                .filter_map(CtorSpec::shape)
-                .collect();
-            let blocking_args: Vec<ArgShape<'_>> = args
-                .iter()
-                .filter_map(crate::CtorArg::shape)
-                .collect();
+            let async_args: Vec<ArgShape<'_>> =
+                async_args.iter().filter_map(CtorSpec::shape).collect();
+            let blocking_args: Vec<ArgShape<'_>> =
+                args.iter().filter_map(crate::CtorArg::shape).collect();
             if blocking_args != async_args {
                 errors.push(err(
                     runtime.span.clone(),
@@ -2575,7 +2568,8 @@ fn wrapped_argument(argument: &Expr) -> Result<Vec<String>, (String, String)> {
     {
         return Err((
             format!("`{{{unknown}}}` must be an argument of its own"),
-            "only `{bus_device}`, `{spi_device}` and `{address}` may sit inside an expression".into(),
+            "only `{bus_device}`, `{spi_device}` and `{address}` may sit inside an expression"
+                .into(),
         ));
     }
     let buses = holes
@@ -3207,7 +3201,10 @@ driver "rmt_demo" {
         let schema = load(MULTI).expect("the driver loads");
         let element = schema.element("dual").expect("tag");
         let recipe = element.driver.as_ref().expect("a recipe");
-        assert_eq!(recipe.bus, "i2c", "the first transport is the element's own");
+        assert_eq!(
+            recipe.bus, "i2c",
+            "the first transport is the element's own"
+        );
         assert_eq!(recipe.transports.len(), 2);
         assert_eq!(recipe.transports[0].bus, "i2c");
         assert_eq!(recipe.transports[1].bus, "spi");
@@ -3381,10 +3378,7 @@ driver "dual" {
             "HX711::new({bus_device}, {sck}, {dout}, {delay})",
         );
         let errors = load(&text).unwrap_err();
-        assert!(
-            format!("{errors:?}").contains("bus_device"),
-            "{errors:?}"
-        );
+        assert!(format!("{errors:?}").contains("bus_device"), "{errors:?}");
     }
 
     #[test]
@@ -3888,8 +3882,10 @@ driver "dual" {
         );
         let errors = load(&bad).unwrap_err();
         assert!(
-            errors.iter().any(|error| error.message
-                == "`{init}` in a `then` step is not a constructor argument"),
+            errors
+                .iter()
+                .any(|error| error.message
+                    == "`{init}` in a `then` step is not a constructor argument"),
             "{errors:?}"
         );
     }
@@ -3957,8 +3953,7 @@ driver "dual" {
         );
         let errors = load(&dual).unwrap_err();
         assert!(
-            errors.iter().any(|error| error
-                .message
+            errors.iter().any(|error| error.message
                 == "the async constructor of `demo` takes different arguments"),
             "{errors:?}"
         );
@@ -4012,8 +4007,7 @@ driver "dual" {
         );
         let errors = load(&bad).unwrap_err();
         assert!(
-            errors.iter().any(|error| error
-                .message
+            errors.iter().any(|error| error.message
                 == "`demo` declares an address but its constructor does not take it"),
             "{errors:?}"
         );

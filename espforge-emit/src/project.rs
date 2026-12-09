@@ -575,7 +575,10 @@ mod tests {
         );
         assert!(!config.contains("--partition-table"), "{config}");
         assert!(
-            rendered.artifacts.iter().all(|a| a.path != "partitions.csv"),
+            rendered
+                .artifacts
+                .iter()
+                .all(|a| a.path != "partitions.csv"),
             "no table is emitted without <ota /> or an overlay"
         );
     }
