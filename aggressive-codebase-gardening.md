@@ -500,3 +500,69 @@ machines that want it (`just install-hooks`).
 --all-targets` 0 errors / 68 warnings, `cargo test --workspace` green (no
 failures), and `git grep` finds no `macro_rules! async_device`/`component`
 under `espforge/tests/golden`.
+
+### Session 3
+
+**G3.1 one coercion path**
+
+- `dynamic_attrs::validate` became `coerce(element, node) ->
+  Result<ValidatedAttrs, Issue>`. The map carries every declared value the
+  spec wrote **and every schema default**, coerced once into
+  `CoercedValue::{Text, Number, Byte, Flag}`. Lowering reads the map; it no
+  longer re-parses the same string at each step.
+- `lower_recipe` and `ServiceRecipeElement::lower` take the map. The
+  `.parse::<u8>().unwrap_or(0)` for `mode` is now `values.number("mode")`, and
+  every `attrs::opt_pin_or_ref`/`reference`/`opt_hex`/`opt_number` re-read on
+  those paths is gone. `generated::validate` still runs first for a bundled
+  tag so its wording is unchanged; it is now redundant and goes in G3.5.
+- The service interpreter dropped `value_of` entirely — it had been a second
+  reader of the same node.
+
+**G3.2 pin recipes**
+
+`PinRecipeElement` reads `<pin>`, the `$gpio` reference and `active_low` /
+`pull_up` from the same map. `attrs::unknown_attribute`, `attrs::pin`,
+`attrs::reference`, `bool_of` and `read_bool` are deleted from `devices/pin.rs`:
+`<led>` and `<button>` now see every attribute kind the driver recipes do, so a
+mistyped `activelow="true"` is refused in one place instead of one per tier.
+
+**G3.3 defaults checked at load**
+
+`parse_attr` keeps the span of `default=` and checks it with `check_default`
+against the kind, the `range` and the `choices`, mirroring `parse_option`. A
+list attribute cannot have a default. A bad `.kdl` is now a load error, not a
+value lowering has to trust.
+
+**G3.4 duplicate and empty values**
+
+`Issue::Duplicate { attr }` is new: `coerce` refuses a scalar key written twice
+(a `list` key may repeat). `ref` and `pin_or_ref` values may not be empty. Every
+`Issue` match grew the arm — `devices/mod.rs`, `services/mod.rs`,
+`services/wifi_station.rs`, `devices/pin.rs` and the five peripheral describers.
+
+**G2.5 dead-weight audit**
+
+- The dead-code lints are honest: 0 `dead_code` warnings, and the allowlist is
+  unchanged at 5 occurrences in 3 files. Every one is deliberate — two
+  compile-time probes in `hw/rmt.rs`, two target-gated helpers in `ws2812.rs`,
+  one emitted into generated projects by `codegen/rust.rs`.
+- Deleted `ResourceGraph::pin_claims` (reachable only from its own test, which
+  went with it) and `ResourceGraph::peripheral_claims` (reachable only from one
+  assertion, now dropped). `PinUse::opposes` stays: it is the pin-clash rule in
+  `claim_pin`.
+- `codegen/cargo.rs`: the `--runtime-path` sibling-directory rule is real
+  behaviour with a test (`a_local_runtime_path_implies_a_sibling_drivers_path`),
+  not an unreachable branch.
+- `pin_caps.rs` already names the source: “Generated from
+  `esp-metadata-generated` 0.5.3 (the per-chip `pins` table it is itself
+  generated from), then committed”. Nothing to add.
+
+**Verified:** `cargo fmt --all -- --check` 0, `cargo clippy --workspace
+--all-targets` 0 errors / 67 warnings — one below the 68 baseline, because the
+one warning this session introduced (an orphan doc comment) was removed rather
+than allowed, and a nested `if` collapsed,
+`cargo test --workspace` green, `cargo test -p espforge --test golden_projects
+-- --ignored` green with unchanged goldens, and the new tests
+`a_scalar_written_twice_is_refused`, `an_empty_reference_is_invalid`,
+`a_declared_default_is_filled_and_anchored_at_the_node` and
+`a_default_outside_its_kind_range_or_choices_is_a_load_error` pass.

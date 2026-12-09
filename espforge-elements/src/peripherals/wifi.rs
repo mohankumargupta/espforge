@@ -62,11 +62,12 @@ fn describe(cx: &mut LowerCx<'_>, node: &ParsedNode<'_>, issue: Issue<'_>) -> Re
                 crate::attrs::unknown_attr(attr, known)
             ),
         ),
-        Issue::Missing { attr } | Issue::Invalid { attr, .. } => cx.report(
-            codes::WIFI_INVALID_ID,
-            node_span(node),
-            "invalid wifi",
-            format!("<wifi id=\"{id}\"> needs an {attr}=\"...\""),
-        ),
+        Issue::Missing { attr } | Issue::Invalid { attr, .. } | Issue::Duplicate { attr } => cx
+            .report(
+                codes::WIFI_INVALID_ID,
+                node_span(node),
+                "invalid wifi",
+                format!("<wifi id=\"{id}\"> needs an {attr}=\"...\""),
+            ),
     }
 }

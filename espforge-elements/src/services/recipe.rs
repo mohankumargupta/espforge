@@ -6,19 +6,16 @@
 //! follows the same steps the hand-written service elements did. It knows no
 //! tag.
 //!
-//! The typed, schema-generated `Attrs` readers still own presence and kind:
-//! [`crate::generated::validate`] runs first, so a missing or misspelled value
-//! is refused with the same wording as before, and an unmapped kind cannot
-//! reach emission.
+//! The typed, schema-generated `Attrs` readers used to own presence and kind;
+//! [`crate::dynamic_attrs::coerce`] now does, and returns the typed values this
+//! interpreter reads, so a spelling is parsed once rather than per field.
 
 use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espforge_diagnostics::codes;
 use espforge_schema::{AttrKind, RustExpr, RustPath, RustType, ServiceExprTemplate, ServiceField};
 
-use crate::attrs;
 use crate::element::{Element, LowerCx, Reported, Section, is_rust_ident};
-use crate::generated;
 use crate::model::{Ident, ProtocolService, Runtime, Service};
 use crate::services::{buffer_too_small, invalid_element, invalid_id, span_of, unknown_network};
 
@@ -55,12 +52,10 @@ impl Element for ServiceRecipeElement {
             .as_ref()
             .expect("a ServiceRecipeElement is only built for an element with a service_recipe");
 
-        // 1. the schema's own readers: presence, kind and allowed values.
-        match generated::validate(tag, node) {
-            Some(Err(issue)) => return Err(invalid_element(cx, node, tag, issue)),
-            Some(Ok(())) => {}
-            None => panic!("`<{tag}>` has no generated `Attrs`"),
-        }
+        // 1. one coercion pass: presence, kind and allowed values, with the
+        // schema's defaults filled in.
+        let values = crate::dynamic_attrs::coerce(element, node)
+            .map_err(|issue| invalid_element(cx, node, tag, issue))?;
 
         // 2. the id must become a Rust identifier.
         let id = cx.checked_ident(node, Section::Services)?;
@@ -84,8 +79,14 @@ impl Element for ServiceRecipeElement {
 
         // 4. the network service, read as a `$` reference.
         let network_attr = recipe.network.as_str();
-        let reference = attrs::reference(node, network_attr)
-            .map_err(|issue| invalid_element(cx, node, tag, issue))?;
+        let Some(reference) = values.reference(network_attr) else {
+            return Err(invalid_element(
+                cx,
+                node,
+                tag,
+                crate::attrs::Issue::Missing { attr: network_attr },
+            ));
+        };
         let network = Ident::new(reference.name, reference.span.start..reference.span.end);
         let interfaces = interfaces_of(element, network_attr);
         if !interfaces
@@ -100,7 +101,7 @@ impl Element for ServiceRecipeElement {
         let mut const_field: Option<(String, String)> = None;
         for field in &recipe.fields {
             let kind = kind_of(element, &field.name);
-            let value = value_of(node, element, &field.name);
+            let value = values.spelling(&field.name);
 
             if field.non_empty && value.is_empty() {
                 return Err(cx.report(
@@ -147,7 +148,7 @@ impl Element for ServiceRecipeElement {
             // A `const` field is not a config member: it parameterizes the
             // recipe's Rust types, which step 7 does once all values are known.
             if field.is_const {
-                const_field = Some((field.name.clone(), value.clone()));
+                const_field = Some((field.name.clone(), value));
                 continue;
             }
 
@@ -170,7 +171,7 @@ impl Element for ServiceRecipeElement {
             .attrs
             .iter()
             .any(|attr| attr.name == "insecure" && matches!(attr.kind, AttrKind::Bool))
-            && value_of(node, element, "insecure") == "true"
+            && values.flag("insecure") == Some(true)
         {
             cx.warn(
                 codes::SERVICE_INSECURE_WARNING,
@@ -184,7 +185,7 @@ impl Element for ServiceRecipeElement {
         let extra_args = recipe
             .args
             .iter()
-            .map(|name| literal(&value_of(node, element, name), kind_of(element, name)))
+            .map(|name| literal(&values.spelling(name), kind_of(element, name)))
             .collect();
 
         let ty = rust_type(
@@ -293,20 +294,6 @@ fn generic_path(path: &str, argument: Option<&str>) -> String {
         Some((head, last)) => format!("{head}::<{value}>::{last}"),
         None => format!("{path}::<{value}>"),
     }
-}
-
-/// The value written for `name`, or the default the schema gives it.
-fn value_of(node: &ParsedNode<'_>, element: &espforge_schema::Element, name: &str) -> String {
-    node.get_attr(name)
-        .map(str::to_string)
-        .or_else(|| {
-            element
-                .attrs
-                .iter()
-                .find(|attr| attr.name == name)
-                .and_then(|attr| attr.default.clone())
-        })
-        .unwrap_or_default()
 }
 
 /// The kind the schema declares for `name`.

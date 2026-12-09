@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 use crate::attrs;
 use crate::chips::rmt_caps;
 use crate::devices::{invalid_element, invalid_id, span_of, unknown_gpio, wrong_direction};
+use crate::dynamic_attrs::ValidatedAttrs;
 use crate::element::{Element, LowerCx, Reported, Section, is_rust_ident};
 use crate::generated;
 use crate::model::{
@@ -68,18 +69,16 @@ impl Element for DriverElement {
             .expect("a DriverElement is only built for an element with a driver recipe");
 
         // 1. the schema's own readers: presence, kind and allowed values.
-        match generated::validate(tag, node) {
-            Some(Err(issue)) => {
-                return Err(invalid_element(cx, node, tag, element, issue));
-            }
-            Some(Ok(())) => {}
-            // A tag loaded from a project manifest has no build-time reader:
-            // validate it from the schema the element carries.
-            None => {
-                crate::dynamic_attrs::validate(element, node)
-                    .map_err(|issue| invalid_element(cx, node, tag, element, issue))?;
-            }
+        //
+        // The generated reader keeps the wording a bundled tag always had.
+        // The coercion below is the one path that turns those attributes into
+        // the typed values lowering reads, and it is the whole validator for a
+        // tag a project manifest declared, which has no build-time reader.
+        if let Some(Err(issue)) = generated::validate(tag, node) {
+            return Err(invalid_element(cx, node, tag, element, issue));
         }
+        let values = crate::dynamic_attrs::coerce(element, node)
+            .map_err(|issue| invalid_element(cx, node, tag, element, issue))?;
 
         // 2. the id must become a Rust identifier.
         let id = cx.checked_ident(node, Section::Devices)?;
@@ -88,7 +87,16 @@ impl Element for DriverElement {
         }
 
         // 3. the composite's own device.
-        let device = lower_recipe(cx, node, tag, element, recipe, &id, &Bindings::none())?;
+        let device = lower_recipe(
+            cx,
+            node,
+            tag,
+            element,
+            recipe,
+            &id,
+            &Bindings::none(),
+            &values,
+        )?;
         cx.push_device(device);
 
         // 4. one device per composed part, on the composite's bus. A part's
@@ -130,6 +138,7 @@ impl Element for DriverElement {
                 part_recipe,
                 &part_id,
                 &Bindings::of(part),
+                &values,
             )?;
             cx.push_device(device);
         }
@@ -143,6 +152,10 @@ impl Element for DriverElement {
 /// difference is [`Bindings`], which says where an attribute the spec does not
 /// write comes from. The bus, the transport and the slots are read from the
 /// recipe, so composition needs no second lowerer.
+///
+/// `values` is the coerced attribute map of the element the spec wrote; a
+/// part reads the composite's values through its bindings rather than
+/// re-parsing the node.
 #[allow(clippy::too_many_arguments)]
 fn lower_recipe<'s>(
     cx: &mut LowerCx<'s>,
@@ -152,6 +165,7 @@ fn lower_recipe<'s>(
     element_recipe: &'s DriverRecipe,
     id: &Ident,
     bindings: &Bindings<'s>,
+    values: &ValidatedAttrs<'_>,
 ) -> Result<Device, Reported> {
     // 3. the bus peripheral, of the kind the recipe declares.
     //
@@ -167,9 +181,7 @@ fn lower_recipe<'s>(
     // Kept outside the branch: the UART single-peer diagnostic names it.
     let mut bus_name = "";
     let (bus, kind): (Option<BusId>, &str) = if multi {
-        match attrs::opt_reference(node, bus_attr)
-            .map_err(|issue| invalid_element(cx, node, tag, element, issue))?
-        {
+        match values.reference(bus_attr) {
             Some(reference) => {
                 bus_name = reference.name;
                 let Some(found) = cx.bus_by_name(bus_name) else {
@@ -209,8 +221,15 @@ fn lower_recipe<'s>(
     } else if element_recipe.bus == "none" {
         (None, "none")
     } else {
-        let reference = attrs::reference(node, bus_attr)
-            .map_err(|issue| invalid_element(cx, node, tag, element, issue))?;
+        let Some(reference) = values.reference(bus_attr) else {
+            return Err(invalid_element(
+                cx,
+                node,
+                tag,
+                element,
+                crate::attrs::Issue::Missing { attr: bus_attr },
+            ));
+        };
         bus_name = reference.name;
         let Some(found) = cx.bus_by_name(bus_name) else {
             return Err(cx.report(
@@ -340,8 +359,7 @@ fn lower_recipe<'s>(
         AddressNeed::Any | AddressNeed::Fixed(_) => {
             let read = match literal_address {
                 Some(_) => None,
-                None => attrs::opt_hex(node, "address")
-                    .map_err(|issue| invalid_element(cx, node, tag, element, issue))?,
+                None => values.byte_at("address"),
             };
             let address_span = match &read {
                 Some(value) => value.span.start..value.span.end,
@@ -415,8 +433,15 @@ fn lower_recipe<'s>(
     let cs = if !busless && kind == "spi" && element.attrs.iter().any(|attr| attr.name == "cs") {
         // A composed part's chip select is one of the composite's pins.
         let pin = if let Some(source) = bindings.pin("cs") {
-            let reference = attrs::reference(node, source)
-                .map_err(|issue| invalid_element(cx, node, tag, element, issue))?;
+            let Some(reference) = values.reference(source) else {
+                return Err(invalid_element(
+                    cx,
+                    node,
+                    tag,
+                    element,
+                    crate::attrs::Issue::Missing { attr: source },
+                ));
+            };
             let Some(gpio) = cx.gpio(reference.name).cloned() else {
                 return Err(unknown_gpio(cx, node, tag, id, source, reference.name));
             };
@@ -426,9 +451,7 @@ fn lower_recipe<'s>(
             // The attribute is optional on the element (another transport may
             // take no `cs`), so a missing one is reported here rather than by
             // the schema reader.
-            let Some(value) = attrs::opt_pin_or_ref(node, "cs")
-                .map_err(|issue| invalid_element(cx, node, tag, element, issue))?
-            else {
+            let Some(value) = values.pin_or_ref("cs") else {
                 return Err(cx.report(
                     codes::DEVICE_INVALID,
                     span_of(node, "cs"),
@@ -466,7 +489,7 @@ fn lower_recipe<'s>(
     // 5b. when the device is brought up, and the transfer configuration it
     // owns. `init` and `mode`/`frequency` are consumed here, like `address`
     // and `cs`, so they never become constructor slots.
-    let init = if bindings.spelling(node, element, "init") == "deferred" {
+    let init = if bindings.spelling(values, element, "init") == "deferred" {
         Init::Deferred
     } else {
         Init::Boot
@@ -488,11 +511,9 @@ fn lower_recipe<'s>(
         ));
     }
     let spi_config = if !busless && recipe.spi_config {
-        let mode = bindings
-            .spelling(node, element, "mode")
-            .parse::<u8>()
-            .unwrap_or(0);
-        let frequency = bindings.spelling(node, element, "frequency");
+        // `mode` is a `u32` in the schema; the driver's config takes a byte.
+        let mode = bindings.number(values, element, "mode").unwrap_or(0) as u8;
+        let frequency = bindings.spelling(values, element, "frequency");
         let khz = crate::peripherals::parse_khz(&frequency, tag, &id.raw).map_err(|label| {
             cx.report(
                 codes::DEVICE_INVALID,
@@ -524,9 +545,7 @@ fn lower_recipe<'s>(
         };
         // An absent optional pin is not an error; anything else the reader
         // refuses (a malformed value) must be reported rather than swallowed.
-        let Some(value) = attrs::opt_pin_or_ref(node, source)
-            .map_err(|issue| invalid_element(cx, node, tag, element, issue))?
-        else {
+        let Some(value) = values.pin_or_ref(source) else {
             continue;
         };
         // `clk="6"` claims that GPIO directly; `clk="$gpio6"` is also checked
@@ -583,6 +602,7 @@ fn lower_recipe<'s>(
         &ty_template,
         async_template.as_ref(),
         bindings,
+        values,
     )?;
     let factory_args = slots.factory_args;
     let args = slots.args;
@@ -832,19 +852,16 @@ fn lower_recipe<'s>(
                 _ => unreachable!("the bus was checked to be an RMT block"),
             };
 
-            let requested = attrs::opt_number(node, "channel")
-                .map_err(|issue| invalid_element(cx, node, tag, element, issue))?;
-            let requested = match requested {
-                Some(channel) if channel.value <= u32::from(u8::MAX) => Some(channel.value as u8),
+            let requested = match values.number("channel") {
+                Some(channel) if channel <= u32::from(u8::MAX) => Some(channel as u8),
                 Some(channel) => {
                     return Err(cx.report(
                         codes::RMT_CHANNEL_CONFLICT,
                         span_of(node, "channel"),
                         "RMT channel unavailable",
                         format!(
-                            "<{tag} id=\"{}\"> channel {} does not exist on {}",
+                            "<{tag} id=\"{}\"> channel {channel} does not exist on {}",
                             id.raw,
-                            channel.value,
                             cx.chip()
                         ),
                     ));
@@ -856,8 +873,15 @@ fn lower_recipe<'s>(
                 RmtDirection::Tx => Direction::Output,
                 RmtDirection::Rx => Direction::Input,
             };
-            let pin_value = attrs::pin_or_ref(node, "pin")
-                .map_err(|issue| invalid_element(cx, node, tag, element, issue))?;
+            let Some(pin_value) = values.pin_or_ref("pin") else {
+                return Err(invalid_element(
+                    cx,
+                    node,
+                    tag,
+                    element,
+                    crate::attrs::Issue::Missing { attr: "pin" },
+                ));
+            };
             let (pin, declared) = match pin_value {
                 attrs::PinOrRef::Pin(pin) => (pin.value, None),
                 attrs::PinOrRef::Ref(reference) => {
@@ -1009,17 +1033,39 @@ impl<'a> Bindings<'a> {
         self.pins.get(name).copied()
     }
 
-    /// The value written for `name`: the fixed literal, else the node, else the
-    /// element's default.
+    /// The value written for `name`: the fixed literal, else the spec's
+    /// coerced value, else the element's default.
+    ///
+    /// A part's spec is the composite, so a name the composite does not
+    /// declare falls back to the part's own default.
     fn spelling(
         &self,
-        node: &ParsedNode<'_>,
+        values: &ValidatedAttrs<'_>,
         element: &espforge_schema::Element,
         name: &str,
     ) -> String {
+        if let Some(value) = self.values.get(name) {
+            return (*value).to_string();
+        }
+        if values.has(name) {
+            return values.spelling(name);
+        }
+        default_of(element, name)
+    }
+
+    /// The number `name` carries: the fixed literal, else the spec's coerced
+    /// value, else the element's default.
+    fn number(
+        &self,
+        values: &ValidatedAttrs<'_>,
+        element: &espforge_schema::Element,
+        name: &str,
+    ) -> Option<u32> {
         match self.values.get(name) {
-            Some(value) => (*value).to_string(),
-            None => spelling(node, element, name).to_string(),
+            Some(text) => text.parse().ok(),
+            None => values
+                .number(name)
+                .or_else(|| default_of(element, name).parse().ok()),
         }
     }
 
@@ -1067,6 +1113,7 @@ fn slots(
     ty: &TypeTemplate,
     async_ty: Option<&TypeTemplate>,
     bindings: &Bindings<'_>,
+    values: &ValidatedAttrs<'_>,
 ) -> Result<Slots, Reported> {
     let mut args = Vec::new();
     let mut factory_args = Vec::new();
@@ -1213,7 +1260,9 @@ fn slots(
             None => {
                 let needs_type =
                     ty.uses(&arg.name) || async_ty.is_some_and(|template| template.uses(&arg.name));
-                let value = mapped(cx, node, tag, id, element, arg, needs_type, bindings)?;
+                let value = mapped(
+                    cx, node, tag, id, element, arg, needs_type, bindings, values,
+                )?;
                 if let Some(value_ty) = &value.ty {
                     types.insert(arg.name.clone(), value_ty.clone());
                 }
@@ -1293,8 +1342,9 @@ fn mapped(
     arg: &DeviceArg,
     needs_type: bool,
     bindings: &Bindings<'_>,
+    values: &ValidatedAttrs<'_>,
 ) -> Result<MappedValue, Reported> {
-    let spelling = bindings.spelling(node, element, &arg.name);
+    let spelling = bindings.spelling(values, element, &arg.name);
     let text = arg
         .map
         .as_ref()
@@ -1454,20 +1504,13 @@ fn required(element: &espforge_schema::Element, name: &str) -> bool {
         .any(|attr| attr.name == name && attr.required)
 }
 
-/// The value written for `name`, or the default the schema gives it.
-fn spelling<'a>(
-    node: &'a ParsedNode<'a>,
-    element: &'a espforge_schema::Element,
-    name: &str,
-) -> &'a str {
-    node.get_attr(name)
-        .or_else(|| {
-            element
-                .attrs
-                .iter()
-                .find(|attr| attr.name == name)
-                .and_then(|attr| attr.default.as_deref())
-        })
+/// The default the schema gives `name`, or `""`.
+fn default_of(element: &espforge_schema::Element, name: &str) -> String {
+    element
+        .attrs
+        .iter()
+        .find(|attr| attr.name == name)
+        .and_then(|attr| attr.default.clone())
         .unwrap_or_default()
 }
 

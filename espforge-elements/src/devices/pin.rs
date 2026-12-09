@@ -19,10 +19,10 @@
 use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espforge_diagnostics::{DiagCode, codes};
-use espforge_schema::{AttrDef, Direction as RecipeDirection, Recipe, RustPath};
+use espforge_schema::{Direction as RecipeDirection, Recipe, RustPath};
 use quote::{format_ident, quote};
 
-use crate::attrs::{self, Issue};
+use crate::attrs::Issue;
 use crate::element::{Element, EmitCx, LowerCx, Lowered, Reported, Section, is_rust_ident};
 use crate::model::{
     Board, ClaimedPin, Device, Direction, Ident, Owner, OwnerKind, Pin, PinDevice, PinDeviceKind,
@@ -64,12 +64,10 @@ impl Element for PinRecipeElement {
         let code = recipe.invalid;
         let pin_attr = recipe.pin.as_str();
 
-        // 0. a key the schema does not declare is a typo, not a default:
-        // without this, `activelow="true"` took `active_low`'s default
-        // instead of being refused.
-        if let Some(unknown) = attrs::unknown_attribute(element, node) {
-            return Err(invalid(cx, node, tag, pin_attr, code, element, unknown));
-        }
+        // 0. one coercion pass: a key the schema does not declare is a typo,
+        // not a default, and every value is read once with its kind.
+        let values = crate::dynamic_attrs::coerce(element, node)
+            .map_err(|issue| invalid(cx, node, tag, pin_attr, code, element, issue))?;
 
         // 1. the id, with the span of its own attribute.
         let id = cx.checked_ident(node, Section::Devices)?;
@@ -81,15 +79,21 @@ impl Element for PinRecipeElement {
             RecipeDirection::Input => Direction::Input,
             RecipeDirection::Output => Direction::Output,
         };
-        let direct = node.get_attr("pin").is_some();
-        let pin_number = if direct {
-            attrs::pin(node, "pin")
-                .map_err(|issue| invalid(cx, node, tag, pin_attr, code, element, issue))?
-                .value
+        let pin_number = if let Some(pin) = values.byte("pin") {
+            pin
         } else {
             // 3. the referenced `<gpio>`.
-            let reference = attrs::reference(node, pin_attr)
-                .map_err(|issue| invalid(cx, node, tag, pin_attr, code, element, issue))?;
+            let Some(reference) = values.reference(pin_attr) else {
+                return Err(invalid(
+                    cx,
+                    node,
+                    tag,
+                    pin_attr,
+                    code,
+                    element,
+                    Issue::Missing { attr: pin_attr },
+                ));
+            };
             let Some(gpio) = cx.gpio(reference.name).cloned() else {
                 return Err(cx.report(
                     codes::COMPONENT_UNKNOWN_GPIO,
@@ -153,12 +157,10 @@ impl Element for PinRecipeElement {
         // an untyped vector of booleans.
         let kind = match recipe.direction {
             RecipeDirection::Output => PinDeviceKind::Output {
-                active_low: bool_of(node, element, "active_low")
-                    .map_err(|issue| invalid(cx, node, tag, pin_attr, code, element, issue))?,
+                active_low: values.flag("active_low").unwrap_or(false),
             },
             RecipeDirection::Input => PinDeviceKind::Input {
-                pull_up: bool_of(node, element, "pull_up")
-                    .map_err(|issue| invalid(cx, node, tag, pin_attr, code, element, issue))?,
+                pull_up: values.flag("pull_up").unwrap_or(false),
             },
         };
 
@@ -258,32 +260,6 @@ fn recipe_of(tag: &str) -> &'static Recipe {
         .unwrap_or_else(|| panic!("`<{tag}>` has no recipe in espf.schema.kdl"))
 }
 
-/// One named `bool` attribute, read with its schema default.
-fn bool_of<'a>(
-    node: &'a ParsedNode<'a>,
-    element: &'a espforge_schema::Element,
-    name: &str,
-) -> Result<bool, Issue<'a>> {
-    let attr = element
-        .attrs
-        .iter()
-        .find(|attr| attr.name == name)
-        .unwrap_or_else(|| panic!("`<{}>` has no attribute `{name}`", element.tag));
-    read_bool(node, attr)
-}
-
-/// One `bool` attribute, read with its schema default.
-fn read_bool<'a>(node: &'a ParsedNode<'a>, attr: &'a AttrDef) -> Result<bool, Issue<'a>> {
-    let name = attr.name.as_str();
-    let value = if attr.required {
-        attrs::flag(node, name)
-    } else {
-        let default = attr.default.as_deref() == Some("true");
-        attrs::flag_or(node, name, default)
-    };
-    value.map(|spanned| spanned.value)
-}
-
 /// `output` / `input` / `bidirectional`, the wording both sides use.
 fn word(direction: Direction) -> &'static str {
     match direction {
@@ -341,6 +317,11 @@ fn invalid(
             code,
             format!("<{tag} id=\"{id}\"> {attr}=\"{value}\" must be \"true\" or \"false\""),
             node_span(node),
+        ),
+        Issue::Duplicate { attr } => (
+            codes::ATTR_UNKNOWN,
+            format!("<{tag} id=\"{id}\"> attribute `{attr}` is written twice"),
+            crate::attrs::key_span_of(node, attr),
         ),
     };
     cx.report(code, span, format!("invalid {tag}"), label)

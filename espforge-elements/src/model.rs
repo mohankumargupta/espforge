@@ -837,21 +837,9 @@ impl ResourceGraph {
         self.pins.get(&pin)
     }
 
-    /// Every pin claim, in pin order (the map is a `BTreeMap`).
-    pub fn pin_claims(&self) -> impl Iterator<Item = (Pin, &Claim)> {
-        self.pins.iter().map(|(&pin, claim)| (pin, claim))
-    }
-
     /// Whether `name` is already claimed by an element.
     pub fn claimed_peripheral(&self, name: &str) -> bool {
         self.peripherals.contains_key(name)
-    }
-
-    /// Every peripheral claim, in name order.
-    pub fn peripheral_claims(&self) -> impl Iterator<Item = (&str, &PeripheralClaim)> {
-        self.peripherals
-            .iter()
-            .map(|(name, claim)| (name.as_str(), claim))
     }
 }
 
@@ -2628,7 +2616,6 @@ mod tests {
         };
         assert_eq!(clash.peripheral, "UART0");
         assert_eq!(clash.held.holder, "the log console");
-        assert_eq!(g.peripheral_claims().count(), 0, "nothing is recorded");
     }
 
     #[test]
@@ -2701,16 +2688,6 @@ mod tests {
             ),
             (OwnerKind::Pin("led".into()), "other")
         );
-    }
-
-    #[test]
-    fn pin_claims_are_listed_in_pin_order() {
-        let mut g = ResourceGraph::new();
-        led_claim(&mut g, 18, "red_led", 10).unwrap();
-        led_claim(&mut g, 4, "blue_led", 40).unwrap();
-
-        let pins: Vec<u8> = g.pin_claims().map(|(pin, _)| pin.0).collect();
-        assert_eq!(pins, [4, 18]);
     }
 
     #[test]

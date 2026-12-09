@@ -2218,10 +2218,7 @@ pub(crate) fn parse_attr(node: &KdlNode, attrs: &mut Vec<AttrDef>, errors: &mut 
         }
     }
 
-    let default = props(node, "default", errors)
-        .into_iter()
-        .next()
-        .map(|(d, _)| d);
+    let default = props(node, "default", errors).into_iter().next();
     let range = match props(node, "range", errors).into_iter().next() {
         Some((text, span)) => match parse_range(&text) {
             Some((low, high)) if low <= high => Some((low, high)),
@@ -2272,6 +2269,21 @@ pub(crate) fn parse_attr(node: &KdlNode, attrs: &mut Vec<AttrDef>, errors: &mut 
     let of = props(node, "of", errors).into_iter().next();
     let kind = build_kind(&name, &kind_name, kind_span, choices, to, of, errors);
 
+    // A default is a value like any other: check it against the kind, the
+    // range and the choices here, so a bad `.kdl` is a load error rather than
+    // a value lowering has to trust. `parse_option` checks its own the same
+    // way.
+    let default = match default {
+        Some((text, span)) => match check_default(&text, &kind, range) {
+            Ok(()) => Some(text),
+            Err((summary, detail)) => {
+                errors.push(err(span, summary, detail));
+                None
+            }
+        },
+        None => None,
+    };
+
     attrs.push(AttrDef {
         name,
         kind,
@@ -2281,6 +2293,43 @@ pub(crate) fn parse_attr(node: &KdlNode, attrs: &mut Vec<AttrDef>, errors: &mut 
         help,
         span,
     });
+}
+
+/// Check a declared `default=` against the attribute's kind, `range` and
+/// `choices`.
+///
+/// Only a `str`, `freq`, `ref` and `pin_or_ref` default is accepted as written:
+/// the first two are free text, and a reference is checked where it resolves.
+fn check_default(
+    text: &str,
+    kind: &AttrKind,
+    range: Option<(u32, u32)>,
+) -> Result<(), (String, String)> {
+    let accepted = match kind {
+        AttrKind::List(_) => {
+            return Err((
+                "a list attribute cannot have a default".to_string(),
+                "remove `default=`".to_string(),
+            ));
+        }
+        AttrKind::Bool => matches!(text, "true" | "false"),
+        AttrKind::Pin => text.parse::<u8>().is_ok(),
+        AttrKind::Hex => hex_byte(text).is_some(),
+        AttrKind::U32 => match text.parse::<u32>() {
+            Ok(number) => range.is_none_or(|(low, high)| (low..=high).contains(&number)),
+            Err(_) => false,
+        },
+        AttrKind::Choice(choices) => choices.iter().any(|choice| choice == text),
+        AttrKind::Ident => !text.is_empty(),
+        AttrKind::Str | AttrKind::Freq | AttrKind::Ref { .. } | AttrKind::PinOrRef => true,
+    };
+    if accepted {
+        return Ok(());
+    }
+    Err((
+        "default is not a value of this kind".to_string(),
+        format!("`{text}` is not {}", kind.display()),
+    ))
 }
 
 /// Parse a `range="0..=3"` property into its inclusive bounds.
@@ -3067,6 +3116,33 @@ element "led" section="peripherals" {
             messages
                 .iter()
                 .any(|m| m.contains("unknown element or interface `gpio`")),
+            "{messages:?}"
+        );
+        assert!(
+            errors.iter().all(|e| !e.label.is_empty()),
+            "every error explains itself"
+        );
+    }
+
+    #[test]
+    fn a_default_outside_its_kind_range_or_choices_is_a_load_error() {
+        let src = r##"
+section "peripherals" { summary "s"; description "d" }
+element "gpio" section="peripherals" {
+    summary "A pin"
+    attr "pin" kind="pin" required=#true default="999"
+    attr "speed" kind="u32" range="0..=3" default="9"
+    attr "mode" kind="choice" default="sideways" { choices "fast" "slow" }
+    example "one" #"<gpio pin="4" />"#
+}
+"##;
+        let errors = load(src).unwrap_err();
+        let messages: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(messages.len(), 3, "{messages:?}");
+        assert!(
+            messages
+                .iter()
+                .all(|m| m.contains("default is not a value of this kind")),
             "{messages:?}"
         );
         assert!(

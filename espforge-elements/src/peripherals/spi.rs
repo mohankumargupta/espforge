@@ -121,11 +121,12 @@ fn describe(cx: &mut LowerCx<'_>, node: &ParsedNode<'_>, issue: Issue<'_>) -> Re
             "invalid spi mode",
             format!("<spi id=\"{id}\"> mode=\"{value}\" must be 0, 1, 2 or 3"),
         ),
-        Issue::Missing { attr } | Issue::Invalid { attr, .. } => cx.report(
-            codes::SPI_INVALID_PIN,
-            node_span(node),
-            "invalid spi pin",
-            format!("<spi id=\"{id}\"> needs a numeric {attr}=\"...\""),
-        ),
+        Issue::Missing { attr } | Issue::Invalid { attr, .. } | Issue::Duplicate { attr } => cx
+            .report(
+                codes::SPI_INVALID_PIN,
+                node_span(node),
+                "invalid spi pin",
+                format!("<spi id=\"{id}\"> needs a numeric {attr}=\"...\""),
+            ),
     }
 }

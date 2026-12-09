@@ -1,30 +1,134 @@
-//! Attribute validation for elements that only exist at runtime.
+//! The one attribute coercion path.
 //!
-//! `generated::validate` is the fast path for every bundled tag: `build.rs`
-//! wrote one typed reader per element, and the readers own presence, kind,
-//! choices and defaults. A project manifest's tag was not in the schema when
-//! the build script ran, so it has no reader. This module is the same checks
-//! read from [`espforge_schema::Element`] instead of from generated code, and
-//! it produces the same [`Issue`], so the caller's wording is unchanged.
+//! Every tag is read the same way here: a bundled element and an element a
+//! project manifest declared both carry an [`espforge_schema::Element`], and
+//! [`coerce`] turns that element plus the spec's node into a
+//! [`ValidatedAttrs`] map of typed values — explicit and defaulted. Lowering
+//! reads the map instead of re-parsing the same string at each step, so a
+//! `"18"` becomes a byte once, not once per lowering branch.
 //!
-//! Defaults are deliberately not applied here: a defaulted value is filled in
-//! by the lowering that reads it (`spelling` in `devices::recipe`), exactly as
-//! the generated readers return the default rather than failing.
+//! Validation and coercion are one pass because they answer one question:
+//! `Missing` is a required attribute that is absent (or, for an identifier,
+//! empty); `Invalid` is a value that is not of the declared kind, outside the
+//! declared `range`, or not one of the declared `choices`; `Unknown` is a key
+//! the manifest does not declare — a typo, not a default; `Duplicate` is a
+//! scalar key written twice.
+//!
+//! `generated::validate` still runs first for a bundled tag, so the wording of
+//! its diagnostics is unchanged; this module is the map every lowering reads
+//! and the whole validator for tags loaded at run time.
 
 use espf::context::ParsedNode;
-use espforge_schema::{AttrKind, Element};
+use espforge_schema::{AttrDef, AttrKind, Element};
+use std::collections::BTreeMap;
 
-use crate::attrs::Issue;
+use crate::attrs::{CoercedValue, Issue, PinOrRef, Ref, Span, Spanned};
 
-/// Validate `node` against the attributes `element` declares.
+/// The coerced values of one element's attributes on one node.
 ///
-/// `Missing` is a required attribute that is absent (or, for an identifier,
-/// empty); `Invalid` is a value that is not of the declared kind, outside the
-/// declared `range`, or not one of the declared `choices`.
-pub fn validate<'a>(element: &'a Element, node: &'a ParsedNode<'a>) -> Result<(), Issue<'a>> {
-    // A key the manifest does not declare is a typo, not a default. The known
-    // list is empty because it borrows from the element the caller already has
-    // and can name; the issue only has to point at the offending key.
+/// Only attributes the schema declares and that the node writes (or that have
+/// a declared default) appear. A lookup that returns `None` means "not
+/// written and not defaulted", which is why a required value is a `Missing`
+/// error in [`coerce`] rather than an absent entry here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedAttrs<'a> {
+    values: BTreeMap<&'a str, Spanned<CoercedValue<'a>>>,
+}
+
+impl<'a> ValidatedAttrs<'a> {
+    /// The text written for `name`, for the string-shaped kinds.
+    pub fn text(&self, name: &str) -> Option<&'a str> {
+        match self.values.get(name)?.value {
+            CoercedValue::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The value written for `name` as the spec spelled it, whether the kind
+    /// is text, a number, a byte or a flag; `""` when it is absent.
+    pub fn spelling(&self, name: &str) -> String {
+        match self.values.get(name).map(|entry| entry.value) {
+            Some(CoercedValue::Text(text)) => text.to_string(),
+            Some(CoercedValue::Number(number)) => number.to_string(),
+            Some(CoercedValue::Byte(byte)) => byte.to_string(),
+            Some(CoercedValue::Flag(flag)) => flag.to_string(),
+            None => String::new(),
+        }
+    }
+
+    /// Whether the spec wrote `name` or the schema defaulted it.
+    pub fn has(&self, name: &str) -> bool {
+        self.values.contains_key(name)
+    }
+
+    /// The number written for `name` (`u32`).
+    pub fn number(&self, name: &str) -> Option<u32> {
+        match self.values.get(name)?.value {
+            CoercedValue::Number(number) => Some(number),
+            _ => None,
+        }
+    }
+
+    /// The byte written for `name` (`pin`, `hex`).
+    pub fn byte(&self, name: &str) -> Option<u8> {
+        match self.values.get(name)?.value {
+            CoercedValue::Byte(byte) => Some(byte),
+            _ => None,
+        }
+    }
+
+    /// The byte written for `name`, with the span it was written at (or the
+    /// node's, when it came from a default).
+    pub fn byte_at(&self, name: &str) -> Option<Spanned<u8>> {
+        let entry = self.values.get(name)?;
+        match entry.value {
+            CoercedValue::Byte(byte) => Some(Spanned {
+                value: byte,
+                span: entry.span,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The flag written for `name` (`bool`).
+    pub fn flag(&self, name: &str) -> Option<bool> {
+        match self.values.get(name)?.value {
+            CoercedValue::Flag(flag) => Some(flag),
+            _ => None,
+        }
+    }
+
+    /// Where the value of `name` was written, or where it was defaulted.
+    pub fn span(&self, name: &str) -> Option<Span> {
+        Some(self.values.get(name)?.span)
+    }
+
+    /// The `$`-reference written for `name`, for `ref` and `pin_or_ref`.
+    pub fn reference(&self, name: &str) -> Option<Ref<'a>> {
+        let text = self.text(name)?;
+        Some(Ref::at(text, self.span(name)?))
+    }
+
+    /// The GPIO number or `$`-reference written for `name` (`pin_or_ref`).
+    pub fn pin_or_ref(&self, name: &str) -> Option<PinOrRef<'a>> {
+        let text = self.text(name)?;
+        let span = self.span(name)?;
+        Some(match text.parse::<u8>() {
+            Ok(pin) => PinOrRef::Pin(Spanned { value: pin, span }),
+            Err(_) => PinOrRef::Ref(Ref::at(text, span)),
+        })
+    }
+}
+
+/// Coerce `node` against the attributes `element` declares.
+///
+/// The map carries every declared value the spec wrote and every default the
+/// schema declares; nothing else. A key the element does not declare is
+/// refused, so a typo (`activelow="true"`) cannot silently take a default.
+pub fn coerce<'a>(
+    element: &'a Element,
+    node: &'a ParsedNode<'a>,
+) -> Result<ValidatedAttrs<'a>, Issue<'a>> {
     if let Some(unknown) = node.attributes.iter().find(|attr| {
         !element
             .attrs
@@ -36,83 +140,128 @@ pub fn validate<'a>(element: &'a Element, node: &'a ParsedNode<'a>) -> Result<()
             known: &[],
         });
     }
+
+    // A scalar key written twice is ambiguous: the spec said two things and
+    // lowering would silently read the first. `options.rs` refuses the same
+    // shape on `# espforge`.
+    for (index, attr) in node.attributes.iter().enumerate() {
+        let scalar = element
+            .attrs
+            .iter()
+            .find(|declared| declared.name == attr.key)
+            .is_none_or(|declared| !matches!(declared.kind, AttrKind::List(_)));
+        if scalar
+            && node.attributes[index + 1..]
+                .iter()
+                .any(|other| other.key == attr.key)
+        {
+            return Err(Issue::Duplicate { attr: attr.key });
+        }
+    }
+
+    let mut values = BTreeMap::new();
     for attr in &element.attrs {
         // The name borrows from the schema this run lowers against, which is
         // why `Issue` carries a lifetime rather than a `&'static str`.
         let name = attr.name.as_str();
-        let Some(value) = node.get_attr(&attr.name) else {
+        let Some(written) = node.get_attr_spanned(&attr.name) else {
             if attr.required {
                 return Err(Issue::Missing { attr: name });
             }
+            // A defaulted value is anchored at the element's tag, exactly as
+            // the generated readers anchor it.
+            if let Some(default) = attr.default.as_deref() {
+                values.insert(
+                    name,
+                    Spanned {
+                        value: coerce_value(name, attr, default)?,
+                        span: Span::at_node(node),
+                    },
+                );
+            }
             continue;
         };
-        if attr.required && matches!(attr.kind, AttrKind::Ident) && value.is_empty() {
+        if attr.required && matches!(attr.kind, AttrKind::Ident) && written.val.is_empty() {
             return Err(Issue::Missing { attr: name });
         }
-        check(name, attr, value)?;
+        values.insert(
+            name,
+            Spanned {
+                value: coerce_value(name, attr, written.val.as_ref())?,
+                span: Span {
+                    start: written.val_offset,
+                    end: written.val_offset + written.val.len(),
+                },
+            },
+        );
     }
-    Ok(())
+    Ok(ValidatedAttrs { values })
 }
 
-fn check<'a>(
+/// One value against one declared attribute.
+fn coerce_value<'a>(
     name: &'a str,
-    attr: &espforge_schema::AttrDef,
+    attr: &AttrDef,
     value: &'a str,
-) -> Result<(), Issue<'a>> {
+) -> Result<CoercedValue<'a>, Issue<'a>> {
     let invalid = || Issue::Invalid { attr: name, value };
-    match &attr.kind {
-        // Free text, an identifier and a reference are accepted as written;
-        // the reference target is checked where it is resolved.
-        AttrKind::Str | AttrKind::Freq | AttrKind::Ref { .. } | AttrKind::PinOrRef => {}
+    Ok(match &attr.kind {
+        // Free text and a frequency are accepted as written; the frequency is
+        // parsed where it configures a clock, which knows the chip.
+        AttrKind::Str | AttrKind::Freq => CoercedValue::Text(value),
         AttrKind::Ident => {
             if value.is_empty() {
                 return Err(invalid());
             }
+            CoercedValue::Text(value)
         }
-        AttrKind::Pin => {
-            value.parse::<u8>().map_err(|_| invalid())?;
-        }
-        AttrKind::Hex => {
-            espforge_schema::hex_byte(value).ok_or_else(invalid)?;
-        }
-        AttrKind::U32 => {
-            let number: u32 = value.parse().map_err(|_| invalid())?;
-            if let Some((low, high)) = attr.range {
-                if !(low..=high).contains(&number) {
-                    return Err(invalid());
-                }
-            }
-        }
-        AttrKind::Bool => {
-            if !matches!(value, "true" | "false") {
+        // A reference, and the either-shape `pin_or_ref`, must name something:
+        // `cs=""` is neither a number nor a `<gpio>`.
+        AttrKind::Ref { .. } | AttrKind::PinOrRef => {
+            if value.is_empty() {
                 return Err(invalid());
             }
+            CoercedValue::Text(value)
         }
+        AttrKind::Pin => CoercedValue::Byte(value.parse::<u8>().map_err(|_| invalid())?),
+        AttrKind::Hex => CoercedValue::Byte(espforge_schema::hex_byte(value).ok_or_else(invalid)?),
+        AttrKind::U32 => {
+            let number: u32 = value.parse().map_err(|_| invalid())?;
+            if let Some((low, high)) = attr.range
+                && !(low..=high).contains(&number)
+            {
+                return Err(invalid());
+            }
+            CoercedValue::Number(number)
+        }
+        AttrKind::Bool => match value {
+            "true" => CoercedValue::Flag(true),
+            "false" => CoercedValue::Flag(false),
+            _ => return Err(invalid()),
+        },
         AttrKind::Choice(choices) => {
             if !choices.iter().any(|choice| choice == value) {
                 return Err(invalid());
             }
+            CoercedValue::Text(value)
         }
         // A `list` attribute is repeated with `+=`; nothing in the bundled
         // schema lowers one yet, and the generated readers refuse it at build
         // time, so a runtime element cannot use it either.
-        AttrKind::List(_) => {
-            return Err(invalid());
-        }
-    }
-    Ok(())
+        AttrKind::List(_) => return Err(invalid()),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn element() -> &'static Element {
+    fn element(tag: &str) -> &'static Element {
         static SCHEMA: std::sync::OnceLock<espforge_schema::Schema> = std::sync::OnceLock::new();
         SCHEMA
             .get_or_init(|| espforge_schema::load_all(&[espforge_schema::SCHEMA_KDL]).unwrap())
-            .element("gpio")
-            .expect("`<gpio>` is a core element")
+            .element(tag)
+            .unwrap_or_else(|| panic!("`<{tag}>` is a core element"))
     }
 
     fn node<'a>(src: &'a str) -> ParsedNode<'a> {
@@ -121,21 +270,37 @@ mod tests {
 
     #[test]
     fn a_valid_element_passes() {
-        let n = node("# peripherals\n  <gpio id=\"g\" pin=\"18\" direction=\"output\" />\n");
-        assert_eq!(validate(element(), &n), Ok(()));
+        let n = node("# peripherals\n  <gpio id=\"g\" pin=\"18\" />\n");
+        let values = coerce(element("gpio"), &n).expect("valid");
+        assert_eq!(values.text("id"), Some("g"));
+        assert_eq!(values.byte("pin"), Some(18));
     }
 
     #[test]
     fn a_missing_required_attribute_is_missing() {
-        let n = node("# peripherals\n  <gpio id=\"g\" direction=\"output\" />\n");
-        assert_eq!(validate(element(), &n), Err(Issue::Missing { attr: "pin" }));
+        let n = node("# peripherals\n  <gpio id=\"g\" />\n");
+        assert_eq!(
+            coerce(element("gpio"), &n),
+            Err(Issue::Missing { attr: "pin" })
+        );
+    }
+
+    #[test]
+    fn a_declared_default_is_filled_and_anchored_at_the_node() {
+        let n = node("# peripherals\n  <i2c id=\"i\" sda=\"6\" scl=\"7\" />\n");
+        let values = coerce(element("i2c"), &n).expect("valid");
+        assert_eq!(values.text("frequency"), Some("100kHz"));
+        assert_eq!(
+            values.span("frequency").map(|span| span.start),
+            Some(n.offset)
+        );
     }
 
     #[test]
     fn an_invalid_choice_reports_the_value() {
         let n = node("# peripherals\n  <gpio id=\"g\" pin=\"18\" direction=\"sideways\" />\n");
         assert_eq!(
-            validate(element(), &n),
+            coerce(element("gpio"), &n),
             Err(Issue::Invalid {
                 attr: "direction",
                 value: "sideways"
@@ -147,7 +312,7 @@ mod tests {
     fn an_unknown_attribute_is_refused() {
         let n = node("# peripherals\n  <gpio id=\"g\" pin=\"18\" directon=\"output\" />\n");
         assert_eq!(
-            validate(element(), &n),
+            coerce(element("gpio"), &n),
             Err(Issue::Unknown {
                 attr: "directon",
                 known: &[]
@@ -156,13 +321,34 @@ mod tests {
     }
 
     #[test]
+    fn a_scalar_written_twice_is_refused() {
+        let n = node("# peripherals\n  <gpio id=\"g\" pin=\"18\" pin=\"19\" />\n");
+        assert_eq!(
+            coerce(element("gpio"), &n),
+            Err(Issue::Duplicate { attr: "pin" })
+        );
+    }
+
+    #[test]
     fn a_pin_outside_the_byte_range_is_invalid() {
         let n = node("# peripherals\n  <gpio id=\"g\" pin=\"999\" />\n");
         assert_eq!(
-            validate(element(), &n),
+            coerce(element("gpio"), &n),
             Err(Issue::Invalid {
                 attr: "pin",
                 value: "999"
+            })
+        );
+    }
+
+    #[test]
+    fn an_empty_reference_is_invalid() {
+        let n = node("# peripherals\n  <i2c id=\"i\" sda=\"\" scl=\"7\" />\n");
+        assert_eq!(
+            coerce(element("i2c"), &n),
+            Err(Issue::Invalid {
+                attr: "sda",
+                value: ""
             })
         );
     }

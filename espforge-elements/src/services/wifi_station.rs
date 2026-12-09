@@ -260,6 +260,12 @@ fn describe(cx: &mut LowerCx<'_>, node: &ParsedNode<'_>, issue: Issue<'_>) -> Re
             ),
             crate::attrs::key_span_of(node, attr),
         ),
+        Issue::Duplicate { attr } => (
+            codes::ATTR_UNKNOWN,
+            "duplicate attribute".to_string(),
+            format!("<wifi_station id=\"{id}\"> attribute `{attr}` is written twice"),
+            crate::attrs::key_span_of(node, attr),
+        ),
     };
     cx.report(code, span, title, message)
 }

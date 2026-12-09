@@ -118,11 +118,12 @@ fn describe(cx: &mut LowerCx<'_>, node: &ParsedNode<'_>, issue: Issue<'_>) -> Re
                 crate::attrs::unknown_attr(attr, known)
             ),
         ),
-        Issue::Missing { attr } | Issue::Invalid { attr, .. } => cx.report(
-            codes::I2C_INVALID_PIN,
-            node_span(node),
-            "invalid i2c pin",
-            format!("<i2c id=\"{id}\"> needs a numeric {attr}=\"...\""),
-        ),
+        Issue::Missing { attr } | Issue::Invalid { attr, .. } | Issue::Duplicate { attr } => cx
+            .report(
+                codes::I2C_INVALID_PIN,
+                node_span(node),
+                "invalid i2c pin",
+                format!("<i2c id=\"{id}\"> needs a numeric {attr}=\"...\""),
+            ),
     }
 }

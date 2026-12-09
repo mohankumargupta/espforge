@@ -70,7 +70,9 @@ fn describe(
                 "<gpio id=\"{id}\"> direction=\"{value}\" must be \"output\", \"input\" or \"bidirectional\""
             ),
         ),
-        crate::attrs::Issue::Missing { attr } | crate::attrs::Issue::Invalid { attr, .. } => cx
+        crate::attrs::Issue::Missing { attr }
+        | crate::attrs::Issue::Invalid { attr, .. }
+        | crate::attrs::Issue::Duplicate { attr } => cx
             .report(
                 codes::GPIO_INVALID_PIN,
                 node_span(node),

@@ -56,7 +56,7 @@ pub struct Ref<'a> {
 }
 
 impl<'a> Ref<'a> {
-    fn at(raw: &'a str, span: Span) -> Self {
+    pub(crate) fn at(raw: &'a str, span: Span) -> Self {
         Self {
             raw,
             name: raw.trim_start_matches('$'),
@@ -73,6 +73,22 @@ pub enum PinOrRef<'a> {
     Pin(Spanned<u8>),
     /// `cs="gpio5"` or `cs="$gpio5"`: a `<gpio>` id.
     Ref(Ref<'a>),
+}
+
+/// A value coerced to the kind the schema declares for it.
+///
+/// This is what [`crate::dynamic_attrs::coerce`] stores, so lowering reads a
+/// typed value once instead of re-parsing the same string at each step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoercedValue<'a> {
+    /// `str`, `ident`, `freq`, `ref`, `pin_or_ref` and `choice`: as written.
+    Text(&'a str),
+    /// `u32`, with its declared `range` already enforced.
+    Number(u32),
+    /// `pin` and `hex`: a byte.
+    Byte(u8),
+    /// `bool`.
+    Flag(bool),
 }
 
 /// Why an attribute could not be read.
@@ -99,6 +115,9 @@ pub enum Issue<'a> {
         attr: &'a str,
         known: &'static [&'static str],
     },
+    /// Written twice on one element. A scalar attribute has one value, so the
+    /// second spelling is ambiguous rather than an override.
+    Duplicate { attr: &'a str },
 }
 
 fn find<'a>(node: &'a ParsedNode<'a>, attr: &str) -> Option<&'a TagAttribute<'a>> {

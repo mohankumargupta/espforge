@@ -132,11 +132,12 @@ fn describe(cx: &mut LowerCx<'_>, node: &ParsedNode<'_>, issue: Issue<'_>) -> Re
             "invalid rmt id",
             "<rmt> needs id=\"rmt0\"".to_string(),
         ),
-        Issue::Missing { attr } | Issue::Invalid { attr, .. } => cx.report(
-            codes::RMT_INVALID_FREQUENCY,
-            node_span(node),
-            "invalid rmt frequency",
-            format!("<rmt id=\"{id}\"> needs a frequency like {attr}=\"...\""),
-        ),
+        Issue::Missing { attr } | Issue::Invalid { attr, .. } | Issue::Duplicate { attr } => cx
+            .report(
+                codes::RMT_INVALID_FREQUENCY,
+                node_span(node),
+                "invalid rmt frequency",
+                format!("<rmt id=\"{id}\"> needs a frequency like {attr}=\"...\""),
+            ),
     }
 }
