@@ -126,8 +126,8 @@ fn find<'a>(node: &'a ParsedNode<'a>, attr: &str) -> Option<&'a TagAttribute<'a>
 
 fn span_of(attr: &TagAttribute<'_>) -> Span {
     Span {
-        start: attr.val_offset,
-        end: attr.val_offset + attr.val.len(),
+        start: attr.val_span.start,
+        end: attr.val_span.end,
     }
 }
 

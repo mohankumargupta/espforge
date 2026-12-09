@@ -24,6 +24,8 @@ semver = { workspace = true }
 
 [dev-dependencies]
 espf = { workspace = true }
+# Property tests for `requirement::overlap` and the codegen templates.
+proptest = { workspace = true }
 
 [lints]
 workspace = true

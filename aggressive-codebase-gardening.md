@@ -696,3 +696,87 @@ in 222.16s with unchanged goldens, and
 esp-hal/esp32c3 -F esp-println/{esp32c3,auto} [-F embassy]` 0 for both the
 blocking and embassy flavour. `version = "0.9.4"`, `AGENTS.md` and
 `.github/workflows/` untouched.
+
+### Session 6
+
+§3's session 6 is G2.4, still blocked on the deferred-factory line text (see
+Session 5), so this session landed G5 — the guards — minus the two items that
+have nothing left to guard.
+
+**G5.1 hostile-input properties (`proptest`, dev-dep only)**
+
+- `espf/tests/properties.rs`: for arbitrary UTF-8, `parse_espf` returns, every
+  span it publishes satisfies `start <= end <= len` on a character boundary,
+  and `to_human` renders those spans without panicking. The property checks the
+  value assembler's diagnostics too, which is where a span is first built out of
+  an attribute.
+- It found two bugs on its first run, which is the point of the guard:
+  - `espforge-diagnostics/src/render.rs::columns` widened an empty span by one
+    **byte** (`col_start + 1`). A junk line starting on a multi-byte character
+    (`⁴`) made the renderer slice `0..1`, inside the character: a panic in the
+    CLI, not in the parser. Both ends now move to a character boundary and a
+    span narrower than a character covers that whole character. Regression test
+    `an_empty_span_on_a_multibyte_character_renders`; the shrunk case is in
+    `espf/tests/properties.proptest-regressions`.
+  - the `env:NAME` span corruption `research/10-brittle.md` §3 described:
+    `resolve` replaced `val` with the resolved text while every consumer
+    recomputed the span as `val_offset + val.len()`, so a resolved value longer
+    than its marker underlined other bytes (or past EOF). Fixed at the source:
+    `TagAttribute` now stores `val_span`, set by the parser, and all seven
+    consumers use it — `espf::diag::attr_span`, `value::insert`,
+    `elements::{attrs::span_of, dynamic_attrs, element::ident}`,
+    `core::substitutions` (both sites) and `core::spec::chip_value`.
+- `espforge-schema`: `overlap` is symmetric and `stricter` always returns one of
+  its two inputs (`requirement.rs`); a codegen template is never a panic on
+  arbitrary text, whatever the braces or quotes do (`syntax.rs`).
+
+**G5.3 boundary test**
+
+- `espforge/tests/boundaries.rs` reads every member's `Cargo.toml` and asserts
+  the ladder: the parser/schema/diagnostics layer names no element, emitter,
+  runtime or host crate; `espforge-elements` names no emitter, runtime or host
+  crate; `espforge-emit` links no runtime; `espforge-runtime` is a leaf;
+  `espforge-drivers` sees the runtime and nothing else of ours; `ureq`/`tar`/
+  `flate2` are in `espforge-core` only.
+- Two deviations from §G5.3, both because the tree disagrees with the plan:
+  - the plan says `espforge-elements` never depends on `espforge-drivers`. It
+    does, and must: the composed schema's `# devices` half lives in that crate.
+    The edge asserted instead is the one that matters for a cycle — drivers
+    depends on the runtime, and nothing depends on drivers above elements.
+  - the plan's "no `esp_hal`/`quote!`/driver-name strings in
+    `espforge-elements/src`" cannot hold while G2.4 is open. It is a shrink-only
+    ratchet in the test file instead: per-file counts for `esp_hal` (5 files,
+    62 occurrences) and `quote!` (9 files, 207). A file may only lose
+    occurrences, and a new file with either is a failure. Driver names are not
+    ratcheted: `registry.rs` and `schema.rs` hold tag names, not crate paths,
+    so a hit there is not the smell the check is for.
+
+**G5.4 example lint**
+
+- `espforge/tests/examples.rs`: every one of the 31 bundled examples runs
+  through `project::check`, so the spec, the lowering, the app logic and every
+  `diagram.json` placeholder are exercised per example, and a second test scans
+  every embedded file for `# components`, `component!`, `async_device!` and the
+  retired `espforge examples get`.
+
+**G5.5 mutation testing**
+
+- `just mutants` added (four packages, opt-in, weekly). Not run: `cargo-mutants`
+  is not installed on this machine, so the recipe is unexercised and there is no
+  kill-rate number to report.
+
+**G5.2 and G5.6 — retired**
+
+- G5.2's differential oracle had nothing left to compare: session 4 deleted
+  `generated::validate`, and the plan says the oracle dies with the duplicate.
+- G5.6 (`--format json`) is skipped on its own condition: no eval or script
+  consumes it, so it would be new surface rather than pruning.
+
+**Verified:** `cargo fmt --all -- --check` 0, `cargo clippy --workspace
+--all-targets` 0 errors with no new warning — every warning it reports sits in code
+this session did not change, and the files it added or rewrote report none —
+`cargo test --workspace` green (30 suites, up from 27: `boundaries`, `examples`
+and the parser properties),
+`cargo test -p espforge --test golden_projects -- --ignored` green with
+unchanged goldens, `version = "0.9.4"`, and no diff in `AGENTS.md` or
+`.github/workflows/`.

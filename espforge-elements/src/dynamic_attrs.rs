@@ -188,8 +188,8 @@ pub fn coerce<'a>(
             Spanned {
                 value: coerce_value(name, attr, written.val.as_ref())?,
                 span: Span {
-                    start: written.val_offset,
-                    end: written.val_offset + written.val.len(),
+                    start: written.val_span.start,
+                    end: written.val_span.end,
                 },
             },
         );

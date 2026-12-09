@@ -112,7 +112,7 @@ pub fn resolve(
                 if name.starts_with([' ', '\t']) {
                     continue;
                 }
-                let span = attr.val_offset..attr.val_offset + attr.val.len();
+                let span = attr.val_span.clone();
                 if !is_name(name) {
                     errors.push(Diagnostic::error(
                         codes::SUBSTITUTION_INVALID_NAME,
@@ -195,7 +195,7 @@ fn first_marker(parsed: &Parsed<'_>) -> Option<Range<usize>> {
         .flatten()
         .flat_map(|node| node.attributes.iter())
         .filter(|attr| is_marker(&attr.val))
-        .map(|attr| attr.val_offset..attr.val_offset + attr.val.len())
+        .map(|attr| attr.val_span.clone())
         .min_by_key(|span| span.start)
 }
 

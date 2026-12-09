@@ -12,5 +12,9 @@ repository.workspace = true
 winnow = { workspace = true }
 espforge-diagnostics = { workspace = true }
 
+[dev-dependencies]
+# `tests/properties.rs`: arbitrary input, not example input.
+proptest = { workspace = true }
+
 [lints]
 workspace = true

@@ -10,6 +10,7 @@
 //! `env:NAME` the author wrote.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttrOp {
@@ -30,6 +31,13 @@ pub struct TagAttribute<'a> {
     pub val: Cow<'a, str>,
     /// Byte offset of the value's first character in the original file.
     pub val_offset: usize,
+    /// Span of the value as written.
+    ///
+    /// Not `val_offset .. val_offset + val.len()`: once a substitution replaced
+    /// the text, `val` is the resolved value while this still points at the
+    /// `env:NAME` the author wrote. Every diagnostic must use this, or a
+    /// resolved value longer than its marker underlines the wrong bytes.
+    pub val_span: Range<usize>,
 }
 
 #[derive(Debug, Clone)]

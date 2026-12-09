@@ -59,6 +59,8 @@ cliclack = "0.5.7"
 include_dir = { version = "0.7.4", features = ["glob"] }
 esp-metadata-generated = { version = "0.5.3", features = ["build-script"] }
 tempfile = "3"
+# Dev-only: the hostile-input properties in `espf`, `espforge-schema`.
+proptest = "1"
 linkme = "0.3.37"
 # Driver fetching is host-side only: `espforge-core` uses these, the generated
 # project and `gen`/`check`/`build` never link a network crate.

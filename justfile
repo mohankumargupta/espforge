@@ -85,6 +85,12 @@ check-target:
     cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imc-unknown-none-elf
     cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imac-unknown-none-elf
 
+# Mutation testing (weekly, opt-in: needs `cargo install cargo-mutants`).
+mutants:
+    @command -v cargo-mutants >/dev/null || { echo "==> [mutants] cargo-mutants is not installed: cargo install cargo-mutants"; exit 1; }
+    @echo "==> [mutants] espf, espforge-schema, espforge-elements, espforge-core"
+    cargo mutants -p espf -p espforge-schema -p espforge-elements -p espforge-core
+
 # The manual CI workflow's steps, run locally. Safe by construction: AGENTS.md
 # forbids editing .github/workflows, so this recipe is the per-change gate and
 # the workflow stays the release-day one.

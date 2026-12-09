@@ -528,7 +528,7 @@ impl<'s> LowerCx<'s> {
     pub fn ident(&self, node: &ParsedNode<'_>) -> Ident {
         let span = node
             .get_attr_spanned("id")
-            .map(|attr| attr.val_offset..attr.val_offset + attr.val.len())
+            .map(|attr| attr.val_span.clone())
             .unwrap_or(node.offset..node.offset);
         Ident::new(node.id.as_ref(), span)
     }

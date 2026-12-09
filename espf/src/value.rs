@@ -233,7 +233,7 @@ fn insert(root: &mut Object, attr: &TagAttribute) -> Result<(), Diagnostic> {
     let key = attr.key_offset..attr.key_offset + attr.key.len();
     let val = Spanned {
         value: attr.val.to_string(),
-        span: attr.val_offset..attr.val_offset + attr.val.len(),
+        span: attr.val_span.clone(),
     };
     let segs: Vec<&str> = attr.key.split('.').collect();
     insert_at(root, &segs, attr, &key, val)
