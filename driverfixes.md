@@ -3,7 +3,7 @@
 ## Status: landed in `0.9.1`
 
 Everything below is implemented. The rest of this file is kept as the design
-record, not as a to-do list. Three deviations are worth recording:
+record, not as a to-do list. Four deviations are worth recording:
 
 - **Milestone 4, Phase 4.4 (`stts22h-rs`) was dropped, not done.**
   `stts22h-rs` and `bmi323-driver` build a typestate (`Stts22h<I2cBus<P>,
@@ -22,6 +22,12 @@ record, not as a to-do list. Three deviations are worth recording:
   and `drivergap1.md` has been superseded by
   `research/07-driver-external-limitations.md`. The four-condition gate in
   Milestone 6 below is the standing regression check.
+- **The v1 manifest path is gone.** `espforge driver migrate`, the writer and
+  v1 parser behind it, and the v1/v2 equivalence test were removed in `0.9.5`,
+  along with `PackageRef`, `Expose` and `Dependency::from_package`. The `crate`
+  block named under Milestone 4 is the v1 form and no longer exists; every
+  reference below to v1 manifests, `driver migrate` or `PackageRef` is
+  historical.
 
 **Baseline:** `espforge` workspace `0.9.0`, branch `dev`, with `drivers.md`
 Milestones 1–3 landed and `sht31` shipped as the first manifest-only driver

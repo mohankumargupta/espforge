@@ -16,6 +16,12 @@ hardware bus transports (for example `<bme280 bus="$i2c0" address="0x76" />` and
 literal constructors, and multi-bus syntax for deprecated v1 `element`
 manifests (`espforge driver migrate` stays single-bus).
 
+**Historical:** v1 manifests, `DeviceRecipe`'s `device_recipe` field and
+`espforge driver migrate` were removed in `0.9.5`. The references below
+(including `migrate_element` and `Element::device_recipe`) describe the tree
+this note was written against; `docs/002-external-driver-manifest.md` is the
+live format.
+
 ---
 
 ## 0. Motivation & Physical Hardware Reality

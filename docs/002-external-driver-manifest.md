@@ -3,7 +3,10 @@
 A driver manifest describes one `<tag />`: the arguments a user may write, the
 bus it binds to, and the Rust type and constructor `espforge` emits into
 `src/generated.rs`. Bundled manifests live in `espforge-drivers/manifests/`; a
-project may also supply its own. Every manifest is `format_version 2`.
+project may also supply its own. Every manifest is `format_version 2`: an
+`element` file that still carries `device_recipe`, `crate` or `expose` is
+rejected with a "removed v1 driver format" error naming that node, and §1 is
+the shape to write instead.
 
 The file has two halves. The **ESPF side** (`bus`, `pin`, `attr`, `dependency`)
 says what the element looks like and what it needs. The **Rust side**

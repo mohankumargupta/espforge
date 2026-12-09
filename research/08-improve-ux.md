@@ -55,7 +55,7 @@ Located diagnostics are a good foundation. The next UX step is to attach context
 
 ### 6. Driver commands are powerful but aimed at driver maintainers
 
-`espforge driver add/list/update/remove/verify/migrate` supports local and fetched manifests, lockfiles, and validation. It does not answer the end-user discovery questions: “Is this sensor supported?”, “What is its tag?”, “What crate will this add?”, “Can I use it with my chip/runtime?”, or “Show me a working app.” Driver package plumbing is not a substitute for an end-user hardware catalog.
+`espforge driver add/list/update/remove/verify` supports local and fetched manifests, lockfiles, and validation. (The former `migrate` subcommand, and the v1 manifest format it converted, were removed in `0.9.5`.) It does not answer the end-user discovery questions: “Is this sensor supported?”, “What is its tag?”, “What crate will this add?”, “Can I use it with my chip/runtime?”, or “Show me a working app.” Driver package plumbing is not a substitute for an end-user hardware catalog.
 
 ## Lessons from ESPHome
 

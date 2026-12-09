@@ -4,10 +4,10 @@ Phase 8 finishes `changes.md` §3: a driver is a `driver "<tag>"` file, it names
 its crates and its Rust in a typed `codegen` block, and it can live in the
 project, the bundled crate, or the fetched cache.
 
-The old `element` + `device_recipe` form still loads for one release. It is
-converted by `espforge driver migrate`, and the v1/v2 equivalence test
-(`espforge-elements/tests/manifests.rs`) proves every bundled driver lowers the
-same before and after the split.
+The old `element` + `device_recipe` form was removed in `0.9.5`; a `driver
+"<tag>"` file with `format_version 2` is the only driver format. A v1 file now
+fails with a "removed v1 driver format" error that names the offending node and
+points at [`docs/002`](../docs/002-external-driver-manifest.md).
 
 ---
 
@@ -201,18 +201,48 @@ entry no lock refers to.
 `check`, `gen` and `build` never fetch: they read `drivers/`, `--driver-dir` and
 the cache. Only `add`, `update` and `verify --refresh` reach the network.
 
-## 5. Migration
+## 5. Removal
 
-`espforge driver migrate <file>` rewrites a v1 `element` manifest as a v2
-`driver` file, prints it by default, and writes it with `--write`. Pins become
-`pin` declarations, `needs_address` becomes `bus "i2c"`, `crate`/`expose`
-become `dependency` blocks, and the v1 `type`/`new`/`arg` data becomes
-`codegen`. A pin template that v2 cannot express (an input pin or arbitrary
-Rust) is refused with the driver and pin named.
+`espforge driver migrate <file>` used to rewrite a v1 `element` manifest as a v2
+`driver` file: pins became `pin` declarations, `needs_address` became
+`bus "i2c"`, `crate`/`expose` became `dependency` blocks, and the v1
+`type`/`new`/`arg` data became `codegen`. The command, the writer behind it and
+the v1 parser were removed in `0.9.5`, so the migration is now a hand rewrite.
 
-The frozen v1 file at `testing/fixtures/schema-v1/drivers.schema.kdl` and the
-equivalence test are deleted one release after v2 ships, together with the v1
-branch in the lowerer.
+The shape to write instead, for the fixture driver that walkthrough used:
+
+```kdl
+driver "fx_accel" {
+    format_version 2
+    summary "Fixture accelerometer from a project driver package"
+    category "sensor"
+
+    dependency "espforge-driver-fx-accel" { path "../fx-accel-driver" }
+
+    bus "i2c" { address fixed="0x10" }
+
+    codegen {
+        runtime "blocking" {
+            type "espforge_driver_fx_accel::FxAccel"
+            constructor "espforge_driver_fx_accel::FxAccel::new({bus_device}, {address})"
+        }
+    }
+
+    example "minimal" #"<fx_accel id="accel" bus="$i2c0" address="0x10" />"#
+}
+```
+
+`id`, `bus` and `address` are synthesised by the file, so the manifest never
+declares them. Add `endpoint "<type of {bus_device}>"` only when the driver
+declares `init="deferred"` or is async. The live fixture is
+`testing/fixtures/drivers/accel.kdl`;
+[docs/002](../docs/002-external-driver-manifest.md) is the reference for every
+node.
+
+The frozen v1 file at `testing/fixtures/schema-v1/` and the v1/v2 equivalence
+test that lived in `espforge-elements/tests/manifests.rs` are deleted. There is
+no compatibility path: a project that still holds a v1 `element` file must be
+rewritten.
 
 ## 6. What stays out of KDL
 

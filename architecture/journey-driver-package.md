@@ -9,12 +9,14 @@ The point of the phase is that the tag, the crate and the manifest's bytes are
 all recorded. A project can use a bundled driver, a project driver or a fetched
 one, and be able to say which one it used.
 
-> **Phase 8 update:** the manifest below is the v1 shape this walkthrough
-> introduced. It still loads (with a deprecation warning), but new drivers use
-> the `driver` format in
-> [`journey-driver-manifest-v2.md`](journey-driver-manifest-v2.md). The v2
-> fixture manifest is `testing/fixtures/drivers/accel.kdl`; `espforge driver
-> migrate` produces it from the v1 file.
+> **Historical walkthrough.** This document records the phase that introduced
+> project driver packages, when an `element` manifest was the only shape. That
+> v1 form, its `device_recipe` block and `espforge driver migrate` were removed
+> in `0.9.5`, so nothing below loads today: §2, §3 and §5 show the retired
+> format (including `device_recipes()`, now `driver_recipes()`). The live
+> fixture is `testing/fixtures/drivers/accel.kdl`, written in the `driver`
+> format described in
+> [`journey-driver-manifest-v2.md`](journey-driver-manifest-v2.md).
 
 ---
 
