@@ -57,7 +57,40 @@ const NO_CONFIG: u32 = u32::MAX;
 /// not `PartialEq`, so the two numbers are packed instead of compared.
 fn packed(config: SpiConfig) -> u32 {
     let (khz, mode) = config.key();
+    // `NO_CONFIG` must stay unreachable: a clock that shifted into it would
+    // make an applied configuration look unapplied, and the next transfer would
+    // reconfigure the controller underneath a live device. 268 MHz is far past
+    // any silicon this runtime targets.
+    assert!(
+        khz < (1 << 28),
+        "SPI clock {khz} kHz does not fit the applied-config key"
+    );
     (khz << 4) | u32::from(mode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_applied_key_never_aliases_no_config() {
+        let fastest = SpiConfig {
+            frequency: esp_hal::time::Rate::from_khz((1 << 28) - 1),
+            mode: Mode::_3,
+        };
+        assert_ne!(packed(fastest), NO_CONFIG);
+        assert!(packed(fastest) < NO_CONFIG);
+    }
+
+    #[test]
+    #[should_panic(expected = "does not fit the applied-config key")]
+    fn a_clock_too_large_for_the_key_is_refused() {
+        let absurd = SpiConfig {
+            frequency: esp_hal::time::Rate::from_khz(1 << 28),
+            mode: Mode::_0,
+        };
+        let _ = packed(absurd);
+    }
 }
 
 /// The `Mode` variant as the number the project wrote (`0..=3`).

@@ -617,3 +617,82 @@ than allowed, and a nested `if` collapsed,
 `cargo test -p espforge --test golden_projects -- --ignored` green in 207.86s
 with unchanged goldens, `version = "0.9.4"`, and no diff in `AGENTS.md` or
 `.github/workflows/`.
+
+### Session 5
+
+§3's session 6 is G2.4, and it is not landable in one pass: `devices/recipe.rs`
+builds the *text* of a deferred factory's control line with `line_from(..)` and
+immediately stringifies it into a `RustExpr`, so lowering itself needs `quote!`
+and `esp_hal::gpio::…` strings. Making `espforge-elements` pure IR means moving
+that substitution to emission (a placeholder `RustExpr` that `EmitCx` fills),
+which is a design change, not a move. G2.4 therefore stays open with that note;
+this session landed G4, which §3 placed before G3 and which had been skipped.
+
+**G4, the three already done (verified, not redone)**
+
+- `.espforge/drivers.lock` is merged, never replaced (`record_merged`), so
+  commenting an element out and back in keeps its entry readable offline.
+- `espforge_emit::write_all` prunes the optional outputs a generation no longer
+  writes (`OPTIONAL_OUTPUTS`: `diagram.json`, `partitions.csv`, `wokwi.toml`).
+
+**G4, TLS fail-closed**
+
+- `embedded-tls` runs every handshake through `UnsecureProvider`; there is no
+  trust store. So `insecure="false"` — the declared default — used to generate a
+  client that looked verifying and was not.
+- `services/recipe.rs` now refuses it: a recipe that declares `insecure` must
+  resolve it to `true`, or lowering stops with `E0808`
+  (`SERVICE_TLS_UNVERIFIED`) on the attribute's span, naming the way out.
+  `insecure="true"` keeps `W0804`. Both bundled networking examples opt in, so
+  the goldens are unchanged. New test
+  `a_tls_client_that_asks_for_verification_is_refused`; the diagnostics
+  slice-range guard gained `801..=808`.
+
+**G4 `check` == `gen` minus disk**
+
+- `project::check` now calls `espforge_emit::generate_from_board` in memory, the
+  same call `write_checked` makes, so an unresolvable overlay placeholder fails
+  `check` instead of the next `gen`. Overlay reading moved into one
+  `overlay_files` helper both paths use, and generated warnings ride back in
+  `check`'s notes. The stale doc comment ("stops before generate") is gone.
+  New test `check_fails_where_generation_would` asserts `check` and `generate`
+  return the identical user error.
+
+**G4 runtime hardening**
+
+- `SpiConfig` packing asserts `khz < 1 << 28` before shifting, so an applied
+  configuration can never alias `NO_CONFIG = u32::MAX` and make the next
+  transfer reconfigure a live device. Two host tests: the fastest legal clock
+  stays below `NO_CONFIG`, and an absurd one panics with the new message.
+- `UartDevice::read_line_timeout(buf, timeout_ms)` plus `UartError::Timeout`
+  (`TimedOut` for `embedded_io`): a peer that goes silent returns an error
+  instead of parking a `forever()` loop. `read_line` is the unbounded wrapper
+  over it, so there is one loop. The async port keeps its unbounded
+  `read_line` — a timer there needs `embassy-time`, which is a later change.
+
+**G4 retired command**
+
+- `testing/justfile`'s `_espforge example` used `espforge examples get`, which
+  no longer exists. It now runs `espforge gen --example … --out …` and then
+  `cargo build` in that directory.
+
+**Left in G4**
+
+- `!Sync` `Clock`/`WifiStation` (`RefCell` → `critical_section::Mutex`) is not
+  done: it changes runtime initialization order on embassy boards and needs a
+  target build to check, which the next item blocks.
+- `just check-target` fails on a clean `HEAD` as well: `cargo check -p
+  espforge-runtime` cannot satisfy `esp-hal`/`esp-println`'s chip and console
+  features on its own (generated projects supply both). Verified by stashing
+  this session's tree and re-running; the recipe needs `-F esp-hal/<chip>` and
+  `-F esp-println/{<chip>,auto}` to be a real gate. It is pre-existing, not a
+  regression here.
+
+**Verified:** `cargo fmt --all -- --check` 0, `cargo clippy --workspace
+--all-targets` 0 errors / 67 warnings (baseline), `cargo test --workspace` green
+(27 suites), `cargo test -p espforge --test golden_projects -- --ignored` green
+in 222.16s with unchanged goldens, and
+`cargo check -p espforge-runtime --target riscv32imc-unknown-none-elf -F
+esp-hal/esp32c3 -F esp-println/{esp32c3,auto} [-F embassy]` 0 for both the
+blocking and embassy flavour. `version = "0.9.4"`, `AGENTS.md` and
+`.github/workflows/` untouched.

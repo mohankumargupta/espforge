@@ -152,11 +152,10 @@ fn verify_lock(out: &Path, used: &[UsedDriver]) -> Result<(), ProjectError> {
 
 /// Everything generation reads and validates, without writing anything.
 ///
-/// This is the spec pipeline plus the app logic and overlay files. It stops
-/// before [`espforge_emit::generate_from_board`], so a passing check does not
-/// promise that generation or writing succeeds (an unsupported overlay
-/// placeholder, an edited generated file): callers must not promise a
-/// buildable project from it alone.
+/// This is the spec pipeline plus the app logic, the overlay files and
+/// [`espforge_emit::generate_from_board`], so a check fails wherever a
+/// generation would: an unsupported overlay placeholder is caught here, not on
+/// the next `gen`. Only the write side is skipped.
 ///
 /// Pure apart from reading the user's directory.
 pub fn check(source: &Source, overrides: &Overrides) -> Result<Vec<String>, ProjectError> {
@@ -175,11 +174,36 @@ pub fn check(source: &Source, overrides: &Overrides) -> Result<Vec<String>, Proj
         }
     }
     crate::source::app_logic(source).map_err(ProjectError::User)?;
-    crate::source::overlay_files(source, checked.resolved.is_on("keep-zig-source"))
-        .map_err(ProjectError::User)?;
+    let overlay_owned = overlay_files(source, &checked).map_err(ProjectError::User)?;
+    let overlay: Vec<OverlayFile> = overlay_owned
+        .iter()
+        .map(|(path, contents)| OverlayFile { path, contents })
+        .collect();
+    let runtime = crate::source::runtime_source(None).map_err(ProjectError::User)?;
+    let generated = espforge_emit::generate_from_board(
+        &checked.board,
+        &checked.meta,
+        &checked.resolved,
+        &runtime,
+        &overlay,
+    )
+    .map_err(overlay_error)?;
     let mut notes = checked.notes;
     notes.extend(manifests.warnings);
+    notes.extend(
+        generated
+            .warnings
+            .iter()
+            .map(|warning| format!("warning: {warning}")),
+    );
     Ok(notes)
+}
+
+/// The overlay files pair a generation would read, owned so `check` and
+/// `generate` read them exactly once.
+fn overlay_files(source: &Source, checked: &Checked<'_>) -> Result<Vec<(String, Vec<u8>)>, String> {
+    crate::source::overlay_files(source, checked.resolved.is_on("keep-zig-source"))
+        .map_err(|e| e.to_string())
 }
 
 /// Emit and write an already validated spec.
@@ -190,9 +214,7 @@ pub fn write_checked(
     runtime_path: Option<PathBuf>,
 ) -> Result<Written, ProjectError> {
     let runtime = crate::source::runtime_source(runtime_path).map_err(ProjectError::User)?;
-    let overlay_owned =
-        crate::source::overlay_files(source, checked.resolved.is_on("keep-zig-source"))
-            .map_err(|e| ProjectError::User(e.to_string()))?;
+    let overlay_owned = overlay_files(source, checked).map_err(ProjectError::User)?;
     let overlay: Vec<OverlayFile> = overlay_owned
         .iter()
         .map(|(path, contents)| OverlayFile { path, contents })
@@ -294,6 +316,34 @@ mod tests {
                 .unwrap()
                 .contains("// mine")
         );
+    }
+
+    /// `check` runs the real generator, so it fails wherever `gen` would.
+    #[test]
+    fn check_fails_where_generation_would() {
+        let source = resolve_source(None, Some("01.Basics/helloworld"), Path::new(".")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/app.rs"), "// app").unwrap();
+        // A placeholder espforge cannot resolve: `gen` refuses it, so `check`
+        // must too, rather than passing and letting the next build fail.
+        std::fs::write(dir.path().join("diagram.json"), "{{ nope }}").unwrap();
+        let src = Source {
+            example: None,
+            dir: Some(dir.path().to_path_buf()),
+            ..source
+        };
+
+        let checked = check(&src, &Overrides::default());
+        let generated = generate(&src, &dir.path().join("out"));
+        let ProjectError::User(checked) = checked.unwrap_err() else {
+            panic!("a bad overlay is the user's error");
+        };
+        let ProjectError::User(generated) = generated.unwrap_err() else {
+            panic!("a bad overlay is the user's error");
+        };
+        assert_eq!(checked, generated);
+        assert!(checked.contains("unknown placeholder"), "{checked}");
     }
 
     #[test]

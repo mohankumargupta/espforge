@@ -44,10 +44,8 @@ _espforge example dir=demo_dir:
   rm -rf {{ dir }}
   mkdir {{ dir }}
   cargo build -p espforge
-  {{ espforge_bin }} examples get {{ example }} --out {{ dir }}
+  {{ espforge_bin }} gen --example {{ example }} --out {{ dir }} --runtime-path {{ runtime_path }}
   cd {{ dir }}
-  {{ espforge_bin }} build example.espf.txt --runtime-path {{ runtime_path }}
-  cd build
   cargo build
 
 # Build an example, make a merged flash image, shim an ESP-IDF-style build dir

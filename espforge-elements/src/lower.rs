@@ -1913,6 +1913,24 @@ driver "rmt_async" {
     }
 
     #[test]
+    fn a_tls_client_that_asks_for_verification_is_refused() {
+        // The default is `insecure="false"`, which the runtime cannot honour:
+        // it runs every handshake through `UnsecureProvider`. Fail closed.
+        let src = with_service("<https_client id=\"secure\" network=\"$home\" />");
+        let errors = lower_src_with(&src, embassy_meta()).unwrap_err();
+        assert_eq!(errors[0].code, codes::SERVICE_TLS_UNVERIFIED);
+        assert_eq!(
+            errors[0].message,
+            "TLS certificate verification is not implemented"
+        );
+        assert_eq!(
+            errors[0].labels[0].text,
+            "<https_client id=\"secure\"> cannot verify the server certificate; set \
+             insecure=\"true\" to accept an unverified connection (development only)"
+        );
+    }
+
+    #[test]
     fn an_unknown_service_tag_names_the_services() {
         let src = with_service("<ntp_client id=\"clock\" network=\"$home\" />");
         let errors = lower_src_with(&src, embassy_meta()).unwrap_err();

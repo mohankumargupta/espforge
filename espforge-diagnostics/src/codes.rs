@@ -205,6 +205,9 @@ codes! {
     SERVICE_UNSUPPORTED = "E0806";
     /// A service id the generated code already binds (`services`, `ctx`, ...).
     SERVICE_RESERVED_ID = "E0807";
+    /// A TLS client that asks for certificate verification the runtime cannot
+    /// perform yet.
+    SERVICE_TLS_UNVERIFIED = "E0808";
 
     /// A device's bus reference to a component that does not exist.
     DEVICE_UNKNOWN_COMPONENT = "E0901";
@@ -291,7 +294,7 @@ mod tests {
                         | 501..=532
                         | 601..=623
                         | 701..=709
-                        | 801..=807
+                        | 801..=808
                         | 901..=913
                         | 1201..=1203
                 ),

@@ -165,14 +165,29 @@ impl Element for ServiceRecipeElement {
             .filter(|(name, value)| *value != default_of(element, name))
             .map(|(_, value)| value);
 
-        // 6. `insecure` turns certificate verification off: a warning, not an
-        // error, because a development board is a legitimate use.
+        // 6. TLS is fail-closed. The runtime has no trust store, so `embedded-tls`
+        //    runs every handshake through `UnsecureProvider` whatever the flag
+        //    says: a project that did not opt in would look secure and not be.
+        //    Until verification exists, refuse it; `insecure="true"` stays a
+        //    warning, because a development board is a legitimate use.
         if element
             .attrs
             .iter()
             .any(|attr| attr.name == "insecure" && matches!(attr.kind, AttrKind::Bool))
-            && values.flag("insecure") == Some(true)
         {
+            if values.flag("insecure") != Some(true) {
+                return Err(cx.report(
+                    codes::SERVICE_TLS_UNVERIFIED,
+                    span_of(node, "insecure"),
+                    "TLS certificate verification is not implemented",
+                    format!(
+                        "<{tag} id=\"{}\"> cannot verify the server certificate; set \
+                         insecure=\"true\" to accept an unverified connection (development \
+                         only)",
+                        id.raw
+                    ),
+                ));
+            }
             cx.warn(
                 codes::SERVICE_INSECURE_WARNING,
                 span_of(node, "insecure"),
