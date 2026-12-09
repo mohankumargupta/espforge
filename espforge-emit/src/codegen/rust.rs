@@ -1399,9 +1399,8 @@ mod tests {
             bus.driver.init = Init::Deferred;
             bus.driver.factory_args = vec![FactoryArg::Constant(RustExpr::number(0x3C))];
             if let BusTransport::I2c(transport) = &mut bus.transport {
-                transport.endpoint = Some(
-                    RustType::parse("espforge_runtime::I2cEndpoint").expect("an endpoint"),
-                );
+                transport.endpoint =
+                    Some(RustType::parse("espforge_runtime::I2cEndpoint").expect("an endpoint"));
             }
             bus.driver.steps = vec![Step {
                 boot: RustExpr::parse("__espforge_receiver.init(0x3F)").expect("a step"),

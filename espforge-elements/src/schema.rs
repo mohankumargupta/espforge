@@ -456,19 +456,20 @@ mod tests {
     #[test]
     fn a_project_manifest_joins_the_composition() {
         let manifest = "\
-element \"demo\" section=\"devices\" {
+driver \"demo\" {
+    format_version 2
     summary \"A test driver\"
-    device_recipe {
-        bus \"i2c\"
-        feature \"demo\"
-        kind \"sensor\"
-        type \"demo::Demo\"
-        new \"demo::Demo::new\"
-        needs_address
+    category \"sensor\"
+    bus \"i2c\" {
+        address
     }
-    attr \"id\" kind=\"ident\" required=#true
-    attr \"bus\" kind=\"ref\" to=\"i2c\" required=#true
-    attr \"address\" kind=\"hex\" required=#true
+    codegen {
+        feature \"demo\"
+        runtime \"blocking\" {
+            type \"demo::Demo\"
+            constructor \"demo::Demo::new({bus_device}, {address})\"
+        }
+    }
     example \"minimal\" #\"<demo id=\"d\" bus=\"$i2c0\" address=\"0x10\" />\"#
 }
 "
@@ -488,12 +489,12 @@ element \"demo\" section=\"devices\" {
     fn a_duplicate_tag_names_both_sources() {
         let manifest = |summary: &str| {
             format!(
-                "element \"demo\" section=\"devices\" {{\n    summary \"{summary}\"\n    \
-                 device_recipe {{\n        bus \"i2c\"\n        feature \"demo\"\n        kind \"sensor\"\n        \
-                 type \"demo::Demo\"\n        new \"demo::Demo::new\"\n    }}\n    \
-                 attr \"id\" kind=\"ident\" required=#true\n    \
-                 attr \"bus\" kind=\"ref\" to=\"i2c\" required=#true\n    \
-                 example \"minimal\" #\"<demo id=\"d\" bus=\"$i2c0\" />\"#\n}}\n"
+                "driver \"demo\" {{\n    format_version 2\n    summary \"{summary}\"\n    \
+                 category \"sensor\"\n    bus \"i2c\" {{\n        address\n    }}\n    \
+                 codegen {{\n        feature \"demo\"\n        runtime \"blocking\" {{\n            \
+                 type \"demo::Demo\"\n            \
+                 constructor \"demo::Demo::new({{bus_device}}, {{address}})\"\n        }}\n    }}\n    \
+                 example \"minimal\" #\"<demo id=\"d\" bus=\"$i2c0\" address=\"0x10\" />\"#\n}}\n"
             )
         };
         let errors = compose(&[
@@ -559,12 +560,12 @@ element \"demo\" section=\"devices\" {
     /// A minimal project driver, so a session can be built without a fixture.
     fn demo(tag: &str) -> String {
         format!(
-            "element \"{tag}\" section=\"devices\" {{\n    summary \"A test driver\"\n    \
-             device_recipe {{\n        bus \"i2c\"\n        feature \"{tag}\"\n        kind \"sensor\"\n        \
-             type \"demo::Demo\"\n        new \"demo::Demo::new\"\n    }}\n    \
-             attr \"id\" kind=\"ident\" required=#true\n    \
-             attr \"bus\" kind=\"ref\" to=\"i2c\" required=#true\n    \
-             example \"minimal\" #\"<{tag} id=\"d\" bus=\"$i2c0\" />\"#\n}}\n"
+            "driver \"{tag}\" {{\n    format_version 2\n    summary \"A test driver\"\n    \
+             category \"sensor\"\n    bus \"i2c\" {{\n        address\n    }}\n    \
+             codegen {{\n        feature \"{tag}\"\n        runtime \"blocking\" {{\n            \
+             type \"demo::Demo\"\n            \
+             constructor \"demo::Demo::new({{bus_device}}, {{address}})\"\n        }}\n    }}\n    \
+             example \"minimal\" #\"<{tag} id=\"d\" bus=\"$i2c0\" address=\"0x10\" />\"#\n}}\n"
         )
     }
 }

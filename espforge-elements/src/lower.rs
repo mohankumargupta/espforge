@@ -3152,11 +3152,9 @@ driver "dual_probe" {
 "##;
 
     fn lower_dual_probe(peripherals: &str, device: &str) -> Result<Board, Vec<Diagnostic>> {
-        let session = Session::compose(&[(
-            "dual-probe.schema.kdl".to_string(),
-            DUAL_PROBE.to_string(),
-        )])
-        .expect("the probe schema loads");
+        let session =
+            Session::compose(&[("dual-probe.schema.kdl".to_string(), DUAL_PROBE.to_string())])
+                .expect("the probe schema loads");
         let src = format!(
             "# espforge\n\
              \x20 <project name=\"probe\" />\n\

@@ -1235,7 +1235,15 @@ fn slots(
             }
         }
     }
-    let steps = resolve_steps(cx, node, tag, id, &recipe.steps, &boot_values, &factory_values)?;
+    let steps = resolve_steps(
+        cx,
+        node,
+        tag,
+        id,
+        &recipe.steps,
+        &boot_values,
+        &factory_values,
+    )?;
     let async_steps = resolve_steps(
         cx,
         node,
@@ -1270,9 +1278,9 @@ fn resolve_steps(
     steps
         .iter()
         .map(|step| {
-            let call = step.call().map_err(|message| {
-                invalid_recipe(cx, node, tag, id, "a `then` step", &message)
-            })?;
+            let call = step
+                .call()
+                .map_err(|message| invalid_recipe(cx, node, tag, id, "a `then` step", &message))?;
             Ok(Step {
                 boot: call.splice(boot),
                 factory: call.splice(factory),

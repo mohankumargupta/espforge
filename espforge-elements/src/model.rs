@@ -1879,13 +1879,8 @@ impl crate::element::Lowered for BusDevice {
                             quote! { #field: #raw }
                         });
                         call_args.push(if *optional {
-                            let build = line_from(
-                                *direction,
-                                *level,
-                                *pull,
-                                *open_drain,
-                                quote! { pin },
-                            );
+                            let build =
+                                line_from(*direction, *level, *pull, *open_drain, quote! { pin });
                             quote! { self.#field.map(|pin| #build) }
                         } else {
                             line_from(
@@ -2394,7 +2389,6 @@ impl Board {
         }
         Ok(out)
     }
-
 }
 
 /// The control line a deferred factory or a `then` step builds from the

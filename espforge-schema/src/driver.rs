@@ -578,7 +578,6 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
         service_recipe: None,
         implementation,
         dependencies,
-        format: Format::V2,
         source: None,
         span,
     });
@@ -3408,7 +3407,6 @@ driver "dual" {
     fn a_v2_driver_loads_into_the_device_model() {
         let schema = load(DRIVER).expect("the driver loads");
         let element = schema.element("demo").expect("tag");
-        assert_eq!(element.format, Format::V2);
         assert_eq!(element.section, "devices");
         let recipe = element.device_recipe.as_ref().unwrap();
         assert_eq!(recipe.bus, "i2c");
