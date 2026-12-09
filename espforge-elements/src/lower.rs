@@ -1005,6 +1005,26 @@ mod tests {
         assert_eq!(cs.as_ref().unwrap().pin().0, 9);
     }
 
+    /// `esp32s3` has a second general-purpose controller; `esp32c3` does not.
+    /// The id names the esp-hal peripheral the generated bus is built from.
+    #[test]
+    fn a_second_spi_controller_is_allowed_where_the_chip_has_one() {
+        let src = SPI.replace("id=\"spi2\"", "id=\"spi3\"");
+        let board = lower_on("esp32s3", &src).expect("esp32s3 has SPI3");
+        let Bus::Spi { peripheral, .. } = &board.resources.buses()[0] else {
+            panic!("the bus is an spi bus");
+        };
+        assert_eq!(peripheral, "SPI3");
+
+        let errors = lower_on("esp32c3", &src).unwrap_err();
+        assert_eq!(errors[0].code, codes::SPI_INVALID_ID);
+        assert!(
+            errors[0].labels[0].text.contains("the id must be spi2"),
+            "{:?}",
+            errors[0]
+        );
+    }
+
     /// Chip select is an output line: a `<gpio>` declared as an input cannot
     /// carry it, even through a `$` reference.
     #[test]
@@ -2978,9 +2998,10 @@ driver "shared_async" {
         assert_eq!(errors[0].code, codes::CONFLICT_I2C_WIRING);
     }
 
-    /// `<spi>` ids are `spi2` only, so a second controller is a duplicate id,
-    /// refused before it claims a pin. The pin rollback this case used to
-    /// exercise is covered by the i2c and uart cases around it.
+    /// esp32c3 has one general-purpose controller, so a second `<spi>` cannot
+    /// pick another id: it is a duplicate id, refused before it claims a pin.
+    /// The pin rollback this case used to exercise is covered by the i2c and
+    /// uart cases around it.
     #[test]
     fn a_second_spi_controller_is_refused_before_any_pin_is_claimed() {
         let src = "# espforge\n\

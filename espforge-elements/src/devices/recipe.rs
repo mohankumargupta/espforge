@@ -6,10 +6,10 @@
 //! data and follows the same steps a hand-written device element did. It knows
 //! no tag.
 //!
-//! The typed, schema-generated `Attrs` readers still own presence and kind:
-//! [`crate::generated::validate`] runs first, so a missing or misspelled value
-//! is refused with the same wording as before, and an unmapped spelling cannot
-//! reach emission. `espforge-schema` proves at load time that every value the
+//! [`crate::dynamic_attrs::coerce`] owns presence, kind and defaults for every
+//! tag, bundled or declared by a project manifest alike: one validator reads
+//! the schema and hands lowering a typed map. An unmapped spelling cannot
+//! reach emission — `espforge-schema` proves at load time that every value the
 //! schema allows has a mapping.
 
 use espf::context::ParsedNode;
@@ -26,7 +26,6 @@ use crate::chips::rmt_caps;
 use crate::devices::{invalid_element, invalid_id, span_of, unknown_gpio, wrong_direction};
 use crate::dynamic_attrs::ValidatedAttrs;
 use crate::element::{Element, LowerCx, Reported, Section, is_rust_ident};
-use crate::generated;
 use crate::model::{
     Bus, BusDevice, BusId, BusTransport, Carrier, ClaimedPin, CsPolarity, Device, Direction,
     Driver, FactoryArg, I2cTransport, Ident, Init, Owner, OwnerKind, Pin, PinUse, PinsDevice,
@@ -68,15 +67,10 @@ impl Element for DriverElement {
             .as_ref()
             .expect("a DriverElement is only built for an element with a driver recipe");
 
-        // 1. the schema's own readers: presence, kind and allowed values.
+        // 1. the schema's own rules: presence, kind, allowed values, defaults.
         //
-        // The generated reader keeps the wording a bundled tag always had.
-        // The coercion below is the one path that turns those attributes into
-        // the typed values lowering reads, and it is the whole validator for a
-        // tag a project manifest declared, which has no build-time reader.
-        if let Some(Err(issue)) = generated::validate(tag, node) {
-            return Err(invalid_element(cx, node, tag, element, issue));
-        }
+        // One path for every tag: this map is both the validator and the
+        // typed values lowering reads.
         let values = crate::dynamic_attrs::coerce(element, node)
             .map_err(|issue| invalid_element(cx, node, tag, element, issue))?;
 

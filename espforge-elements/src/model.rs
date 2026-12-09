@@ -113,6 +113,9 @@ pub enum FlashSize {
 }
 
 impl FlashSize {
+    /// Every spelling `<ota flash_size>` accepts, in schema order.
+    pub const CHOICES: [&'static str; 4] = ["2MB", "4MB", "8MB", "16MB"];
+
     /// The size in bytes.
     pub const fn bytes(self) -> u32 {
         match self {

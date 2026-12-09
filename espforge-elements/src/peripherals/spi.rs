@@ -1,8 +1,9 @@
 //! `<spi>`: an SPI controller, its pins and its mode.
 //!
-//! The id must be `spi2`: that is the peripheral name the runtime bus is built
-//! from, and relaxing it to `spiN` would guess which chips expose `SPI3`.
-//! `frequency` has no schema default: an omitted one is the runtime's 1MHz.
+//! The id must name a general-purpose controller the chip has: `spi2`, plus
+//! `spi3` where `esp-metadata` reports it. `SPI0`/`SPI1` are the flash bus and
+//! are never offered. `frequency` has no schema default: an omitted one is the
+//! runtime's 1MHz.
 
 use espf::context::ParsedNode;
 use espf::diag::node_span;
@@ -29,14 +30,25 @@ impl Element for Spi {
 
     fn lower(&self, node: &ParsedNode<'_>, cx: &mut LowerCx<'_>) -> Result<(), Reported> {
         let id = cx.checked_ident(node, Section::Peripherals)?;
-        if id.raw != "spi2" {
+        // `SPI0`/`SPI1` drive the flash; the general-purpose block starts at
+        // `SPI2`, and a second one exists exactly where the silicon has it.
+        let available = crate::chips::spi_instances(cx.chip()).max(1) as u8;
+        let allowed: Vec<String> = (2..2 + available).map(|n| format!("spi{n}")).collect();
+        if !allowed.contains(&id.raw) {
+            let expected = match allowed.split_last() {
+                Some((last, rest)) if !rest.is_empty() => {
+                    format!("{} or {last}", rest.join(", "))
+                }
+                _ => allowed.join(", "),
+            };
             return Err(cx.report(
                 codes::SPI_INVALID_ID,
                 node_span(node),
                 "invalid spi id",
-                format!("<spi id=\"{}\">: the id must be spi2", id.raw),
+                format!("<spi id=\"{}\">: the id must be {expected}", id.raw),
             ));
         }
+        let peripheral = id.raw.to_uppercase();
 
         let attrs = Attrs::from_node(node).map_err(|issue| describe(cx, node, issue))?;
 
@@ -58,7 +70,7 @@ impl Element for Spi {
         let owner = Owner::new(OwnerKind::Spi, id.clone());
         // The controller is a physical peripheral like a UART: a second `<spi>`
         // must not be able to build a second handle to the same silicon.
-        cx.claim_peripheral("SPI2", owner.clone(), span.clone())?;
+        cx.claim_peripheral(&peripheral, owner.clone(), span.clone())?;
 
         let sclk = claim_bus_pin(cx, attrs.sclk.value, owner.clone(), span.clone())?;
         let mosi = claim_bus_pin(cx, attrs.mosi.value, owner.clone(), span.clone())?;
@@ -76,7 +88,7 @@ impl Element for Spi {
 
         cx.add_bus(Bus::Spi {
             id,
-            peripheral: "SPI2".to_string(),
+            peripheral,
             sclk,
             mosi,
             miso,

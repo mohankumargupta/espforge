@@ -1,12 +1,282 @@
-//! Chip facts used by validation.
+//! Chip facts used by validation and emission: one table, plus the questions
+//! `esp-metadata-generated` can answer itself.
+//!
+//! A chip that espforge supports is one [`ChipDef`] here: its pin table, its
+//! Wokwi board, its RMT channels and its blurb. Adding a chip means adding an
+//! entry and removing its name from [`NOT_YET_SUPPORTED`]; every consumer
+//! (pin checks, `doctor`, `wokwi`) iterates [`defs`] rather than
+//! repeating a list.
+//!
+//! Controller counts, the USB-Serial-JTAG gate and the radio/RMT presence are
+//! **not** in the table: `esp-metadata-generated` names each instance
+//! (`soc_has_uart2`, `soc_has_spi3`, …), so they are read from it. A new chip
+//! with a third UART is right without editing this file.
 
 /// Chips `esp-metadata-generated` knows about that espforge has no template
 /// or Wokwi board for yet. Remove an entry once it is supported.
 pub const NOT_YET_SUPPORTED: [&str; 1] = ["esp32p4"];
 
+/// One chip's pin facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PinCaps {
+    /// How many pins the chip has: valid pin numbers are `0 .. pins`.
+    pub pins: u8,
+    /// Pins with no output driver: usable as inputs only.
+    pub input_only: &'static [u8],
+    /// Pins wired to the SPI flash or PSRAM bus. Never usable by application
+    /// code: driving one corrupts the bus the CPU executes from.
+    pub flash: &'static [u8],
+    /// Pins whose level at reset selects a boot mode. Usable, but a warning,
+    /// because an external driver can change how the chip boots.
+    pub strapping: &'static [u8],
+}
+
+/// The RMT channels a chip exposes, and the clock their pulse lengths are
+/// counted against.
+///
+/// `tx_channels` and `rx_channels` are the **channel numbers** `esp-hal`
+/// exposes, not indices into a per-direction pool. On `esp32` and `esp32s2`
+/// the same numbers appear in both lists because every channel can do either
+/// direction; on the others the two lists are disjoint. A caller must claim
+/// the number itself, never `(number, direction)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RmtCaps {
+    pub tx_channels: &'static [u8],
+    pub rx_channels: &'static [u8],
+    /// The RMT source clock in MHz: 80 on every supported chip but `esp32h2`.
+    pub base_mhz: u32,
+}
+
+/// Everything espforge decides itself about one chip.
+#[derive(Debug, Clone, Copy)]
+pub struct ChipDef {
+    /// Chip id as ESPF spells it (`esp32c3`).
+    pub name: &'static str,
+    /// One line for prompts and `doctor`.
+    pub description: &'static str,
+    /// The pin table, consulted when a pin is claimed.
+    pub pins: PinCaps,
+    /// The Wokwi board id whose pinout matches this chip.
+    pub wokwi_board: &'static str,
+    /// The verifiable RMT channels, or `None` where the map is unverified.
+    pub rmt: Option<RmtCaps>,
+}
+
+impl ChipDef {
+    /// The `esp-metadata-generated` entry this definition describes.
+    pub fn metadata(&self) -> Option<esp_metadata_generated::Chip> {
+        chip_config(self.name)
+    }
+
+    /// Whether the chip uses the Tensilica Xtensa ISA.
+    pub fn is_xtensa(&self) -> bool {
+        self.metadata().is_some_and(|chip| chip.is_xtensa())
+    }
+
+    /// The Rust target triple `esp-metadata-generated` assigns the chip.
+    pub fn target(&self) -> Option<&'static str> {
+        self.metadata().map(|chip| chip.target())
+    }
+}
+
+const CH_0_1: &[u8] = &[0, 1];
+const CH_2_3: &[u8] = &[2, 3];
+const CH_0_3: &[u8] = &[0, 1, 2, 3];
+const CH_4_7: &[u8] = &[4, 5, 6, 7];
+const CH_0_7: &[u8] = &[0, 1, 2, 3, 4, 5, 6, 7];
+
+/// Wokwi's ESP32 DevKit board: the pinout Wokwi assumes when it has no board
+/// dedicated to the chip.
+const WOKWI_DEVKIT: &str = "board-esp32-devkit-c-v4";
+
+/// The single chip registry.
+///
+/// The pin table is generated from `esp-metadata-generated` 0.5.3 (the per-chip
+/// `pins` data it is itself generated from) and committed, because the crate
+/// does not expose it at run time. `the_documented_pin_counts_match` keeps the
+/// copy honest.
+pub(crate) const CHIPS: &[ChipDef] = &[
+    ChipDef {
+        name: "esp32",
+        description: "Xtensa dual-core, Wi-Fi + Bluetooth Classic/BLE",
+        pins: PinCaps {
+            pins: 40,
+            input_only: &[34, 35, 36, 37, 38, 39],
+            flash: &[6, 7, 8, 9, 10, 11, 16, 17],
+            strapping: &[0, 2, 5, 12, 15],
+        },
+        wokwi_board: WOKWI_DEVKIT,
+        rmt: Some(RmtCaps {
+            tx_channels: CH_0_7,
+            rx_channels: CH_0_7,
+            base_mhz: 80,
+        }),
+    },
+    ChipDef {
+        name: "esp32c2",
+        description: "RISC-V single-core, Wi-Fi 4 + BLE 5 (entry-level)",
+        pins: PinCaps {
+            pins: 21,
+            input_only: &[],
+            flash: &[11, 12, 13, 14, 15, 16, 17],
+            strapping: &[8, 9],
+        },
+        wokwi_board: WOKWI_DEVKIT,
+        rmt: None,
+    },
+    ChipDef {
+        name: "esp32c3",
+        description: "RISC-V single-core, Wi-Fi 4 + BLE 5",
+        pins: PinCaps {
+            pins: 22,
+            input_only: &[],
+            flash: &[11, 12, 13, 14, 15, 16, 17],
+            strapping: &[2, 8, 9],
+        },
+        wokwi_board: "board-esp32-c3-devkitm-1",
+        rmt: Some(RmtCaps {
+            tx_channels: CH_0_1,
+            rx_channels: CH_2_3,
+            base_mhz: 80,
+        }),
+    },
+    ChipDef {
+        name: "esp32c5",
+        description: "RISC-V single-core, dual-band Wi-Fi 6 + BLE 5 + 802.15.4",
+        pins: PinCaps {
+            pins: 29,
+            input_only: &[],
+            flash: &[15, 16, 17, 18, 19, 20, 21, 22],
+            strapping: &[2, 3, 7, 25, 26, 27, 28],
+        },
+        wokwi_board: WOKWI_DEVKIT,
+        // Advertised by esp-metadata, but the channel map is unverified: a
+        // wrong table compiles and fails on hardware.
+        rmt: None,
+    },
+    ChipDef {
+        name: "esp32c6",
+        description: "RISC-V single-core, Wi-Fi 6 + BLE 5 + 802.15.4",
+        pins: PinCaps {
+            pins: 31,
+            input_only: &[],
+            flash: &[24, 25, 26, 27, 28, 29, 30],
+            strapping: &[4, 5, 8, 9, 15],
+        },
+        wokwi_board: "board-esp32-c6-devkitc-1",
+        rmt: Some(RmtCaps {
+            tx_channels: CH_0_1,
+            rx_channels: CH_2_3,
+            base_mhz: 80,
+        }),
+    },
+    ChipDef {
+        name: "esp32c61",
+        description: "RISC-V single-core, Wi-Fi 6 + BLE 5 + 802.15.4",
+        pins: PinCaps {
+            pins: 30,
+            input_only: &[],
+            flash: &[14, 15, 16, 17, 18, 19, 20, 21],
+            strapping: &[3, 4, 7, 8, 9],
+        },
+        wokwi_board: WOKWI_DEVKIT,
+        rmt: None,
+    },
+    ChipDef {
+        name: "esp32h2",
+        description: "RISC-V single-core, BLE 5 + 802.15.4 (no Wi-Fi)",
+        pins: PinCaps {
+            pins: 28,
+            input_only: &[],
+            flash: &[6, 7],
+            strapping: &[8, 9, 25],
+        },
+        wokwi_board: "board-esp32-h2-devkitm-1",
+        // ESP32-H2's default RMT source is XTAL, a 32MHz crystal.
+        rmt: Some(RmtCaps {
+            tx_channels: CH_0_1,
+            rx_channels: CH_2_3,
+            base_mhz: 32,
+        }),
+    },
+    ChipDef {
+        name: "esp32p4",
+        description: "RISC-V dual-core, Wi-Fi 6 + BLE 5 + Ethernet (not supported yet)",
+        pins: PinCaps {
+            pins: 55,
+            input_only: &[],
+            flash: &[],
+            strapping: &[32, 33, 34, 35, 36, 37, 38],
+        },
+        wokwi_board: WOKWI_DEVKIT,
+        // Advertised by esp-metadata, but the channel map is unverified.
+        rmt: None,
+    },
+    ChipDef {
+        name: "esp32s2",
+        description: "Xtensa single-core, Wi-Fi 4, USB-OTG",
+        pins: PinCaps {
+            pins: 47,
+            input_only: &[],
+            flash: &[26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37],
+            strapping: &[0, 45, 46],
+        },
+        wokwi_board: "board-esp32-s2-devkitm-1",
+        rmt: Some(RmtCaps {
+            tx_channels: CH_0_3,
+            rx_channels: CH_0_3,
+            base_mhz: 80,
+        }),
+    },
+    ChipDef {
+        name: "esp32s3",
+        description: "Xtensa dual-core, Wi-Fi 4 + BLE 5, USB-OTG",
+        pins: PinCaps {
+            pins: 49,
+            input_only: &[],
+            flash: &[26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37],
+            strapping: &[0, 3, 45, 46],
+        },
+        wokwi_board: "board-esp32-s3-devkitc-1",
+        rmt: Some(RmtCaps {
+            tx_channels: CH_0_3,
+            rx_channels: CH_4_7,
+            base_mhz: 80,
+        }),
+    },
+    ChipDef {
+        name: "esp32s31",
+        description: "RISC-V dual-core, Wi-Fi 6 + BLE 5.4 + 802.15.4 + Ethernet",
+        pins: PinCaps {
+            pins: 62,
+            input_only: &[],
+            flash: &[26, 27, 28, 30, 31, 32],
+            strapping: &[27, 28, 36, 37, 38, 39, 40, 60, 61],
+        },
+        wokwi_board: WOKWI_DEVKIT,
+        // Advertised by esp-metadata, but the channel map is unverified.
+        rmt: None,
+    },
+];
+
 /// The metadata entry for a chip name, if the catalog knows it.
 fn chip_config(name: &str) -> Option<esp_metadata_generated::Chip> {
     esp_metadata_generated::Chip::iter().find(|c| c.name() == name)
+}
+
+/// Every chip espforge has a definition for.
+pub fn defs() -> &'static [ChipDef] {
+    CHIPS
+}
+
+/// The definition for `chip`, if espforge supports it.
+pub fn def(chip: &str) -> Option<&'static ChipDef> {
+    CHIPS.iter().find(|def| def.name == chip)
+}
+
+/// The pin table for `chip`, if espforge has one.
+pub fn caps(chip: &str) -> Option<&'static PinCaps> {
+    def(chip).map(|def| &def.pins)
 }
 
 /// Every chip `esp-metadata-generated` knows, by name.
@@ -51,26 +321,18 @@ pub fn check_chip(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The name `doctor` prints for a chip id: `esp32c3` becomes `ESP32-C3`.
+pub fn display_name(chip: &str) -> String {
+    match chip.strip_prefix("esp32") {
+        Some(rest) if !rest.is_empty() => format!("ESP32-{}", rest.to_uppercase()),
+        _ => chip.to_uppercase(),
+    }
+}
+
 /// A one-line summary of a chip, for prompts; `None` for a chip espforge has
 /// no blurb for yet.
-///
-/// NOTE: hand-kept, like [`has_usb_serial_jtag`]. This function is the only
-/// place to change, and `every_offered_chip_has_a_description` keeps it in
-/// step with the chips actually offered.
 pub fn description(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "esp32" => "Xtensa dual-core, Wi-Fi + Bluetooth Classic/BLE",
-        "esp32c2" => "RISC-V single-core, Wi-Fi 4 + BLE 5 (entry-level)",
-        "esp32c3" => "RISC-V single-core, Wi-Fi 4 + BLE 5",
-        "esp32c5" => "RISC-V single-core, dual-band Wi-Fi 6 + BLE 5 + 802.15.4",
-        "esp32c6" => "RISC-V single-core, Wi-Fi 6 + BLE 5 + 802.15.4",
-        "esp32c61" => "RISC-V single-core, Wi-Fi 6 + BLE 5 + 802.15.4",
-        "esp32h2" => "RISC-V single-core, BLE 5 + 802.15.4 (no Wi-Fi)",
-        "esp32s2" => "Xtensa single-core, Wi-Fi 4, USB-OTG",
-        "esp32s3" => "Xtensa dual-core, Wi-Fi 4 + BLE 5, USB-OTG",
-        "esp32s31" => "RISC-V dual-core, Wi-Fi 6 + BLE 5.4 + 802.15.4 + Ethernet",
-        _ => return None,
-    })
+    def(name).map(|def| def.description)
 }
 
 /// Whether the chip has the Wi-Fi radio block.
@@ -92,84 +354,54 @@ pub fn has_rmt(name: &str) -> bool {
     chip_config(name).is_some_and(|chip| chip.contains("soc_has_rmt"))
 }
 
-/// The RMT channels a chip exposes, and the clock their pulse lengths are
-/// counted against.
-///
-/// `tx_channels` and `rx_channels` are the **channel numbers** `esp-hal`
-/// exposes, not indices into a per-direction pool. On `esp32` and `esp32s2`
-/// the same numbers appear in both lists because every channel can do either
-/// direction; on the others the two lists are disjoint. A caller must claim
-/// the number itself, never `(number, direction)`.
-pub struct RmtCaps {
-    pub tx_channels: &'static [u8],
-    pub rx_channels: &'static [u8],
-    /// The RMT source clock in MHz: 80 on every supported chip but `esp32h2`.
-    pub base_mhz: u32,
-}
-
-const CH_0_1: &[u8] = &[0, 1];
-const CH_2_3: &[u8] = &[2, 3];
-const CH_0_3: &[u8] = &[0, 1, 2, 3];
-const CH_4_7: &[u8] = &[4, 5, 6, 7];
-const CH_0_7: &[u8] = &[0, 1, 2, 3, 4, 5, 6, 7];
-
 /// The RMT table for `chip`, or `None` when the chip has no verified RMT.
 ///
-/// Every chip the catalog knows is listed explicitly, including the ones that
+/// Every chip the catalog knows is defined above, including the ones that
 /// deliberately have no answer: a new chip must be added here, with its
 /// channels checked against `esp-metadata`, instead of silently inheriting
 /// another chip's table. `esp32c5`, `esp32s31` and `esp32p4` advertise RMT in
 /// `esp-metadata` but lose it until their channel map is verified — a wrong
 /// table compiles and fails on hardware.
 pub fn rmt_caps(chip: &str) -> Option<RmtCaps> {
-    let caps = match chip {
-        "esp32" => (CH_0_7, CH_0_7, 80),
-        "esp32s2" => (CH_0_3, CH_0_3, 80),
-        "esp32s3" => (CH_0_3, CH_4_7, 80),
-        "esp32c3" | "esp32c6" => (CH_0_1, CH_2_3, 80),
-        // ESP32-H2's default RMT source is XTAL, a 32MHz crystal.
-        "esp32h2" => (CH_0_1, CH_2_3, 32),
-        "esp32c2" | "esp32c61" => return None,
-        "esp32c5" | "esp32s31" | "esp32p4" => return None,
-        _ => return None,
-    };
-    Some(RmtCaps {
-        tx_channels: caps.0,
-        rx_channels: caps.1,
-        base_mhz: caps.2,
+    def(chip).and_then(|def| def.rmt)
+}
+
+/// How many of `symbols` `esp-metadata` reports for `chip`.
+fn count(chip: &str, symbols: &[&str]) -> usize {
+    chip_config(chip).map_or(0, |c| {
+        symbols.iter().filter(|symbol| c.contains(symbol)).count()
     })
 }
 
 /// How many I2C controllers the chip has.
 ///
-/// Hand-kept, like [`has_usb_serial_jtag`]: esp-metadata's generated data does
-/// not name a controller count. The RISC-V entry-level parts expose one; every
-/// other supported chip exposes two.
+/// Read from `esp-metadata`'s `soc_has_i2c0`/`soc_has_i2c1` symbols rather
+/// than hand-kept, so a new single-controller part is right without editing
+/// this file.
 pub fn i2c_instances(chip: &str) -> usize {
-    match chip {
-        "esp32c2" | "esp32c3" | "esp32c6" | "esp32h2" => 1,
-        _ => 2,
-    }
+    count(chip, &["soc_has_i2c0", "soc_has_i2c1"])
 }
 
 /// How many UART ports the chip has.
+///
+/// `soc_has_uart0..=soc_has_uart2`: `esp32s2` and the single-UART entries are
+/// two-port parts, not three.
 pub fn uart_instances(chip: &str) -> usize {
-    match chip {
-        "esp32c2" | "esp32c3" | "esp32c6" | "esp32h2" => 2,
-        _ => 3,
-    }
+    count(chip, &["soc_has_uart0", "soc_has_uart1", "soc_has_uart2"])
+}
+
+/// How many general-purpose SPI controllers the chip has, counting from
+/// `SPI2`: `SPI0`/`SPI1` are the flash bus.
+pub fn spi_instances(chip: &str) -> usize {
+    count(chip, &["soc_has_spi2", "soc_has_spi3"])
 }
 
 /// Whether the chip has the built-in USB-Serial-JTAG peripheral.
 ///
-/// NOTE: this is a hand-kept list (it replaces the old `chip == "esp32"`
-/// special case). It should eventually be read from the esp-metadata
-/// peripheral data instead; this function is the only place to change.
+/// `usb_serial_jtag_driver_supported` is `esp-metadata`'s answer, so this no
+/// longer hand-keeps a list that missed `esp32c61` and `esp32s31`.
 pub fn has_usb_serial_jtag(chip: &str) -> bool {
-    matches!(
-        chip,
-        "esp32c3" | "esp32c5" | "esp32c6" | "esp32h2" | "esp32s3" | "esp32p4"
-    )
+    chip_config(chip).is_some_and(|chip| chip.contains("usb_serial_jtag_driver_supported"))
 }
 
 #[cfg(test)]
@@ -194,9 +426,27 @@ mod tests {
     fn the_controller_counts_follow_the_chip() {
         assert_eq!(i2c_instances("esp32c3"), 1);
         assert_eq!(i2c_instances("esp32c6"), 1);
+        assert_eq!(i2c_instances("esp32c61"), 1);
+        assert_eq!(i2c_instances("esp32c5"), 1);
         assert_eq!(i2c_instances("esp32s3"), 2);
         assert_eq!(uart_instances("esp32c3"), 2);
+        assert_eq!(uart_instances("esp32s2"), 2);
+        assert_eq!(uart_instances("esp32c5"), 2);
+        assert_eq!(uart_instances("esp32c61"), 3);
         assert_eq!(uart_instances("esp32s3"), 3);
+        assert_eq!(spi_instances("esp32c3"), 1);
+        assert_eq!(spi_instances("esp32s3"), 2);
+        assert_eq!(spi_instances("esp32s2"), 2);
+        assert_eq!(spi_instances("esp32"), 2);
+    }
+
+    #[test]
+    fn the_usb_serial_jtag_follows_the_chip() {
+        assert!(has_usb_serial_jtag("esp32c3"));
+        assert!(has_usb_serial_jtag("esp32c61"));
+        assert!(has_usb_serial_jtag("esp32s31"));
+        assert!(!has_usb_serial_jtag("esp32"));
+        assert!(!has_usb_serial_jtag("esp32s2"));
     }
 
     #[test]
@@ -276,11 +526,78 @@ mod tests {
     }
 
     #[test]
-    fn every_offered_chip_has_a_description() {
-        let missing: Vec<&str> = offered_chips()
-            .into_iter()
-            .filter(|chip| description(chip).is_none())
-            .collect();
-        assert!(missing.is_empty(), "no description for {missing:?}");
+    fn every_offered_chip_has_a_description_and_a_definition() {
+        for chip in offered_chips() {
+            assert!(def(chip).is_some(), "no definition for `{chip}`");
+            assert!(description(chip).is_some(), "no description for `{chip}`");
+        }
+    }
+
+    /// Every chip espforge can target has a table, so a pin check is never
+    /// silently skipped.
+    #[test]
+    fn every_offered_chip_has_a_table() {
+        for chip in offered_chips() {
+            assert!(caps(chip).is_some(), "no pin table for `{chip}`");
+        }
+    }
+
+    /// A pin listed as special must exist on the chip.
+    #[test]
+    fn the_tables_are_self_consistent() {
+        for def in CHIPS {
+            assert!(def.pins.pins > 0, "{}", def.name);
+            for &pin in def
+                .pins
+                .input_only
+                .iter()
+                .chain(def.pins.flash)
+                .chain(def.pins.strapping)
+            {
+                assert!(
+                    pin < def.pins.pins,
+                    "{}: GPIO{pin} is outside GPIO0..GPIO{}",
+                    def.name,
+                    def.pins.pins - 1
+                );
+            }
+        }
+    }
+
+    /// The pin counts this file documents, cross-checked against the table so a
+    /// regenerated table that loses a pin is caught here.
+    #[test]
+    fn the_documented_pin_counts_match() {
+        let expected = [
+            ("esp32", 40),
+            ("esp32c2", 21),
+            ("esp32c3", 22),
+            ("esp32c5", 29),
+            ("esp32c6", 31),
+            ("esp32c61", 30),
+            ("esp32h2", 28),
+            ("esp32p4", 55),
+            ("esp32s2", 47),
+            ("esp32s3", 49),
+            ("esp32s31", 62),
+        ];
+        for (name, pins) in expected {
+            assert_eq!(caps(name).expect(name).pins, pins, "{name}");
+        }
+    }
+
+    /// `doctor` prints these names; a chip id with an unknown shape must not
+    /// lose its suffix.
+    #[test]
+    fn the_display_names_are_the_datasheet_names() {
+        assert_eq!(display_name("esp32"), "ESP32");
+        assert_eq!(display_name("esp32c3"), "ESP32-C3");
+        assert_eq!(display_name("esp32s31"), "ESP32-S31");
+    }
+
+    #[test]
+    fn an_unknown_chip_has_no_table() {
+        assert!(caps("nonesuch").is_none());
+        assert!(def("nonesuch").is_none());
     }
 }

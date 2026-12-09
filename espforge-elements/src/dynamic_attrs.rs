@@ -14,9 +14,8 @@
 //! the manifest does not declare — a typo, not a default; `Duplicate` is a
 //! scalar key written twice.
 //!
-//! `generated::validate` still runs first for a bundled tag, so the wording of
-//! its diagnostics is unchanged; this module is the map every lowering reads
-//! and the whole validator for tags loaded at run time.
+//! This is the only validator: every lowering reads the map it returns, and a
+//! tag has no other reader to disagree with.
 
 use espf::context::ParsedNode;
 use espforge_schema::{AttrDef, AttrKind, Element};

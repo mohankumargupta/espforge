@@ -5,56 +5,7 @@
 
 use std::process::{Command, ExitCode};
 
-/// All supported chips with their architecture and RISC-V target (if applicable).
-const CHIPS: &[ChipInfo] = &[
-    ChipInfo {
-        name: "ESP32",
-        arch: Arch::Xtensa,
-        riscv_target: None,
-    },
-    ChipInfo {
-        name: "ESP32-S2",
-        arch: Arch::Xtensa,
-        riscv_target: None,
-    },
-    ChipInfo {
-        name: "ESP32-S3",
-        arch: Arch::Xtensa,
-        riscv_target: None,
-    },
-    ChipInfo {
-        name: "ESP32-C2",
-        arch: Arch::RiscV,
-        riscv_target: Some("riscv32imc-unknown-none-elf"),
-    },
-    ChipInfo {
-        name: "ESP32-C3",
-        arch: Arch::RiscV,
-        riscv_target: Some("riscv32imc-unknown-none-elf"),
-    },
-    ChipInfo {
-        name: "ESP32-C6",
-        arch: Arch::RiscV,
-        riscv_target: Some("riscv32imac-unknown-none-elf"),
-    },
-    ChipInfo {
-        name: "ESP32-H2",
-        arch: Arch::RiscV,
-        riscv_target: Some("riscv32imac-unknown-none-elf"),
-    },
-];
-
-struct ChipInfo {
-    name: &'static str,
-    arch: Arch,
-    riscv_target: Option<&'static str>,
-}
-
-#[derive(PartialEq, Eq)]
-enum Arch {
-    Xtensa,
-    RiscV,
-}
+use espforge_elements::chips;
 
 struct CheckResult {
     name: &'static str,
@@ -208,15 +159,15 @@ fn print_chip_summary(env: &EnvState) {
     );
     println!("  {}", "─".repeat(46));
 
-    for chip in CHIPS {
-        let (icon, reason) = chip_status(chip, env);
-        let arch_label = match chip.arch {
-            Arch::Xtensa => "Xtensa",
-            Arch::RiscV => "RISC-V",
-        };
+    for def in chips::defs()
+        .iter()
+        .filter(|def| !chips::NOT_YET_SUPPORTED.contains(&def.name))
+    {
+        let (icon, reason) = chip_status(def, env);
+        let arch_label = if def.is_xtensa() { "Xtensa" } else { "RISC-V" };
         println!(
             "  {:<name_w$}  {:<arch_w$}  {} {}",
-            chip.name,
+            chips::display_name(def.name),
             arch_label,
             icon,
             reason,
@@ -229,50 +180,46 @@ fn print_chip_summary(env: &EnvState) {
 }
 
 /// Returns (icon, human-readable status) for a single chip.
-fn chip_status(chip: &ChipInfo, env: &EnvState) -> (&'static str, String) {
+fn chip_status(def: &chips::ChipDef, env: &EnvState) -> (&'static str, String) {
     let base_ok = env.has_cargo;
 
-    match chip.arch {
-        Arch::Xtensa => {
-            let mut missing: Vec<&str> = Vec::new();
-            if !base_ok {
-                missing.push("cargo");
-            }
-            if !env.has_esp_toolchain {
-                missing.push("esp toolchain (espup install)");
-            }
-            if !env.has_gcc_toolchain {
-                missing.push("xtensa-*-elf-gcc (espup install)");
-            }
-
-            if missing.is_empty() {
-                ("✅", "Ready".to_string())
-            } else {
-                ("❌", format!("Missing: {}", missing.join(", ")))
-            }
+    if def.is_xtensa() {
+        let mut missing: Vec<&str> = Vec::new();
+        if !base_ok {
+            missing.push("cargo");
+        }
+        if !env.has_esp_toolchain {
+            missing.push("esp toolchain (espup install)");
+        }
+        if !env.has_gcc_toolchain {
+            missing.push("xtensa-*-elf-gcc (espup install)");
         }
 
-        Arch::RiscV => {
-            let target = chip.riscv_target.unwrap_or("");
-            let has_target = env.installed_riscv_targets.iter().any(|t| t == target);
-            let has_toolchain = env.has_stable_toolchain || env.has_esp_toolchain;
+        if missing.is_empty() {
+            ("✅", "Ready".to_string())
+        } else {
+            ("❌", format!("Missing: {}", missing.join(", ")))
+        }
+    } else {
+        let target = def.target().unwrap_or("");
+        let has_target = env.installed_riscv_targets.iter().any(|t| t == target);
+        let has_toolchain = env.has_stable_toolchain || env.has_esp_toolchain;
 
-            let mut missing: Vec<String> = Vec::new();
-            if !base_ok {
-                missing.push("cargo".to_string());
-            }
-            if !has_toolchain {
-                missing.push("stable toolchain (rustup toolchain install stable)".to_string());
-            }
-            if !has_target {
-                missing.push(format!("{} (rustup target add {})", target, target));
-            }
+        let mut missing: Vec<String> = Vec::new();
+        if !base_ok {
+            missing.push("cargo".to_string());
+        }
+        if !has_toolchain {
+            missing.push("stable toolchain (rustup toolchain install stable)".to_string());
+        }
+        if !has_target {
+            missing.push(format!("{} (rustup target add {})", target, target));
+        }
 
-            if missing.is_empty() {
-                ("✅", "Ready".to_string())
-            } else {
-                ("❌", format!("Missing: {}", missing.join(", ")))
-            }
+        if missing.is_empty() {
+            ("✅", "Ready".to_string())
+        } else {
+            ("❌", format!("Missing: {}", missing.join(", ")))
         }
     }
 }
@@ -359,15 +306,29 @@ fn check_gcc_toolchain(env: &EnvState) -> CheckResult {
 }
 
 fn check_riscv_targets(env: &EnvState) -> CheckResult {
-    let targets = [
-        ("riscv32imc-unknown-none-elf", "ESP32-C2, ESP32-C3"),
-        ("riscv32imac-unknown-none-elf", "ESP32-C6, ESP32-H2"),
-    ];
+    // The targets and the chips that need them come from the one registry: a
+    // new RISC-V part adds a row without editing this function.
+    let mut targets: Vec<(&'static str, Vec<String>)> = Vec::new();
+    for def in chips::defs()
+        .iter()
+        .filter(|def| !chips::NOT_YET_SUPPORTED.contains(&def.name))
+    {
+        if def.is_xtensa() {
+            continue;
+        }
+        let Some(target) = def.target() else {
+            continue;
+        };
+        match targets.iter_mut().find(|(known, _)| *known == target) {
+            Some((_, named)) => named.push(chips::display_name(def.name)),
+            None => targets.push((target, vec![chips::display_name(def.name)])),
+        }
+    }
 
     let mut missing: Vec<String> = Vec::new();
-    for (target, chips) in &targets {
+    for (target, named) in &targets {
         if !env.installed_riscv_targets.iter().any(|t| t == target) {
-            missing.push(format!("{} ({})", target, chips));
+            missing.push(format!("{} ({})", target, named.join(", ")));
         }
     }
 
@@ -381,7 +342,7 @@ fn check_riscv_targets(env: &EnvState) -> CheckResult {
             name: "RISC-V targets",
             status: Status::Ok,
             version: Some(names),
-            note: Some("Covers ESP32-C2/C3 (riscv32imc) and ESP32-C6/H2 (riscv32imac)"),
+            note: Some("Covers every RISC-V chip in the registry"),
         }
     } else {
         let fix = missing

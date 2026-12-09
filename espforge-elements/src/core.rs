@@ -217,7 +217,8 @@ pub fn core_from_section<'n, 'a>(
                             span,
                             "unknown flash size",
                             format!(
-                                "\"{value}\" is not a flash size (expected one of: 2MB, 4MB, 8MB, 16MB)"
+                                "\"{value}\" is not a flash size (expected one of: {})",
+                                FlashSize::CHOICES.join(", ")
                             ),
                         ));
                     }
@@ -538,5 +539,80 @@ mod tests {
         assert_eq!(&src[errs[0].primary.clone()], "<gizmo");
         assert_eq!(errs[1].code, codes::CORE_DUPLICATE_ELEMENT);
         assert!(errs[1].message.contains("duplicate <chip>"));
+    }
+
+    /// The contract this reader owes `espf.schema.kdl`: `KNOWN_ATTRS` is not a
+    /// second schema, it is the schema's `espforge` section, in order.
+    ///
+    /// A `# espforge` attribute added, removed or reordered on either side
+    /// fails here instead of drifting.
+    #[test]
+    fn the_core_vocabulary_is_the_schema() {
+        for (tag, attrs) in KNOWN_ATTRS {
+            let declared: Vec<&str> = element(tag)
+                .attrs
+                .iter()
+                .map(|attr| attr.name.as_str())
+                .collect();
+            assert_eq!(declared, *attrs, "<{tag}>");
+        }
+
+        let mut in_schema: Vec<&str> = crate::schema::schema()
+            .elements
+            .iter()
+            .filter(|element| element.section == "espforge")
+            .map(|element| element.tag.as_str())
+            .collect();
+        in_schema.sort_unstable();
+
+        let mut in_reader: Vec<&str> = KNOWN_ATTRS.iter().map(|(tag, _)| *tag).collect();
+        // `<options>` is read by `Answers::from_node`, not here.
+        in_reader.push("options");
+        in_reader.sort_unstable();
+
+        assert_eq!(in_schema, in_reader);
+    }
+
+    /// `FlashSize`, `LogLevel` and `INHERIT_CHOICES` are the schema's choice
+    /// lists; the reader's own spellings cannot add or lose a value.
+    #[test]
+    fn the_flash_sizes_and_log_levels_are_the_schema_choices() {
+        let expected: Vec<String> = FlashSize::CHOICES
+            .iter()
+            .map(|choice| choice.to_string())
+            .collect();
+        assert_eq!(choices("ota", "flash_size"), expected);
+
+        let expected: Vec<String> = LogLevel::CHOICES
+            .iter()
+            .map(|choice| choice.to_string())
+            .collect();
+        assert_eq!(choices("logger", "level"), expected);
+
+        for attr in ["drivers", "network", "hal"] {
+            let expected: Vec<String> = INHERIT_CHOICES
+                .iter()
+                .map(|choice| choice.to_string())
+                .collect();
+            assert_eq!(choices("logger", attr), expected, "logger.{attr}");
+        }
+    }
+
+    fn element(tag: &str) -> &'static espforge_schema::Element {
+        crate::schema::schema()
+            .element(tag)
+            .unwrap_or_else(|| panic!("`<{tag}>` is not in espf.schema.kdl"))
+    }
+
+    fn choices(tag: &str, attr: &str) -> Vec<String> {
+        let def = element(tag)
+            .attrs
+            .iter()
+            .find(|def| def.name == attr)
+            .unwrap_or_else(|| panic!("`<{tag}>` declares no `{attr}`"));
+        match &def.kind {
+            espforge_schema::AttrKind::Choice(names) => names.clone(),
+            other => panic!("`<{tag} {attr}>` is a `{}`, not a choice", other.display()),
+        }
     }
 }

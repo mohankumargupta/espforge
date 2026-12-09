@@ -566,3 +566,54 @@ than allowed, and a nested `if` collapsed,
 `a_scalar_written_twice_is_refused`, `an_empty_reference_is_invalid`,
 `a_declared_default_is_filled_and_anchored_at_the_node` and
 `a_default_outside_its_kind_range_or_choices_is_a_load_error` pass.
+
+### Session 4
+
+**G3.5 one validator for recipe tags**
+
+- `espforge-elements/build.rs` now generates `Attrs` only for the ten
+  hand-written elements (`HAND_WRITTEN` in the build script) and asserts each
+  one is still in the composed schema, so a renamed tag fails the build instead
+  of silently generating an unused module.
+- `generated::validate` and its dispatcher are deleted. A recipe tag — bundled
+  (`ssd1306`, `sht31`, …) or declared by a project manifest — now has exactly
+  one reader: `dynamic_attrs::coerce`. There is no second validator left to
+  disagree with it, rather than two that are reconciled.
+- The module docs that described the two-phase validation were rewritten
+  (`dynamic_attrs.rs`, `devices/recipe.rs`, `lib.rs`).
+
+**G3.6 one chip registry**
+
+- `pin_caps.rs` is gone; its pin table is `ChipDef::pins` in `chips.rs`. One
+  `ChipDef` also carries the description, the Wokwi board and the RMT table.
+  `chips::caps`/`def`/`defs` are the only accessors.
+- `doctor` iterates `chips::defs()` and derives its RISC-V target rows from the
+  same registry; its own `CHIPS`/`ChipInfo`/`Arch` list is deleted. `wokwi::board`
+  reads `ChipDef::wokwi_board`, so the silent `_ =>` fallback is gone too.
+- Instance counts are read from `esp-metadata`'s per-chip symbols, not
+  hand-kept: `uart_instances` (`uart0..=uart2`), `i2c_instances`
+  (`i2c0`/`i2c1`), `spi_instances` (`spi2`/`spi3`) and `has_usb_serial_jtag`
+  (`usb_serial_jtag_driver_supported`). That fixes `uart_instances("esp32s2")`
+  and `("esp32c5")` (2, not 3), `i2c_instances` on `esp32c5`/`esp32c61` (1, not
+  2), and adds `esp32c61`/`esp32s31` to the USB-Serial-JTAG gate.
+- `SPI3` is accepted where the silicon has it (`esp32`, `esp32s2`, `esp32s3`,
+  `esp32s31`, `esp32p4`); the claimed peripheral and the emitted handle come
+  from the id, so `<spi id="spi3">` builds `SPI3`. `esp32c3` still refuses it
+  with "the id must be spi2". New test
+  `a_second_spi_controller_is_allowed_where_the_chip_has_one`.
+
+**G3.7 `core.rs` contract test**
+
+- `the_core_vocabulary_is_the_schema` asserts `KNOWN_ATTRS` equals the schema's
+  `espforge` section, tag by tag and attribute by attribute in order;
+  `<options>` is named as the one element the core reader does not own.
+- `the_flash_sizes_and_log_levels_are_the_schema_choices` asserts
+  `FlashSize::CHOICES`, `LogLevel::CHOICES` and `INHERIT_CHOICES` against the
+  `ota.flash_size` and `logger.{level,drivers,network,hal}` choice lists.
+  `FlashSize` gained `CHOICES`, which the unknown-size diagnostic now reuses.
+
+**Verified:** `cargo fmt --all -- --check` 0, `cargo clippy --workspace
+--all-targets` 0 errors / 67 warnings, `cargo test --workspace` green,
+`cargo test -p espforge --test golden_projects -- --ignored` green in 207.86s
+with unchanged goldens, `version = "0.9.4"`, and no diff in `AGENTS.md` or
+`.github/workflows/`.

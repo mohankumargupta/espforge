@@ -18,17 +18,15 @@ use super::chip::Chip;
 /// Wokwi's serial monitor part id, used by `diagram.json` connections.
 pub const SERIAL_MONITOR: &str = "$serialMonitor";
 
-/// Wokwi board id for a chip (this used to be an if-chain in the template).
+/// Wokwi board id for a chip, read from the one chip registry.
+///
+/// A chip Wokwi has no dedicated board for names the ESP32 DevKit in its own
+/// registry entry, so this is exhaustive instead of a silent fallback: adding
+/// a chip changes `chips.rs` only.
 pub fn board(chip: &str) -> &'static str {
-    match chip {
-        "esp32c3" => "board-esp32-c3-devkitm-1",
-        "esp32c6" => "board-esp32-c6-devkitc-1",
-        "esp32h2" => "board-esp32-h2-devkitm-1",
-        "esp32s2" => "board-esp32-s2-devkitm-1",
-        "esp32s3" => "board-esp32-s3-devkitc-1",
-        // "esp32" and anything Wokwi has no dedicated board for.
-        _ => "board-esp32-devkit-c-v4",
-    }
+    espforge_elements::chips::def(chip)
+        .unwrap_or_else(|| panic!("`{chip}` has no Wokwi board: only a known chip reaches here"))
+        .wokwi_board
 }
 
 /// The emitted `wokwi.toml`.

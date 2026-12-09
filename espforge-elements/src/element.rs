@@ -446,7 +446,7 @@ impl<'s> LowerCx<'s> {
     /// records anything, so a refused pin is never left claimed and there is
     /// nothing for the element's rollback to undo.
     fn check_pin_caps(&mut self, pin: Pin, span: &Range<usize>, need: PinUse) -> bool {
-        let Some(caps) = crate::pin_caps::caps(&self.chip) else {
+        let Some(caps) = crate::chips::caps(&self.chip) else {
             self.report(
                 codes::PIN_CAPS_MISSING,
                 span.clone(),

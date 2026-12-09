@@ -15,16 +15,17 @@ pub mod dynamic_attrs;
 pub mod element;
 pub mod lower;
 pub mod peripherals;
-pub mod pin_caps;
 pub mod raw_bus;
 pub mod registry;
 pub mod rmt;
 pub mod schema;
 
-/// One `Attrs` struct per element in `espf.schema.kdl`, written by `build.rs`.
+/// One `Attrs` struct per hand-written element, written by `build.rs`.
 ///
-/// Included in a module body rather than declared as a `src/`-backed module:
-/// the file lives in `OUT_DIR`, so a build never dirties the working tree.
+/// Recipe-driven tags have no entry: they read the same schema through
+/// [`dynamic_attrs::coerce`]. Included in a module body rather than declared as
+/// a `src/`-backed module: the file lives in `OUT_DIR`, so a build never
+/// dirties the working tree.
 pub mod generated {
     include!(concat!(env!("OUT_DIR"), "/element_attrs.rs"));
 }
