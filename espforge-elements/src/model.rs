@@ -1256,7 +1256,7 @@ pub struct Step {
 /// A bus-backed device: a driver for a specific part, plus one concrete bus
 /// transport.
 ///
-/// Every `device_recipe` lowers to this shape, and a hand-written `Element`
+/// Every driver recipe lowers to this shape, and a hand-written `Element`
 /// can build one too, so a driver that needs its own Rust file still emits its
 /// `Devices` field and initialiser the same way. The recipe is data: the type,
 /// the constructor and the arguments are strings the schema itself supplied.
@@ -1827,7 +1827,7 @@ impl crate::element::Lowered for BusDevice {
             let factory = format_ident!("{}", factory_name(&name_text));
             let endpoint_ty = transport.endpoint(async_bus).unwrap_or_else(|| {
                 panic!(
-                    "deferred device `<{}>` has no `endpoint` in its device_recipe",
+                    "deferred device `<{}>` has no `endpoint` in its driver recipe",
                     tag
                 )
             });

@@ -1,4 +1,4 @@
-//! The v2 `driver` manifest: a typed front end for the same model.
+//! The `driver` manifest: a typed front end for the same model.
 //!
 //! A `driver "<tag>"` file carries no raw Rust. Its `codegen` block names a
 //! type and a constructor as templates whose only holes are the manifest's own
@@ -7,10 +7,10 @@
 //! replaced by sentinel identifiers, so a typo is a manifest error at load
 //! rather than a `rustc` error in a generated project.
 //!
-//! The parser compiles the result into the v1 [`Element`] shape: a
-//! [`DeviceRecipe`] plus `AttrDef`s. Lowering and emission therefore keep one
-//! interpreter, and the v1/v2 equivalence test compares recipes rather than
-//! trusting two code paths to agree.
+//! The parser compiles the result into the shared [`Element`] shape: a
+//! [`DriverRecipe`] plus `AttrDef`s. Lowering and emission therefore keep one
+//! interpreter for manifest-declared and hand-written drivers alike, and the
+//! manifest is proved to reach the same recipe a typed element would.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -501,7 +501,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
         };
         (recipe, Vec::new())
     } else {
-        let mut built: Vec<DeviceRecipe> = Vec::new();
+        let mut built: Vec<DriverRecipe> = Vec::new();
         for transport in &transports {
             // A transport may amend the driver's dependency set: a dual-bus
             // crate enables only the selected transport's Cargo feature.
@@ -574,7 +574,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
         see_also,
         provides: None,
         recipe: None,
-        device_recipe: Some(recipe),
+        driver: Some(recipe),
         service_recipe: None,
         implementation,
         dependencies,
@@ -871,7 +871,7 @@ fn add_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
 
 /// The dependency whose crate the codegen type names.
 fn implementation_dependency(
-    recipe: &DeviceRecipe,
+    recipe: &DriverRecipe,
     dependencies: &[Dependency],
 ) -> Option<Dependency> {
     let type_root = recipe.ty.split("::").next().unwrap_or_default().to_string();
@@ -2091,7 +2091,7 @@ fn build_recipe(
     dependencies: &[Dependency],
     parts: &[RecipePart],
     errors: &mut Vec<SchemaError>,
-) -> Option<DeviceRecipe> {
+) -> Option<DriverRecipe> {
     if codegen.blocking.is_none() && codegen.asynchronous.is_none() {
         errors.push(err(
             codegen.span.clone(),
@@ -2476,7 +2476,7 @@ fn build_recipe(
     };
     async_mode.steps = async_steps;
 
-    Some(DeviceRecipe {
+    Some(DriverRecipe {
         bus: bus.kind.clone(),
         rmt: bus.rmt,
         feature: codegen.feature.clone().unwrap_or_default(),
@@ -3151,7 +3151,7 @@ driver "rmt_demo" {
     fn an_rmt_bus_keeps_its_direction_and_synthesizes_pin_and_channel() {
         let schema = load(RMT).expect("the RMT driver loads");
         let element = schema.element("rmt_demo").expect("tag");
-        let recipe = element.device_recipe.as_ref().expect("a recipe");
+        let recipe = element.driver.as_ref().expect("a recipe");
         let rmt = recipe.rmt.expect("the bus keeps its RMT settings");
         assert_eq!(rmt.direction, RmtBusDirection::Tx);
         assert_eq!((rmt.clk_divider, rmt.duty), (1, 50));
@@ -3206,7 +3206,7 @@ driver "rmt_demo" {
     fn a_multi_transport_driver_loads_one_recipe_per_kind() {
         let schema = load(MULTI).expect("the driver loads");
         let element = schema.element("dual").expect("tag");
-        let recipe = element.device_recipe.as_ref().expect("a recipe");
+        let recipe = element.driver.as_ref().expect("a recipe");
         assert_eq!(recipe.bus, "i2c", "the first transport is the element's own");
         assert_eq!(recipe.transports.len(), 2);
         assert_eq!(recipe.transports[0].bus, "i2c");
@@ -3326,7 +3326,7 @@ driver "dual" {
     fn a_busless_driver_loads_without_a_bus_attribute() {
         let schema = load(BUSLESS).expect("the driver loads");
         let element = schema.element("hx711").expect("tag");
-        let recipe = element.device_recipe.as_ref().expect("a recipe");
+        let recipe = element.driver.as_ref().expect("a recipe");
         assert_eq!(recipe.bus, "none");
         assert_eq!(recipe.new, "loadcell::hx711::HX711::new");
         assert_eq!(recipe.args.len(), 3, "two pins and the delay map");
@@ -3361,7 +3361,7 @@ driver "dual" {
         let recipe = schema
             .element("hx711")
             .expect("tag")
-            .device_recipe
+            .driver
             .clone()
             .expect("a recipe");
         let drains: Vec<_> = recipe
@@ -3408,7 +3408,7 @@ driver "dual" {
         let schema = load(DRIVER).expect("the driver loads");
         let element = schema.element("demo").expect("tag");
         assert_eq!(element.section, "devices");
-        let recipe = element.device_recipe.as_ref().unwrap();
+        let recipe = element.driver.as_ref().unwrap();
         assert_eq!(recipe.bus, "i2c");
         assert_eq!(recipe.feature, "demo");
         assert_eq!(recipe.address, AddressNeed::Any);
@@ -3482,7 +3482,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(
@@ -3532,7 +3532,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert!(!recipe.fallible);
@@ -3569,7 +3569,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(recipe.args[0], crate::CtorArg::Bus);
@@ -3595,7 +3595,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(recipe.new, "demo::Demo::new");
@@ -3639,7 +3639,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(recipe.new, "demo::Demo::new");
@@ -3667,7 +3667,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(recipe.args[0], crate::CtorArg::Bus);
@@ -3692,7 +3692,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert!(
@@ -3747,7 +3747,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(
@@ -3840,7 +3840,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(recipe.steps.len(), 1);
@@ -3870,7 +3870,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(recipe.steps.len(), 1);
@@ -3939,7 +3939,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert!(recipe.steps.is_empty());
@@ -3996,7 +3996,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert!(!recipe.args.contains(&crate::CtorArg::Address));
@@ -4025,7 +4025,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert!(recipe.fallible);
@@ -4102,7 +4102,7 @@ driver "pinned" {
 }
 "##;
 
-    fn arg<'a>(recipe: &'a DeviceRecipe, name: &str) -> &'a DeviceArg {
+    fn arg<'a>(recipe: &'a DriverRecipe, name: &str) -> &'a DeviceArg {
         recipe
             .args
             .iter()
@@ -4117,7 +4117,7 @@ driver "pinned" {
         let recipe = schema
             .element("pinned")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
 
@@ -4156,7 +4156,7 @@ driver "pinned" {
         let recipe = schema
             .element("pinned")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
 
@@ -4297,7 +4297,7 @@ driver "panel" {
         let recipe = schema
             .element("panel")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(recipe.parts.len(), 1);
@@ -4327,9 +4327,9 @@ driver "panel" {
             schema
                 .elements
                 .iter()
-                .filter(|element| element.device_recipe.is_some())
+                .filter(|element| element.driver.is_some())
                 .all(|element| element.tag == "panel"
-                    || element.device_recipe.as_ref().unwrap().parts.is_empty())
+                    || element.driver.as_ref().unwrap().parts.is_empty())
         );
     }
 

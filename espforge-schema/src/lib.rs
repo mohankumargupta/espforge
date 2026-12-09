@@ -145,10 +145,9 @@ pub struct Element {
     /// The `recipe` child, when this element is a device built from a pin
     /// reference and booleans rather than its own Rust file.
     pub recipe: Option<Recipe>,
-    /// The `device_recipe` child, when this element is a driver built from a
-    /// bus, auxiliary pins and value slots rather than its own Rust
-    /// file.
-    pub device_recipe: Option<DeviceRecipe>,
+    /// The driver recipe, when this element is a driver built from a bus,
+    /// auxiliary pins and value slots rather than its own Rust file.
+    pub driver: Option<DriverRecipe>,
     /// The `service_recipe` child, when this element is a service built from
     /// its network provider, config fields and arguments rather than its own
     /// Rust file.
@@ -214,8 +213,8 @@ impl Dependency {
     /// Whether `other` names the same crate from the same source.
     ///
     /// `path`, `git` and `rev` must match exactly; a missing one is "same as
-    /// the other", because a v1 bundled `deps` entry names no version while a
-    /// v2 manifest may add one. Versions are Cargo requirements, so `0.8.1`
+    /// the other", because a bundled `deps` entry may name no version while a
+    /// manifest adds one. Versions are Cargo requirements, so `0.8.1`
     /// and `0.8.2` are one caret window and describe one source.
     pub fn same_source(&self, other: &Self) -> bool {
         fn agree<T: PartialEq>(left: &Option<T>, right: &Option<T>) -> bool {
@@ -303,14 +302,13 @@ pub struct Recipe {
     pub span: Range<usize>,
 }
 
-/// The `device_recipe` child of a `# devices` element: how to build a driver
-/// from one bus, its auxiliary pins and its value slots, with no
-/// Rust file of its own.
+/// A driver recipe: how to build a driver from one bus, its auxiliary pins and
+/// its value slots, with no Rust file of its own.
 ///
 /// The recipe carries data, not code. Each [`DeviceArg`] either maps an ESPF
 /// spelling to the Rust expression it emits, or templates a claimed pin, so the
 /// generic lowerer never parses a Rust expression to fill a placeholder.
-/// The bus modes a `device_recipe` declares it supports.
+/// The bus modes a driver recipe declares it supports.
 ///
 /// One `runtime "blocking"` / `runtime "async"` line per mode. A recipe with
 /// no line is blocking, which is every driver today; a driver that gains an
@@ -455,7 +453,7 @@ impl Default for RmtBusConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeviceRecipe {
+pub struct DriverRecipe {
     /// The bus kind the device binds to: `i2c`, `spi`, `uart` or `rmt`.
     ///
     /// The element carries a `bus="$<peripheral id>"` attribute; this word is
@@ -477,8 +475,8 @@ pub struct DeviceRecipe {
     /// Whether the constructor returns a `Result`.
     ///
     /// `codegen { fallible #false }` names a crate whose `new()` returns the
-    /// device directly, so the generated call maps no error. A v1 recipe is
-    /// always fallible.
+    /// device directly, so the generated call maps no error. A recipe that
+    /// omits the line is fallible.
     pub fallible: bool,
     /// Crates the generated project must name because of this driver
     /// (`embedded-graphics`).
@@ -537,12 +535,12 @@ pub struct DeviceRecipe {
     /// describes. When non-empty every transport is present, including this
     /// recipe's own, and lowering selects one by the `bus=` reference's kind
     /// (or by its absence, for a `bus "none"` variant).
-    pub transports: Vec<DeviceRecipe>,
-    /// Span of the `device_recipe` node in the schema text.
+    pub transports: Vec<DriverRecipe>,
+    /// Span of the `driver` node in the schema text.
     pub span: Range<usize>,
 }
 
-/// One `compose` block of a [`DeviceRecipe`]: a companion driver on the
+/// One `compose` block of a [`DriverRecipe`]: a companion driver on the
 /// composite's bus, with its attributes filled from the composite's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecipePart {
@@ -661,7 +659,7 @@ impl Step {
     }
 }
 
-/// One `arg` of a [`DeviceRecipe`]: a slot the constructor takes, either a
+/// One `arg` of a [`DriverRecipe`]: a slot the constructor takes, either a
 /// value mapped from the attribute's spelling or a claimed auxiliary pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceArg {
@@ -1475,7 +1473,7 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
         see_also,
         provides,
         recipe,
-        device_recipe: None,
+        driver: None,
         service_recipe,
         implementation: None,
         dependencies: Vec::new(),
@@ -2628,7 +2626,7 @@ fn check_references(schema: &Schema, errors: &mut Vec<SchemaError>) {
 /// name the spec element writes.
 fn check_compositions(schema: &Schema, errors: &mut Vec<SchemaError>) {
     for element in &schema.elements {
-        let Some(recipe) = &element.device_recipe else {
+        let Some(recipe) = &element.driver else {
             continue;
         };
         for part in &recipe.parts {
@@ -2640,11 +2638,11 @@ fn check_compositions(schema: &Schema, errors: &mut Vec<SchemaError>) {
                 ));
                 continue;
             };
-            let Some(part_recipe) = &part_element.device_recipe else {
+            let Some(part_recipe) = &part_element.driver else {
                 errors.push(err(
                     part.span.clone(),
                     format!("`<{}>` is not a driver", part.tag),
-                    "`compose` builds a device, so the tag must declare a device recipe",
+                    "`compose` builds a device, so the tag must declare a driver recipe",
                 ));
                 continue;
             };

@@ -3226,7 +3226,7 @@ driver "dual_probe" {
     /// A `bus "uart"` recipe becomes a device that owns the port: the transport
     /// names the port, and emission builds the `UartDevice` for it.
     #[test]
-    fn a_uart_device_recipe_binds_the_port() {
+    fn a_uart_driver_binds_the_port() {
         let board = lower_uart_probe(
             UART_PROBE_BLOCKING,
             "  <uart_probe id=\"probe\" bus=\"$uart1\" />\n",
@@ -3293,7 +3293,7 @@ driver "dual_probe" {
     /// constructor argument and the pin is claimed as an input.
     #[test]
     fn an_input_pin_reaches_the_constructor_as_an_input() {
-        use crate::devices::recipe::DeviceRecipeElement;
+        use crate::devices::recipe::DriverElement;
 
         const PIN_PROBE: &str = r##"
             driver "pin_probe" {
@@ -3350,7 +3350,7 @@ driver "dual_probe" {
                 .lower(node, &mut cx)
                 .unwrap_or_else(|error| panic!("`<{tag}>` lowers: {error:?}"));
         }
-        DeviceRecipeElement::new("pin_probe")
+        DriverElement::new("pin_probe")
             .lower(&devices[0], &mut cx)
             .expect("the probe lowers");
 
@@ -3375,7 +3375,7 @@ driver "dual_probe" {
     /// and reads.
     #[test]
     fn a_bidirectional_pin_reaches_the_constructor_as_a_flex() {
-        use crate::devices::recipe::DeviceRecipeElement;
+        use crate::devices::recipe::DriverElement;
 
         const FLEX_PROBE: &str = r##"
             driver "flex_probe" {
@@ -3430,7 +3430,7 @@ driver "dual_probe" {
                 .lower(node, &mut cx)
                 .unwrap_or_else(|error| panic!("`<{tag}>` lowers: {error:?}"));
         }
-        DeviceRecipeElement::new("flex_probe")
+        DriverElement::new("flex_probe")
             .lower(&devices[0], &mut cx)
             .expect("the probe lowers");
 

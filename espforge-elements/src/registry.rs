@@ -5,8 +5,8 @@
 //! this crate explicitly, and the "registry is non-empty" test guards the
 //! other failure mode: a slice the linker drops.
 //!
-//! The recipe doors — a pin device with a `recipe`, a device with a
-//! `device_recipe`, a service with a `service_recipe` — are not process-wide:
+//! The recipe doors — a pin device with a `recipe`, a device with a driver
+//! recipe, a service with a `service_recipe` — are not process-wide:
 //! they are built from the schema a [`Session`](crate::schema::Session) owns,
 //! so two sessions generated in one process cannot disagree about a tag. The
 //! coherence tests keep the four doors apart: every element has exactly one
@@ -59,7 +59,7 @@ mod tests {
     }
 
     /// An element must have exactly one implementation: a hand-written
-    /// `Element` in the slice, or a `recipe` / `device_recipe` in the schema —
+    /// `Element` in the slice, or a `recipe` / driver recipe in the schema —
     /// never both, never neither. Pure, so the "two doors" failure is
     /// exercised without adding a real element.
     fn implementation_problem(
@@ -71,13 +71,13 @@ mod tests {
             .filter(|tag| **tag == element.tag.as_str())
             .count();
         let recipe = element.recipe.is_some()
-            || element.device_recipe.is_some()
+            || element.driver.is_some()
             || element.service_recipe.is_some();
         match (registered, recipe) {
             (1, false) | (0, true) => None,
             (0, false) => Some(format!(
-                "`<{}>` has no implementation: add a `recipe` (a `device_recipe` for a \
-                 device, a `service_recipe` for a service) to its schema block, or \
+                "`<{}>` has no implementation: add a `recipe` to its schema block (a \
+                 `driver` manifest for a device, a `service_recipe` for a service), or \
                  `espforge-elements/src/{}/{}.rs`",
                 element.tag,
                 element.section,
@@ -128,7 +128,7 @@ mod tests {
         assert!(implementation_problem(led, &[]).is_none());
     }
 
-    /// The device door is open: a `device_recipe` element is found without a
+    /// The device door is open: a driver recipe element is found without a
     /// Rust file, in schema order after the pin recipes.
     #[test]
     fn the_device_door_reaches_every_recipe_driver() {
@@ -140,7 +140,7 @@ mod tests {
             assert_eq!(registered.tag(), tag);
             assert!(
                 session
-                    .device_recipes()
+                    .driver_recipes()
                     .iter()
                     .any(|recipe| recipe.tag() == tag),
                 "`<{tag}>` comes from its device recipe"
@@ -153,10 +153,10 @@ mod tests {
         }
     }
 
-    /// A device with a `device_recipe` *and* a registered implementation has
+    /// A device with a driver recipe *and* a registered implementation has
     /// two doors, and the coherence test names the file to delete.
     #[test]
-    fn a_device_recipe_beside_a_rust_file_is_refused() {
+    fn a_driver_beside_a_rust_file_is_refused() {
         let schema = schema();
         let ili = schema
             .element("ili9341")

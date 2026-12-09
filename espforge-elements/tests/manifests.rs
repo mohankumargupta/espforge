@@ -41,6 +41,6 @@ fn every_bundled_tag_has_exactly_one_file_named_after_it() {
 #[test]
 fn a_fixed_address_is_preserved() {
     let v2 = load_v2();
-    let recipe = v2.element("scd4x").unwrap().device_recipe.as_ref().unwrap();
+    let recipe = v2.element("scd4x").unwrap().driver.as_ref().unwrap();
     assert_eq!(recipe.address, AddressNeed::Fixed(0x62));
 }

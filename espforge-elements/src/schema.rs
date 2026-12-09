@@ -23,7 +23,7 @@ use std::sync::OnceLock;
 use espforge_schema::Schema;
 
 use crate::devices::pin::PinRecipeElement;
-use crate::devices::recipe::DeviceRecipeElement;
+use crate::devices::recipe::DriverElement;
 use crate::element::Element;
 use crate::registry;
 use crate::services::recipe::ServiceRecipeElement;
@@ -95,8 +95,8 @@ pub struct Session {
     /// One interpreter per schema element that declares a recipe, in schema
     /// order.
     pin_recipes: Vec<PinRecipeElement>,
-    /// One interpreter per schema element that declares a `device_recipe`.
-    device_recipes: Vec<DeviceRecipeElement>,
+    /// One interpreter per schema element that declares a driver recipe.
+    driver_recipes: Vec<DriverElement>,
     /// One interpreter per schema element that declares a `service_recipe`.
     service_recipes: Vec<ServiceRecipeElement>,
 }
@@ -125,11 +125,11 @@ impl Session {
             .filter(|element| matches!(element.section.as_str(), "peripherals" | "devices"))
             .map(|element| PinRecipeElement::new(element.tag.clone()))
             .collect();
-        let device_recipes = schema
+        let driver_recipes = schema
             .elements
             .iter()
-            .filter(|element| element.device_recipe.is_some())
-            .map(|element| DeviceRecipeElement::new(element.tag.clone()))
+            .filter(|element| element.driver.is_some())
+            .map(|element| DriverElement::new(element.tag.clone()))
             .collect();
         let service_recipes = schema
             .elements
@@ -140,7 +140,7 @@ impl Session {
         Self {
             schema,
             pin_recipes,
-            device_recipes,
+            driver_recipes,
             service_recipes,
         }
     }
@@ -156,8 +156,8 @@ impl Session {
     }
 
     /// The device interpreters this session built, in schema order.
-    pub fn device_recipes(&self) -> &[DeviceRecipeElement] {
-        &self.device_recipes
+    pub fn driver_recipes(&self) -> &[DriverElement] {
+        &self.driver_recipes
     }
 
     /// The service interpreters this session built, in schema order.
@@ -181,7 +181,7 @@ impl Session {
             .find(|element| element.tag() == tag)
             .map(|element| element as &dyn Element)
             .or_else(|| {
-                self.device_recipes
+                self.driver_recipes
                     .iter()
                     .find(|element| element.tag() == tag)
                     .map(|element| element as &dyn Element)
@@ -227,7 +227,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("`<{tag}>` is in the composed schema"));
             assert_eq!(element.section, "devices");
             assert!(
-                element.device_recipe.is_some(),
+                element.driver.is_some(),
                 "`<{tag}>` is a device recipe"
             );
             assert!(
@@ -252,10 +252,10 @@ mod tests {
     }
 
     #[test]
-    fn a_device_recipe_reads_its_bus_and_slots() {
+    fn a_driver_reads_its_bus_and_slots() {
         let schema = schema();
         let ssd1306 = schema.element("ssd1306").unwrap();
-        let recipe = ssd1306.device_recipe.as_ref().unwrap();
+        let recipe = ssd1306.driver.as_ref().unwrap();
         assert_eq!(recipe.bus, "i2c");
         assert_eq!(recipe.feature, "ssd1306");
         assert_eq!(recipe.kind, "display");
@@ -272,7 +272,7 @@ mod tests {
 
         // The SPI display takes its bus and templates its control lines.
         let ili9341 = schema.element("ili9341").unwrap();
-        let recipe = ili9341.device_recipe.as_ref().unwrap();
+        let recipe = ili9341.driver.as_ref().unwrap();
         assert_eq!(recipe.bus, "spi");
         assert_eq!(recipe.address, espforge_schema::AddressNeed::None);
         let pins: Vec<&str> = recipe
@@ -300,7 +300,7 @@ mod tests {
     #[test]
     fn the_sensor_recipe_names_no_dependency() {
         let scd4x = schema().element("scd4x").unwrap();
-        assert!(scd4x.device_recipe.as_ref().unwrap().deps.is_empty());
+        assert!(scd4x.driver.as_ref().unwrap().deps.is_empty());
     }
 
     /// The SCD4x answers at one address only, and the schema is the single
@@ -309,7 +309,7 @@ mod tests {
     fn the_sensor_recipe_fixes_its_address() {
         let scd4x = schema().element("scd4x").unwrap();
         assert_eq!(
-            scd4x.device_recipe.as_ref().unwrap().address,
+            scd4x.driver.as_ref().unwrap().address,
             espforge_schema::AddressNeed::Fixed(0x62)
         );
     }
@@ -319,7 +319,7 @@ mod tests {
     #[test]
     fn a_manifest_only_driver_names_an_external_crate() {
         let sht31 = schema().element("sht31").unwrap();
-        let recipe = sht31.device_recipe.as_ref().unwrap();
+        let recipe = sht31.driver.as_ref().unwrap();
         assert_eq!(recipe.feature, "", "no `espforge-drivers` feature");
         assert_eq!(recipe.address, espforge_schema::AddressNeed::Any);
         assert_eq!(recipe.address_allowed, Some((0x44, 0x45)));
@@ -389,7 +389,7 @@ mod tests {
     #[test]
     fn a_uart_manifest_only_driver_names_an_external_crate() {
         let mhz19b = schema().element("mhz19b").unwrap();
-        let recipe = mhz19b.device_recipe.as_ref().unwrap();
+        let recipe = mhz19b.driver.as_ref().unwrap();
         assert_eq!(recipe.bus, "uart");
         assert_eq!(recipe.kind, "sensor");
         assert_eq!(recipe.feature, "", "no `espforge-drivers` feature");
@@ -478,7 +478,7 @@ driver \"demo\" {
         let demo = composed.element("demo").expect("the project driver loaded");
         assert_eq!(demo.source.as_deref(), Some("drivers/demo.kdl"));
         assert_eq!(
-            demo.device_recipe.as_ref().unwrap().feature,
+            demo.driver.as_ref().unwrap().feature,
             "demo",
             "a package-less manifest keeps the bundled feature form"
         );

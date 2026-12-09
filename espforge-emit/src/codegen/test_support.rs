@@ -68,7 +68,7 @@ pub fn board() -> Board {
     }
 }
 
-/// One lowered device, as a `device_recipe` builds it.
+/// One lowered device, as a driver recipe builds it.
 ///
 /// Only the two fields a manifest reads are interesting here: the feature the
 /// project asks `espforge-drivers` for, and the crates the driver needs named.

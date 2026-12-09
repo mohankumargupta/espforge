@@ -1,8 +1,8 @@
-//! Generic device lowering: one interpreter for every `device_recipe`.
+//! Generic driver lowering: one interpreter for every driver recipe.
 //!
 //! A display and a sensor differ only in data the schema already carries: the
 //! bus they attach to, the pins they claim, and the Rust expression
-//! each allowed attribute spelling emits. [`DeviceRecipeElement`] reads that
+//! each allowed attribute spelling emits. [`DriverElement`] reads that
 //! data and follows the same steps a hand-written device element did. It knows
 //! no tag.
 //!
@@ -16,7 +16,7 @@ use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espforge_diagnostics::codes;
 use espforge_schema::{
-    AddressNeed, CtorArg, DeviceArg, DeviceRecipe, MappedValue, PartSource, RecipePart,
+    AddressNeed, CtorArg, DeviceArg, DriverRecipe, MappedValue, PartSource, RecipePart,
     RmtBusDirection, RmtBusIdle, RustExpr, RustPath, RustType, TypeTemplate,
 };
 use std::collections::BTreeMap;
@@ -34,24 +34,24 @@ use crate::model::{
 };
 use crate::rmt::{allocate_rmt_channel, carrier_ticks};
 
-/// The interpreter for one schema element that declares a `device_recipe`.
+/// The interpreter for one schema element that declares a driver recipe.
 ///
 /// It stores the tag, not the element: the element belongs to the session that
 /// composed the schema and is looked up through the lowering context, so two
 /// sessions can own two different definitions of the same tag.
-pub struct DeviceRecipeElement {
+pub struct DriverElement {
     tag: String,
 }
 
-impl DeviceRecipeElement {
-    /// An interpreter over the element `tag`, which must declare a
-    /// `device_recipe`.
+impl DriverElement {
+    /// An interpreter over the element `tag`, which must declare a driver
+    /// recipe.
     pub fn new(tag: impl Into<String>) -> Self {
         Self { tag: tag.into() }
     }
 }
 
-impl Element for DeviceRecipeElement {
+impl Element for DriverElement {
     fn tag(&self) -> &str {
         &self.tag
     }
@@ -63,9 +63,9 @@ impl Element for DeviceRecipeElement {
             .element(tag)
             .unwrap_or_else(|| panic!("`<{tag}>` is not in the schema"));
         let recipe = element
-            .device_recipe
+            .driver
             .as_ref()
-            .expect("a DeviceRecipeElement is only built for an element with a device_recipe");
+            .expect("a DriverElement is only built for an element with a driver recipe");
 
         // 1. the schema's own readers: presence, kind and allowed values.
         match generated::validate(tag, node) {
@@ -100,7 +100,7 @@ impl Element for DeviceRecipeElement {
                 .element(&part.tag)
                 .unwrap_or_else(|| panic!("`<{}>` is not in the schema", part.tag));
             let part_recipe = part_element
-                .device_recipe
+                .driver
                 .as_ref()
                 .expect("`compose` is checked against a device recipe at load");
             let part_id = Ident::new(
@@ -149,7 +149,7 @@ fn lower_recipe<'s>(
     node: &ParsedNode<'_>,
     tag: &str,
     element: &'s espforge_schema::Element,
-    element_recipe: &'s DeviceRecipe,
+    element_recipe: &'s DriverRecipe,
     id: &Ident,
     bindings: &Bindings<'s>,
 ) -> Result<Device, Reported> {
@@ -260,7 +260,7 @@ fn lower_recipe<'s>(
 
     // The transport the spec selected. For a single-transport driver the
     // manifest is the selection and the bus above already matched its kind.
-    let recipe: &'s DeviceRecipe = if multi {
+    let recipe: &'s DriverRecipe = if multi {
         let Some(selected) = element_recipe
             .transports
             .iter()
@@ -950,7 +950,7 @@ fn lower_recipe<'s>(
 /// Lowering refuses an attribute that belongs to a transport the spec did not
 /// select (`address=` on an SPI build); this is the same list the manifest
 /// parser wrote into the element as each transport's bus attributes.
-fn transport_attrs(recipe: &DeviceRecipe) -> Vec<&'static str> {
+fn transport_attrs(recipe: &DriverRecipe) -> Vec<&'static str> {
     match recipe.bus.as_str() {
         "i2c" if !matches!(recipe.address, AddressNeed::None)
             || recipe.address_allowed.is_some() =>
@@ -1071,7 +1071,7 @@ fn slots(
     tag: &str,
     id: &Ident,
     element: &espforge_schema::Element,
-    recipe: &DeviceRecipe,
+    recipe: &DriverRecipe,
     address: Option<u8>,
     pins: &[(String, ClaimedPin)],
     ty: &TypeTemplate,
