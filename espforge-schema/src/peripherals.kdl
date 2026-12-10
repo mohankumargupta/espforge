@@ -6,6 +6,15 @@
 // emission need: the ids the tag accepts, the chip table that bounds them, the
 // esp-hal peripheral name, the pins it claims and the values it records.
 //
+// `exclusive` is what an element claims with: a singleton owns its esp-hal
+// peripheral, a pool does not (several `<ledc>` share one `LEDC`). It is
+// written rather than derived from `kind`, because the two are different
+// questions. `chip_gate` names the `soc_has_*` symbol the class needs, without
+// the prefix. `binding` describes a device attached to the class: its style
+// (`address`, `spi_config`, `pool`, `rmt`, `none`) and, when two devices on one
+// bus must stay distinct, the value that separates them and the code a clash
+// reports.
+//
 // A `pin`/`param` names an attribute the element declares; the schema refuses
 // a block that reads an attribute its element does not have.
 //
@@ -48,12 +57,18 @@ peripheral "i2c" {
     format_version 2
     provides "i2c"
     kind "singleton"
+    exclusive #true
     ids "i2c" family="0..=2" instances="i2c"
     peripheral from="id"
     pin "sda" attr="sda" usage="bidirectional"
     pin "scl" attr="scl" usage="bidirectional"
     param "frequency" attr="frequency" kind="khz"
     diagnostics invalid_id="E0504" invalid_pin="E0505" invalid_frequency="E0506" noun="I2C controller"
+
+    binding {
+        style "address"
+        unique_param "address" code="E0708" noun="I2C address"
+    }
 
     codegen {
         runtime "blocking" {
@@ -80,6 +95,8 @@ peripheral "ledc" {
     format_version 2
     provides "pwm"
     kind "pool"
+    exclusive #false
+    chip_gate "ledc"
     ids "ledc" any=#true
     peripheral fixed="LEDC"
     param "frequency" attr="frequency" kind="hz" default="1000"
@@ -89,13 +106,15 @@ peripheral "ledc" {
     slot "channel" capability="pwm" table="ledc_channels"
     diagnostics invalid_id="E0523" invalid_pin="E0525" invalid_frequency="E0524" noun="LEDC timer"
 
+    binding {
+        style "pool"
+    }
+
     codegen {
         runtime "blocking" {
             constructor #"let {handle}: espforge_runtime::LedcTimer = espforge_runtime::LedcTimer::build_in(&{storage}, {peripheral}, esp_hal::ledc::timer::Number::Timer{param:timer}, espforge_runtime::LedcTimerConfig {{ frequency: esp_hal::time::Rate::from_hz({param:frequency}), duty_bits: {param:resolution} }}).expect("LEDC timer configuration failed");"#
             storage #"static {storage}: espforge_runtime::LedcTimerStorage = espforge_runtime::LedcTimerStorage::new();"#
             endpoint #"espforge_runtime::PwmChannel::build({handle}, esp_hal::ledc::channel::Number::Channel{bind:channel}, {bind:pin}, {bind:duty}).expect("PWM channel configuration failed")"#
-            raw_type "espforge_runtime::LedcTimer"
-            raw "{handle}"
         }
         device {
             slot "channel"
@@ -112,6 +131,7 @@ peripheral "spi" {
     format_version 2
     provides "spi"
     kind "singleton"
+    exclusive #true
     ids "spi" family="2..=3" instances="spi" limit="offered"
     peripheral from="id"
     pin "sclk" attr="sclk" usage="bidirectional"
@@ -121,6 +141,10 @@ peripheral "spi" {
     param "frequency" attr="frequency" kind="khz" default="1000"
     param "mode" attr="mode" kind="number" code="E0509"
     diagnostics invalid_id="E0507" invalid_pin="E0508" invalid_frequency="E0510" noun="SPI controller"
+
+    binding {
+        style "spi_config"
+    }
 
     codegen {
         runtime "blocking" {

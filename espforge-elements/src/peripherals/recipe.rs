@@ -16,8 +16,8 @@ use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espforge_diagnostics::codes;
 use espforge_schema::{
-    AttrKind, Element as SchemaElement, IdLimit, ParamKind, PeripheralDecl, PeripheralKind,
-    PeripheralName, PinUsage,
+    AttrKind, Element as SchemaElement, IdLimit, ParamKind, PeripheralDecl, PeripheralName,
+    PinUsage,
 };
 
 use crate::attrs::{Issue, key_span_of, unknown_attr};
@@ -55,11 +55,11 @@ impl Element for PeripheralElement {
         let peripheral = resolve_peripheral(cx, node, &decl, &id, span.clone())?;
 
         let owner = Owner::new(owner_kind(&decl), id.clone());
-        // A `singleton` block is a physical peripheral: a second element must
-        // not build a second handle to the same silicon. A `pool` block is the
+        // An `exclusive` block is a physical peripheral: a second element must
+        // not build a second handle to the same silicon. A shared block is the
         // opposite — several `<ledc>` timers share one `LEDC` — so it claims
         // only the unit slot it is handed below.
-        if decl.kind != PeripheralKind::Pool {
+        if decl.exclusive {
             cx.claim_peripheral(peripheral.clone(), owner.clone(), span.clone())?;
         }
 
@@ -214,8 +214,12 @@ impl Element for PeripheralElement {
         if !decl.slots.is_empty() {
             let mut tables: Vec<(&str, Vec<u8>)> = Vec::new();
             for slot in &decl.slots {
-                let Some(numbers) = chip_slots(cx.chip(), &slot.table) else {
-                    let why = if crate::chips::has_ledc(cx.chip()) {
+                let Some(numbers) = crate::chips::slot_table(cx.chip(), &slot.table) else {
+                    let gated = decl
+                        .chip_gate
+                        .as_deref()
+                        .is_some_and(|gate| crate::chips::has_peripheral(cx.chip(), gate));
+                    let why = if gated {
                         format!(
                             "espforge has no verified {} table for {} yet",
                             slot.capability.to_ascii_uppercase(),
@@ -288,16 +292,6 @@ fn parse_bits(raw: &str) -> Option<u32> {
         .trim()
         .parse()
         .ok()
-}
-
-/// The slot numbers a chip table names.
-fn chip_slots(chip: &str, table: &str) -> Option<Vec<u8>> {
-    let caps = crate::chips::ledc_caps(chip)?;
-    match table {
-        "ledc_timers" => Some((0..caps.timers).collect()),
-        "ledc_channels" => Some((0..caps.channels).collect()),
-        other => panic!("`{other}` is not a chip slot table"),
-    }
 }
 
 /// The schema element `tag` names, cloned out of the session.

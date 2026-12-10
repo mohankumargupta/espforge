@@ -100,6 +100,10 @@ pub struct Resource {
     pub slots: Vec<SlotSpec>,
     /// The catalogue's emission templates, when the class declares them.
     pub codegen: Option<espforge_schema::Codegen>,
+    /// The contract a device binding to this resource must honour.
+    pub binding: espforge_schema::BindingContract,
+    /// The `espforge-runtime` feature a project needs to use this resource.
+    pub runtime_feature: Option<String>,
 }
 
 impl Resource {
@@ -113,6 +117,8 @@ impl Resource {
             params: BTreeMap::new(),
             slots: Vec::new(),
             codegen: None,
+            binding: espforge_schema::BindingContract::default(),
+            runtime_feature: None,
         }
     }
 
@@ -126,6 +132,8 @@ impl Resource {
         resource.provides = decl.provides.clone();
         resource.peripheral = Some(peripheral);
         resource.codegen = decl.codegen.clone();
+        resource.binding = decl.binding.clone();
+        resource.runtime_feature = decl.runtime_feature.clone();
         resource
     }
 
@@ -147,6 +155,19 @@ impl Resource {
     /// The upper-cased esp-hal peripheral, when the class names one.
     pub fn peripheral(&self) -> Option<&str> {
         self.peripheral.as_deref()
+    }
+
+    /// The contract a device binding to this resource must honour.
+    pub fn binding(&self) -> &espforge_schema::BindingContract {
+        &self.binding
+    }
+
+    /// The `espforge-runtime` feature this resource needs, if any.
+    ///
+    /// Read from the class's catalogue block; the hand-written `<rmt>` sets it
+    /// on the resource it builds.
+    pub fn runtime_feature(&self) -> Option<&str> {
+        self.runtime_feature.as_deref()
     }
 
     /// The peripheral name, which every emitting class declares.
@@ -284,6 +305,7 @@ impl Resource {
         let mut resource = Self::base("rmt", id);
         resource.peripheral = Some(peripheral);
         resource.slots = slots;
+        resource.runtime_feature = Some("rmt".to_string());
         resource
             .params
             .insert("frequency".to_string(), ResourceParam::Number(khz));

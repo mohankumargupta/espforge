@@ -397,6 +397,28 @@ pub fn ledc_caps(chip: &str) -> Option<LedcCaps> {
     })
 }
 
+/// The chip slot tables a catalogue `slot` may name.
+///
+/// `espforge-schema` validates the name against its own copy of this list (it
+/// cannot reach this crate), and `the_slot_tables_match_the_schema` keeps the
+/// two identical.
+pub const SLOT_TABLES: &[&str] = &["ledc_timers", "ledc_channels"];
+
+/// The slot numbers `table` names on `chip`, or `None` when the chip's numbers
+/// are unverified or the table is unknown.
+///
+/// Every table is answered by an explicit chip arm through [`ledc_caps`]: a
+/// chip whose counts nobody checked has no table, because a guessed number
+/// compiles and fails on hardware.
+pub fn slot_table(chip: &str, table: &str) -> Option<Vec<u8>> {
+    let caps = ledc_caps(chip)?;
+    match table {
+        "ledc_timers" => Some((0..caps.timers).collect()),
+        "ledc_channels" => Some((0..caps.channels).collect()),
+        _ => None,
+    }
+}
+
 /// Whether the chip has the named peripheral block (`I2S0`, `DMA_CH0`).
 ///
 /// Read from `esp-metadata`'s `soc_has_<name>` symbol, like [`has_wifi`] and
@@ -579,6 +601,38 @@ mod tests {
         assert!(has_rmt("esp32s3"));
         assert!(has_rmt("esp32"));
         assert!(!has_rmt("nonesuch"));
+    }
+
+    /// The numbers a `slot table=".."` publishes, and the two ways a chip has
+    /// none: no verified LEDC table (`esp32s31`), or no such table name.
+    #[test]
+    fn the_slot_tables_follow_the_chip() {
+        assert_eq!(slot_table("esp32c3", "ledc_timers"), Some(vec![0, 1, 2, 3]));
+        assert_eq!(
+            slot_table("esp32c3", "ledc_channels"),
+            Some((0..6).collect())
+        );
+        assert_eq!(
+            slot_table("esp32s3", "ledc_channels"),
+            Some((0..8).collect())
+        );
+        assert!(
+            slot_table("esp32s31", "ledc_channels").is_none(),
+            "esp32s31 has no verified channel table yet"
+        );
+        assert!(slot_table("nonesuch", "ledc_timers").is_none());
+        assert!(
+            slot_table("esp32c3", "pcnt_units").is_none(),
+            "an unknown table is refused, not guessed"
+        );
+    }
+
+    /// The parser validates `slot table=".."` against its own list; this crate
+    /// implements the tables. A name added to one list and not the other would
+    /// parse into a `None` table, so the lists are asserted equal.
+    #[test]
+    fn the_slot_tables_match_the_schema() {
+        assert_eq!(espforge_schema::SLOT_TABLES, SLOT_TABLES);
     }
 
     /// `esp32h2` counts pulse lengths against a 32MHz crystal, not the 80MHz

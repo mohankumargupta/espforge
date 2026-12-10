@@ -1011,20 +1011,29 @@ fn pooled_binding(
         )
     };
 
-    let Some(pin_value) = values.pin_or_ref(&pool.pin) else {
+    let Some(pin_name) = pool.pin.as_deref() else {
         return Err(invalid_element(
             cx,
             node,
             tag,
             element,
-            crate::attrs::Issue::Missing { attr: &pool.pin },
+            crate::attrs::Issue::Missing { attr: "pin" },
+        ));
+    };
+    let Some(pin_value) = values.pin_or_ref(pin_name) else {
+        return Err(invalid_element(
+            cx,
+            node,
+            tag,
+            element,
+            crate::attrs::Issue::Missing { attr: pin_name },
         ));
     };
     let (pin, declared) = match pin_value {
         attrs::PinOrRef::Pin(pin) => (pin.value, None),
         attrs::PinOrRef::Ref(reference) => {
             let Some(gpio) = cx.gpio(reference.name).cloned() else {
-                return Err(unknown_gpio(cx, node, tag, id, &pool.pin, reference.name));
+                return Err(unknown_gpio(cx, node, tag, id, pin_name, reference.name));
             };
             (gpio.pin, Some((gpio.id.raw.clone(), gpio.direction)))
         }
@@ -1037,7 +1046,7 @@ fn pooled_binding(
             node,
             tag,
             id,
-            &pool.pin,
+            pin_name,
             &name,
             Direction::Output,
             found,
@@ -1049,7 +1058,7 @@ fn pooled_binding(
         .claim_pin(
             Pin(pin),
             owner.clone(),
-            span_of(node, &pool.pin),
+            span_of(node, pin_name),
             PinUse::Output,
         )
         .map_err(|refusal| refusal.report(cx))?;
@@ -1100,7 +1109,8 @@ fn transport_attrs(recipe: &DriverRecipe) -> Vec<&str> {
     // slot it allocates and the values it records. The bus kind word never
     // appears here.
     if let Some(pool) = &recipe.pool {
-        let mut attrs = vec![pool.pin.as_str(), pool.slot.as_str()];
+        let mut attrs = vec![pool.slot.as_str()];
+        attrs.extend(pool.pin.as_deref());
         attrs.extend(pool.values.iter().map(String::as_str));
         return attrs;
     }

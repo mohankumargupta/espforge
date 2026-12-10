@@ -1,8 +1,8 @@
 # Plan: Adding a Peripheral Without Touching the Rust
 
 **Status:** recommended course of action. Supersedes `simplify-adding-peripherals.md`
-as the working plan; that document stays as the analysis record. **S-1 and S0 are run and
-green** (results at the end of their §2 sections); S1 is next.
+as the working plan; that document stays as the analysis record. **S-1, S0 and S1 are run
+and green** (results at the end of their §2 sections); S3 is next.
 **Baseline:** workspace `0.9.4`, branch `dev`.
 **Guardrails (`AGENTS.md`):** the `espforge` version is never bumped; `.github/workflows/`
 is never edited. Every gate below runs locally through `just`/`cargo`.
@@ -81,7 +81,7 @@ the first phase.
 ```
 S-1  esp-hal pcnt spike        DONE      (green; fixed S5's chip row and golden chip)
 S0   test extraction + ratchet DONE      (160 tests moved; lower.rs 3,883 → 420 lines)
-S1   chip tables + decl fields ~2 days
+S1   chip tables + decl fields DONE      (slot tables + catalogue fields on data)
 S3   class-blind lowering      ~2–3 days
 S2'  capability lookup         ~2 days
 S5   pcnt acceptance test      ~3 days
@@ -295,6 +295,55 @@ single-core assumption; `espforge-runtime`'s own `cargo check` does not.
 
 **Gate:** `just check-full`; 59 goldens byte-identical; `ledc` tests pass with no
 `"ledc_timers"`/`"ledc_channels"` literal left outside `chips.rs`.
+
+**Result — DONE.**
+
+1. `chips::SLOT_TABLES` + `chips::slot_table(chip, table) -> Option<Vec<u8>>`; the
+   numbers still come from `ledc_caps`, so every chip is one explicit arm and an
+   unverified chip (`esp32s31`) is `None`, never a fallback.
+2. `espforge_schema::SLOT_TABLES` is the parser's copy; `parse_slot` validates against it
+   and lists it in the error. **Deviation:** the contract test is
+   `chips::the_slot_tables_match_the_schema`, not a `boundaries.rs` test — `espforge`
+   would need a new `espforge-schema` dev-dependency, while `espforge-elements` already
+   depends on the schema, so the test sits beside the implementation it checks and the
+   crate ladder gains no edge.
+3. `PeripheralDecl` gained `exclusive`, `chip_gate`, `runtime_feature` and `binding`.
+   `exclusive` is required, not defaulted; `chip_gate "soc_has_ledc"` is refused with the
+   prefix intact. The three bundled blocks declare `exclusive #true` (i2c, spi) and
+   `#false` (ledc), and `ledc` names `chip_gate "ledc"`.
+4. `BindingContract`/`BindingStyle`/`UniqueParam` are in place and reach the IR:
+   `Resource::declared` copies the contract, `Resource::binding()` reads it. `style` and
+   `unique_param` are populated by the catalogue (i2c address/`E0708`, spi `spi_config`,
+   ledc `pool`). `single_peer`, `match_project_runtime` and `whole_block_mode` parse and
+   default false, because their only users (`uart`, `rmt`) stay hand-written until S4:
+   they are written data, not dormant API. `PoolBus` gained `pin: Option<String>` and
+   `pin_direction`; `codegen { device { pin "pin" direction="input" } }` parses into
+   `DeviceValue::direction`. **Deferred to S3:** sourcing `PoolBus`'s pin, slot and values
+   from `codegen { device }` — that is the `pooled_binding` rewrite in S3 item 5, and
+   doing it in S1 would have moved device lowering before its consumers exist.
+5. `CodegenRuntime::raw_type`/`raw` are `Option` and are declared together or not at all.
+   `ledc` omits them: an unbound `<ledc>` was exposing a `LedcTimer` handle for a block
+   that is a bucket of slots, exactly like `<rmt>`. No golden had an unbound `<ledc>`, so
+   no generated file moved.
+6. `Board::uses_rmt` is gone; `Board::runtime_features()` collects `Resource`
+   `runtime_feature` (deduplicated), and `cargo.rs` appends that list where the single
+   `"rmt"` push used to be. `<rmt>` sets the feature on its resource, so the generated
+   `Cargo.toml` is byte-identical.
+7. `peripherals/recipe.rs` reads `decl.exclusive`, `decl.chip_gate` (through
+   `chips::has_peripheral`) and `chips::slot_table`; the local `chip_slots` and its
+   `panic!` are gone.
+
+**Checks:** `cargo fmt --all --check` clean; clippy on `espf`/`espforge-schema`/
+`espforge-elements` clean apart from the same style warnings `HEAD` already had (none in
+new code); `cargo test --workspace` all green (279 `espforge-elements`, 104 schema unit
+tests with six new catalogue tests, plus the rest); the ignored golden compile passed in
+208 s with **zero golden diffs**; version still `0.9.4`; workflows untouched;
+`Cargo.lock` unchanged. `check-target` still fails on `riscv32imc` in `static_cell` — the
+pre-existing failure proven at `HEAD` during S0, untouched here.
+
+The only remaining `"ledc_timers"`/`"ledc_channels"` literals are the two declarations
+that must exist (`chips::SLOT_TABLES` with its `match`, and the schema's copy), plus
+tests: no consumer switches on a table name any more.
 
 ---
 

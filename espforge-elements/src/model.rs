@@ -1329,20 +1329,24 @@ impl Board {
         }
     }
 
-    /// Whether the project declares an RMT block or any raw RMT channel.
+    /// The `espforge-runtime` features the project's buses need.
     ///
-    /// The generated `Cargo.toml` enables the runtime's `rmt` feature from
-    /// this answer; a project that only has `<rmt>` still needs it so the
-    /// feature gate is exercised even before a channel exists.
-    pub fn uses_rmt(&self) -> bool {
-        self.resources
-            .buses()
-            .iter()
-            .any(|resource| resource.class() == "rmt")
-            || self
-                .devices
-                .iter()
-                .any(|device| matches!(device, Device::Rmt(_)))
+    /// A class names its own feature in the peripheral catalogue
+    /// (`runtime_feature "rmt"`); the hand-written `<rmt>` sets it on the
+    /// resource. The generated `Cargo.toml` enables them in this order, so a
+    /// new class adds a feature without editing emission — and a project that
+    /// only has `<rmt>` still names it, so the gate is exercised before a
+    /// channel exists.
+    pub fn runtime_features(&self) -> Vec<&str> {
+        let mut features: Vec<&str> = Vec::new();
+        for resource in self.resources.buses() {
+            if let Some(feature) = resource.runtime_feature()
+                && !features.contains(&feature)
+            {
+                features.push(feature);
+            }
+        }
+        features
     }
 
     /// The mode one bus is driven in, resolved from the drivers bound to it.

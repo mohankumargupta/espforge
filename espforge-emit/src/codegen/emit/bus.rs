@@ -174,8 +174,8 @@ pub(crate) fn catalogue_raw(
 ) -> Option<(TokenStream, TokenStream)> {
     codegen_resource(board, bus)?;
     let runtime = codegen_runtime(resource, board.bus_mode(bus));
-    let value = super::templates::render(resource, None, &runtime.raw)?;
-    let ty = super::templates::render(resource, None, &runtime.raw_type)?;
+    let value = super::templates::render(resource, None, runtime.raw.as_deref()?)?;
+    let ty = super::templates::render(resource, None, runtime.raw_type.as_deref()?)?;
     build_catalogue_bus(cx, board, bus, resource);
     Some((ty, value))
 }

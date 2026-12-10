@@ -494,8 +494,10 @@ fn runtime_dependency(
     if embassy || wifi || ota || !service_features.is_empty() {
         features.push("embassy");
     }
-    if board.uses_rmt() && !features.contains(&"rmt") {
-        features.push("rmt");
+    for feature in board.runtime_features() {
+        if !features.contains(&feature) {
+            features.push(feature);
+        }
     }
     if wifi {
         features.push("wifi");

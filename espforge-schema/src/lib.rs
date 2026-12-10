@@ -42,8 +42,9 @@ pub mod syntax;
 
 pub use manifests::DRIVER_MANIFESTS;
 pub use peripheral::{
-    Codegen, CodegenMode, CodegenRuntime, DeviceValue, IdLimit, IdRule, ParamKind, PeripheralDecl,
-    PeripheralKind, PeripheralName, PeripheralParam, PeripheralPin, PinUsage,
+    BindingContract, BindingStyle, Codegen, CodegenMode, CodegenRuntime, DeviceValue, IdLimit,
+    IdRule, ParamKind, PeripheralDecl, PeripheralKind, PeripheralName, PeripheralParam,
+    PeripheralPin, PinUsage, SLOT_TABLES, UniqueParam,
 };
 
 pub use syntax::{
@@ -488,14 +489,20 @@ impl Default for RmtBusConfig {
 /// The `bus "ledc"` block of a driver manifest: a pooled bus binding.
 ///
 /// A pool bus has no address or chip select. The device allocates one slot from
-/// the peripheral's published pool (`channel`), claims one output pin, and
-/// records the connection values the manifest names (`duty`).
+/// the peripheral's published pool (`channel`), claims the pool's pin when it
+/// publishes one, and records the connection values the manifest names (`duty`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PoolBus {
     /// The resource slot the device allocates (`channel`).
     pub slot: String,
-    /// The output-pin attribute the device claims (`pin`).
-    pub pin: String,
+    /// The pin attribute the device claims (`pin`), when the pool has one.
+    ///
+    /// A class whose slot is not wired (`pcnt`'s counter units) publishes no
+    /// pin: its driver declares the lines it reads through ordinary `pin`
+    /// arguments, and lowering allocates the slot alone.
+    pub pin: Option<String>,
+    /// The direction the pool's pin is claimed with.
+    pub pin_direction: PinDirection,
     /// The attributes the binding records as its own values (`duty`).
     pub values: Vec<String>,
 }
@@ -505,7 +512,8 @@ impl PoolBus {
     pub fn ledc() -> Self {
         Self {
             slot: "channel".to_string(),
-            pin: "pin".to_string(),
+            pin: Some("pin".to_string()),
+            pin_direction: PinDirection::Output,
             values: vec!["duty".to_string()],
         }
     }

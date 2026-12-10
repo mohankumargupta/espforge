@@ -17,13 +17,26 @@
 //!     format_version 2
 //!     provides "i2c"
 //!     kind "singleton"
+//!     exclusive #true
 //!     ids "i2c" family="0..=2" instances="i2c"
 //!     peripheral from="id"
 //!     pin "sda" attr="sda" usage="bidirectional"
 //!     param "frequency" attr="frequency" kind="khz"
 //!     diagnostics invalid_id="E0504" invalid_pin="E0505" invalid_frequency="E0506" noun="I2C controller"
+//!     binding {
+//!         style "address"
+//!         unique_param "address" code="E0708" noun="I2C address"
+//!     }
 //! }
 //! ```
+
+/// The chip slot tables a `slot` may name.
+///
+/// The parser is where the name is validated, so the list lives here. The
+/// numbers behind each table come from `espforge-elements/src/chips.rs`, which
+/// this crate cannot reach; `chips::the_slot_tables_match_the_schema` asserts
+/// that the two lists are identical.
+pub const SLOT_TABLES: &[&str] = &["ledc_timers", "ledc_channels"];
 
 use std::ops::Range;
 
@@ -40,6 +53,13 @@ pub struct PeripheralDecl {
     pub provides: String,
     /// How many silicon instances the class has and who hands them out.
     pub kind: PeripheralKind,
+    /// Whether an element claims the esp-hal peripheral name for itself.
+    ///
+    /// A `singleton` claims it; a `pool` does not, because several elements
+    /// share one block (`<ledc>` timers). Declared rather than derived from
+    /// `kind`: the two facts coincide today, but `kind` is about slot
+    /// allocation and this is about ownership.
+    pub exclusive: bool,
     /// The ids the tag accepts.
     pub ids: IdRule,
     /// How the esp-hal peripheral name is derived from the element.
@@ -55,6 +75,16 @@ pub struct PeripheralDecl {
     pub slots: Vec<PeripheralSlot>,
     /// How the class emits its bus and handles, when it declares templates.
     pub codegen: Option<Codegen>,
+    /// The `soc_has_<gate>` symbol the class needs, without its prefix.
+    ///
+    /// `ledc` writes `ledc`, which is read as `soc_has_ledc`. A name that
+    /// already carries the prefix is refused rather than stripped, so the
+    /// catalogue cannot be written two ways.
+    pub chip_gate: Option<String>,
+    /// The `espforge-runtime` feature a project needs when it lowers `tag`.
+    pub runtime_feature: Option<String>,
+    /// What a device binding to this class must do that `codegen` cannot say.
+    pub binding: BindingContract,
     /// The `DiagCode` for an id the class refuses.
     pub invalid_id: DiagCode,
     /// The `DiagCode` for a pin the class refuses.
@@ -65,6 +95,58 @@ pub struct PeripheralDecl {
     pub noun: String,
     /// Span of the `peripheral` node in the catalogue text.
     pub span: Range<usize>,
+}
+
+/// What a device binding to this class has to do that its `codegen` block
+/// cannot say.
+///
+/// The binding's attributes stay in `codegen { device { .. } }`: one list of
+/// holes, one source of truth. This block answers the questions that are about
+/// the *bus* rather than about a hole — which connection value makes two
+/// devices distinct, whether the bus takes one peer, and whether a driver's
+/// mode follows the project.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BindingContract {
+    /// How the device is attached.
+    pub style: BindingStyle,
+    /// The value that makes two devices on one bus distinct (`i2c` address).
+    pub unique_param: Option<UniqueParam>,
+    /// Whether the bus accepts at most one device (`uart`).
+    pub single_peer: bool,
+    /// Whether the driver must support the project's runtime, not the bus's.
+    ///
+    /// `espforge-runtime` compiles one flavour of some ports per build, so the
+    /// driver's own mode decides rather than the other devices on the bus.
+    pub match_project_runtime: bool,
+    /// Whether the device's mode applies to the whole block it binds to.
+    pub whole_block_mode: bool,
+}
+
+/// How a device is bound to a class.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BindingStyle {
+    /// No connection value: the device only needs the bus handle (`uart`).
+    #[default]
+    None,
+    /// A per-device address (`i2c`).
+    Address,
+    /// A per-device clock and mode (`spi`).
+    SpiConfig,
+    /// One slot from the resource's finite pool (`ledc`).
+    Pool,
+    /// One channel and a direction (`rmt`).
+    Rmt,
+}
+
+/// The binding value that makes two devices on one bus distinct.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UniqueParam {
+    /// The binding value's name (`address`).
+    pub name: String,
+    /// The diagnostic a duplicate reports.
+    pub code: DiagCode,
+    /// The noun the diagnostic uses (`I2C address`).
+    pub noun: String,
 }
 
 /// Which engine shape a class has.
@@ -214,9 +296,13 @@ pub struct CodegenRuntime {
     /// The endpoint expression a bound device receives.
     pub endpoint: String,
     /// The raw handle's type, for a bus no device binds.
-    pub raw_type: String,
+    ///
+    /// Both this and [`Self::raw`] are declared or both are absent: a class
+    /// whose block is a bucket of unconfigured slots (`ledc`, and later `pcnt`)
+    /// exposes no meaningful unbound handle.
+    pub raw_type: Option<String>,
     /// The raw handle's value expression.
-    pub raw: String,
+    pub raw: Option<String>,
 }
 
 /// Which driver mode a codegen block emits.
@@ -233,6 +319,8 @@ pub struct DeviceValue {
     pub name: String,
     /// The resource value the binding omits the key for (`frequency`).
     pub from: Option<String>,
+    /// The direction a `pin` value is claimed with; `None` means output.
+    pub direction: Option<PinDirection>,
 }
 
 impl CodegenMode {
@@ -251,8 +339,8 @@ impl CodegenRuntime {
         let mut templates: Vec<&str> = self.constructors.iter().map(String::as_str).collect();
         templates.extend(self.storage.as_deref());
         templates.push(&self.endpoint);
-        templates.push(&self.raw_type);
-        templates.push(&self.raw);
+        templates.extend(self.raw_type.as_deref());
+        templates.extend(self.raw.as_deref());
         templates
     }
 }
@@ -300,6 +388,10 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
     let mut format_version = None;
     let mut provides = None;
     let mut kind = None;
+    let mut exclusive = None;
+    let mut chip_gate = None;
+    let mut runtime_feature = None;
+    let mut binding = None;
     let mut ids = None;
     let mut peripheral = None;
     let mut pins: Vec<PeripheralPin> = Vec::new();
@@ -362,6 +454,60 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
                     "write `kind \"singleton\"`",
                 )),
             },
+            "exclusive" => {
+                if exclusive.is_some() {
+                    errors.push(err(node_range(child), "`exclusive` given twice", "keep one"));
+                } else {
+                    exclusive = flag_node(child, errors);
+                }
+            }
+            "chip_gate" => match positional_strings(child, errors).into_iter().next() {
+                Some((value, value_span)) => {
+                    if value.starts_with("soc_has_") || !is_interface_name(&value) {
+                        errors.push(err(
+                            value_span,
+                            format!("`{value}` is not a chip gate"),
+                            "write the symbol without its `soc_has_` prefix (`ledc`)",
+                        ));
+                    } else {
+                        chip_gate = Some(value);
+                    }
+                }
+                None => errors.push(err(
+                    node_range(child),
+                    "`chip_gate` takes the symbol",
+                    "write `chip_gate \"ledc\"`",
+                )),
+            },
+            "runtime_feature" => match positional_strings(child, errors).into_iter().next() {
+                Some((value, value_span)) => {
+                    if !is_interface_name(&value) {
+                        errors.push(err(
+                            value_span,
+                            format!("`{value}` is not a runtime feature"),
+                            "lowercase letters, digits and `_`",
+                        ));
+                    } else {
+                        runtime_feature = Some(value);
+                    }
+                }
+                None => errors.push(err(
+                    node_range(child),
+                    "`runtime_feature` takes the feature name",
+                    "write `runtime_feature \"rmt\"`",
+                )),
+            },
+            "binding" => {
+                if binding.is_some() {
+                    errors.push(err(
+                        node_range(child),
+                        "`binding` given twice",
+                        "keep one",
+                    ));
+                } else {
+                    binding = parse_binding(child, errors);
+                }
+            }
             "ids" => {
                 if ids.is_some() {
                     errors.push(err(node_range(child), "`ids` given twice", "keep one"));
@@ -439,7 +585,7 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
             other => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in peripheral `{tag}`"),
-                "expected format_version, provides, kind, ids, peripheral, pin, param, slot, codegen or diagnostics",
+                "expected format_version, provides, kind, exclusive, chip_gate, runtime_feature, ids, peripheral, pin, param, slot, codegen, binding or diagnostics",
             )),
         }
     }
@@ -451,6 +597,14 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
             "write `format_version 2`",
         ));
     }
+    let Some(exclusive) = exclusive else {
+        errors.push(err(
+            span.clone(),
+            format!("peripheral `{tag}` has no `exclusive`"),
+            "write `exclusive #true` or `exclusive #false`",
+        ));
+        return;
+    };
     let Some(ids) = ids else {
         errors.push(err(
             span.clone(),
@@ -506,6 +660,10 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
         params,
         slots,
         codegen,
+        chip_gate,
+        runtime_feature,
+        binding: binding.unwrap_or_default(),
+        exclusive,
         invalid_id,
         invalid_pin,
         invalid_frequency,
@@ -784,11 +942,11 @@ fn parse_slot(
         ));
         return None;
     };
-    if !matches!(table.as_str(), "ledc_timers" | "ledc_channels") {
+    if !SLOT_TABLES.contains(&table.as_str()) {
         errors.push(err(
             node_range(node),
             format!("`{table}` is not a chip slot table"),
-            "use `ledc_timers` or `ledc_channels`",
+            format!("use one of: {}", SLOT_TABLES.join(", ")),
         ));
         return None;
     }
@@ -802,6 +960,84 @@ fn parse_slot(
         },
         span,
     ))
+}
+
+/// One `binding` block: how a device attaches to this class.
+fn parse_binding(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<BindingContract> {
+    let span = node_range(node);
+    let mut contract = BindingContract::default();
+    let mut style = None;
+
+    for child in children(node) {
+        match child.name().value() {
+            "style" => match positional_strings(child, errors).into_iter().next() {
+                Some((value, value_span)) => match value.as_str() {
+                    "none" => style = Some(BindingStyle::None),
+                    "address" => style = Some(BindingStyle::Address),
+                    "spi_config" => style = Some(BindingStyle::SpiConfig),
+                    "pool" => style = Some(BindingStyle::Pool),
+                    "rmt" => style = Some(BindingStyle::Rmt),
+                    other => errors.push(err(
+                        value_span,
+                        format!("`{other}` is not a binding style"),
+                        "write `address`, `spi_config`, `pool`, `rmt` or `none`",
+                    )),
+                },
+                None => errors.push(err(
+                    node_range(child),
+                    "`style` takes a name",
+                    "write `style \"address\"`",
+                )),
+            },
+            "unique_param" => {
+                let Some((name, _)) = positional_strings(child, errors).into_iter().next() else {
+                    errors.push(err(
+                        node_range(child),
+                        "`unique_param` takes the value it names",
+                        "write `unique_param \"address\" code=\"E0708\"`",
+                    ));
+                    continue;
+                };
+                let Some(code) = code_prop(child, "code", errors) else {
+                    errors.push(err(
+                        node_range(child),
+                        format!("`unique_param \"{name}\"` has no `code`"),
+                        "name the diagnostic a duplicate reports",
+                    ));
+                    continue;
+                };
+                let noun = prop(child, "noun", errors)
+                    .map(|(value, _)| value)
+                    .unwrap_or_else(|| name.clone());
+                contract.unique_param = Some(UniqueParam { name, code, noun });
+            }
+            "single_peer" => {
+                contract.single_peer = flag_node(child, errors).unwrap_or(false);
+            }
+            "match_project_runtime" => {
+                contract.match_project_runtime = flag_node(child, errors).unwrap_or(false);
+            }
+            "whole_block_mode" => {
+                contract.whole_block_mode = flag_node(child, errors).unwrap_or(false);
+            }
+            other => errors.push(err(
+                node_range(child),
+                format!("unknown node `{other}` in `binding`"),
+                "expected style, unique_param, single_peer, match_project_runtime or whole_block_mode",
+            )),
+        }
+    }
+
+    let Some(style) = style else {
+        errors.push(err(
+            span,
+            "`binding` has no `style`",
+            "write `style \"address\"`",
+        ));
+        return None;
+    };
+    contract.style = style;
+    Some(contract)
 }
 
 /// One `codegen` block: a `runtime` per driver mode and the values a device
@@ -847,6 +1083,33 @@ fn parse_codegen(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Codege
                         continue;
                     };
                     let from = prop(value, "from", errors).map(|(from, _)| from);
+                    let direction = match prop(value, "direction", errors) {
+                        None => None,
+                        Some((text, text_span)) => match kind {
+                            "pin" => match text.as_str() {
+                                "input" => Some(PinDirection::Input),
+                                "output" => Some(PinDirection::Output),
+                                "bidirectional" => Some(PinDirection::Bidirectional),
+                                "open_drain" | "open-drain" => Some(PinDirection::OpenDrain),
+                                other => {
+                                    errors.push(err(
+                                        text_span,
+                                        format!("`{other}` is not a pin direction"),
+                                        "write `direction=\"input\"` or `direction=\"output\"`",
+                                    ));
+                                    None
+                                }
+                            },
+                            _ => {
+                                errors.push(err(
+                                    text_span,
+                                    format!("`{name}` is a `{kind}`, so it takes no `direction`"),
+                                    "only a `pin` has a direction",
+                                ));
+                                None
+                            }
+                        },
+                    };
                     if from.is_some() && kind != "param" {
                         errors.push(err(
                             name_span.clone(),
@@ -861,7 +1124,11 @@ fn parse_codegen(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Codege
                             "each binding value is declared once",
                         ));
                     } else {
-                        device.push(DeviceValue { name, from });
+                        device.push(DeviceValue {
+                            name,
+                            from,
+                            direction,
+                        });
                     }
                 }
             }
@@ -957,22 +1224,14 @@ fn parse_codegen_runtime(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Optio
         ));
         return None;
     };
-    let Some(raw_type) = raw_type else {
+    if raw_type.is_some() != raw.is_some() {
         errors.push(err(
             span.clone(),
-            format!("`{}` has no `raw_type` template", mode.word()),
-            "name the handle type an unbound bus exposes",
+            format!("`{}` declares `raw_type` and `raw` separately", mode.word()),
+            "a raw handle needs both its type and its value, or neither",
         ));
         return None;
-    };
-    let Some(raw) = raw else {
-        errors.push(err(
-            span.clone(),
-            format!("`{}` has no `raw` template", mode.word()),
-            "name the handle expression an unbound bus exposes",
-        ));
-        return None;
-    };
+    }
     Some(CodegenRuntime {
         mode,
         constructors,
@@ -1090,6 +1349,20 @@ fn code_prop(node: &KdlNode, key: &str, errors: &mut Vec<SchemaError>) -> Option
             None
         }
     }
+}
+
+/// The `#true`/`#false` argument of a flag node (`exclusive #true`).
+fn flag_node(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<bool> {
+    let entry = node.entries().iter().find(|entry| entry.name().is_none())?;
+    let value = entry.value().as_bool();
+    if value.is_none() {
+        errors.push(err(
+            entry_range(entry),
+            format!("`{}` takes `#true` or `#false`", node.name().value()),
+            "write it as a KDL boolean",
+        ));
+    }
+    value
 }
 
 /// A `#true`/`#false` property.
@@ -1290,6 +1563,118 @@ mod tests {
             ["cs", "spi_khz", "spi_mode", "cs_idle", "cs_polarity"]
         );
         assert_eq!(spi.device[1].from.as_deref(), Some("frequency"));
+    }
+
+    fn declared<'a>(schema: &'a Schema, tag: &str) -> &'a PeripheralDecl {
+        schema
+            .element(tag)
+            .unwrap_or_else(|| panic!("`<{tag}>` is a schema element"))
+            .peripheral
+            .as_ref()
+            .unwrap_or_else(|| panic!("`<{tag}>` has a catalogue block"))
+    }
+
+    /// The contract a device binding reads instead of string-matching a class:
+    /// one bundled style per class and, for I2C, the value that makes two
+    /// devices distinct.
+    #[test]
+    fn the_bundled_catalogue_declares_its_binding_contracts() {
+        let schema = load_all(&[SCHEMA_KDL, PERIPHERALS_SCHEMA_KDL]).expect("the catalogue loads");
+
+        let i2c = declared(&schema, "i2c");
+        assert!(i2c.exclusive, "one element owns the I2C controller");
+        assert_eq!(i2c.binding.style, BindingStyle::Address);
+        let address = i2c
+            .binding
+            .unique_param
+            .as_ref()
+            .expect("i2c names the value that makes two devices distinct");
+        assert_eq!(address.name, "address");
+        assert_eq!(address.code, codes::CONFLICT_I2C_ADDRESS);
+        assert_eq!(address.noun, "I2C address");
+        assert!(!i2c.binding.single_peer, "an I2C bus takes many devices");
+
+        let ledc = declared(&schema, "ledc");
+        assert!(!ledc.exclusive, "several <ledc> timers share one LEDC");
+        assert_eq!(ledc.chip_gate.as_deref(), Some("ledc"));
+        assert_eq!(ledc.binding.style, BindingStyle::Pool);
+        assert!(ledc.binding.unique_param.is_none());
+
+        let spi = declared(&schema, "spi");
+        assert!(spi.exclusive);
+        assert_eq!(spi.binding.style, BindingStyle::SpiConfig);
+        assert!(
+            spi.chip_gate.is_none(),
+            "spi is bounded by its instance table"
+        );
+        assert!(
+            spi.runtime_feature.is_none(),
+            "spi needs no runtime feature"
+        );
+    }
+
+    /// A pooled class exposes no raw handle: an unbound `<ledc>` is a bucket
+    /// of timers, not something a device can talk through.
+    #[test]
+    fn a_pooled_class_declares_no_raw_handle() {
+        let schema = load_all(&[SCHEMA_KDL, PERIPHERALS_SCHEMA_KDL]).expect("the catalogue loads");
+        let ledc = declared(&schema, "ledc").codegen.as_ref().unwrap();
+        for runtime in &ledc.runtimes {
+            assert!(runtime.raw.is_none(), "{}", runtime.mode.word());
+            assert!(runtime.raw_type.is_none(), "{}", runtime.mode.word());
+        }
+        let i2c = declared(&schema, "i2c").codegen.as_ref().unwrap();
+        assert!(i2c.runtimes.iter().all(|runtime| runtime.raw.is_some()));
+    }
+
+    #[test]
+    fn a_half_declared_raw_handle_is_refused() {
+        let catalogue = PERIPHERALS_SCHEMA_KDL.replacen("            raw \"{handle}\"\n", "", 1);
+        let errors = load_with(&catalogue).expect_err("`raw_type` without `raw` is half a handle");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("separately")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_slot_table_is_refused() {
+        let catalogue =
+            PERIPHERALS_SCHEMA_KDL.replace("table=\"ledc_channels\"", "table=\"pcnt_units\"");
+        let errors = load_with(&catalogue).expect_err("`pcnt_units` is not a chip slot table");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("is not a chip slot table")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn a_peripheral_without_exclusive_is_refused() {
+        let catalogue = PERIPHERALS_SCHEMA_KDL.replace("    exclusive #false\n", "");
+        let errors = load_with(&catalogue).expect_err("`ledc` lost its `exclusive`");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("has no `exclusive`")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn a_chip_gate_carrying_its_prefix_is_refused() {
+        let catalogue =
+            PERIPHERALS_SCHEMA_KDL.replace("chip_gate \"ledc\"", "chip_gate \"soc_has_ledc\"");
+        let errors = load_with(&catalogue).expect_err("the prefix is not written twice");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("is not a chip gate")),
+            "{errors:?}"
+        );
     }
 
     #[test]
