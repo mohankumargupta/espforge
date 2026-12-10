@@ -25,6 +25,9 @@ toml = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 espforge_examples = { workspace = true }
+# The emission tests lower a source string; `espf` is the parser, the layer
+# below both crates.
+espf = { workspace = true }
 
 [lints]
 workspace = true

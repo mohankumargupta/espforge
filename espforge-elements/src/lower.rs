@@ -419,7 +419,7 @@ fn known_tags(section: &str, session: &Session) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::element::{EmitCx, Lowered};
+    use crate::element::Lowered;
     use crate::model::{
         BusDevice, Console, Device, Direction, Driver, OwnerKind, Pin, PinDeviceKind, PinUse,
         ProtocolService, ResourceBinding, Runtime, Service,
@@ -1051,7 +1051,7 @@ mod tests {
     }
 
     #[test]
-    fn i2c_ids_are_the_three_esp_hal_peripherals() {
+    fn i2c_ids_are_the_three_hardware_peripherals() {
         let errors = lower_src(&I2C.replace("id=\"i2c0\"", "id=\"bus\"")).unwrap_err();
         assert_eq!(errors[0].code, codes::I2C_INVALID_ID);
         assert_eq!(errors[0].message, "invalid i2c id");
@@ -1468,41 +1468,6 @@ mod tests {
                 duty: 33
             })
         );
-    }
-
-    /// Two channels emit one `Rmt::new`, before the first channel is moved
-    /// out of the block (plan R4).
-    #[test]
-    fn two_channels_emit_one_rmt_new_before_any_channel_move() {
-        let src = rmt_source(
-            "  <rmt_tx id=\"ir_tx\" bus=\"$rmt0\" pin=\"4\" />\n  \
-             <rmt_tx id=\"led_tx\" bus=\"$rmt0\" pin=\"5\" />",
-        );
-        let board = lower_src(&src).expect("both channels lower");
-        let mut cx = EmitCx::new();
-        for device in &board.devices {
-            device.emit(&board, &mut cx);
-        }
-        let parts = cx.into_parts();
-        let prelude = parts
-            .device_prelude
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(prelude.matches("Rmt :: new").count(), 1, "{prelude}");
-
-        // Each channel is moved out of the block by its own field initialiser,
-        // after the prelude that creates the block. Nothing later touches the
-        // whole `Rmt`, which is what makes the two partial moves legal.
-        let inits = parts
-            .device_inits
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>();
-        assert_eq!(inits.len(), 2, "one initialiser per channel");
-        assert!(inits[0].contains("channel0"), "{inits:?}");
-        assert!(inits[1].contains("channel1"), "{inits:?}");
     }
 
     /// The bundled WS2812 driver lowers through the same `ResourceBinding` as a
@@ -2844,9 +2809,9 @@ driver "mode_probe" {
     codegen {
         map "delay" { "runtime" { expr "espforge_runtime::Delay::new()" } }
         runtime "blocking" {
-            type "mode_crate::Probe<espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice<'static, esp_hal::i2c::master::I2c<'static, esp_hal::Blocking>>, espforge_runtime::Delay>"
+            type "mode_crate::Probe<espforge_runtime::BlockingI2cEndpoint, espforge_runtime::Delay>"
             constructor "mode_crate::Probe::new({bus_device}, {address}, {delay})"
-            endpoint "espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice<'static, esp_hal::i2c::master::I2c<'static, esp_hal::Blocking>>"
+            endpoint "espforge_runtime::BlockingI2cEndpoint"
         }
         runtime "async" {
             type "mode_crate::AsyncProbe<espforge_runtime::AsyncI2cBus, espforge_runtime::Delay>"
@@ -3043,13 +3008,9 @@ driver "shared_async" {
             assert_eq!(claim.need, PinUse::Output);
         }
         // The control lines are the recipe's pin templates, filled in.
-        assert_eq!(
-            tft.driver.args[0],
-            crate::model::RustExpr::parse(
-                "esp_hal::gpio::Output::new(unsafe { registry.peripherals.GPIO4.clone_unchecked() }, esp_hal::gpio::Level::Low, esp_hal::gpio::OutputConfig::default())"
-            )
-            .unwrap()
-        );
+        let dc = tft.driver.args[0].text();
+        assert!(dc.contains("GPIO4"), "{dc}");
+        assert!(dc.contains("Level::Low"), "{dc}");
         // An optional pin is an `Option` the driver takes.
         let optional = tft.driver.args[2].text();
         assert!(optional.starts_with("Some"), "{optional}");
@@ -3548,7 +3509,7 @@ driver "dual_probe" {
             .map(|arg| arg.text())
             .find(|text| text.contains("Input::new"))
             .expect("the input line is a constructor argument");
-        assert!(ready.contains("esp_hal::gpio::Pull::Up"), "{ready}");
+        assert!(ready.contains("Pull::Up"), "{ready}");
         assert!(
             device.driver.pins.iter().any(|(name, _)| name == "ready"),
             "the input line is claimed"
@@ -3628,7 +3589,7 @@ driver "dual_probe" {
             .map(|arg| arg.text())
             .find(|text| text.contains("Bidirectional::new"))
             .expect("the switching line is a constructor argument");
-        assert!(line.contains("esp_hal::gpio::Pull::Up"), "{line}");
+        assert!(line.contains("Pull::Up"), "{line}");
         let (_, claim) = device
             .driver
             .pins

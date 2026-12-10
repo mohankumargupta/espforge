@@ -2,7 +2,9 @@
 //!
 //! [`plan::FilePlan`] is the single list of emitted files and their owners;
 //! [`generate`] walks it and asks one backend per [`plan::Source`] for the
-//! content. [`equiv`] is the semantic comparator used while debugging a golden
+//! content. [`emit`] is the one place a `Board` becomes Rust tokens: every
+//! device and service field, bus constructor and startup statement is built
+//! there. [`equiv`] is the semantic comparator used while debugging a golden
 //! diff.
 
 use anyhow::{Context, Result};
@@ -17,6 +19,7 @@ pub mod cargo;
 pub mod chip;
 pub mod config;
 pub mod diagram;
+pub mod emit;
 pub mod equiv;
 pub mod overlay;
 pub mod partitions;

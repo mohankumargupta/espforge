@@ -7,12 +7,11 @@
 //!   never names a higher one, and only the host driver fetcher links `ureq`,
 //!   `tar` or `flate2`, so no generated project and no target build pulls a
 //!   network crate;
-//! * the `espforge-elements` purity ratchet. That crate is meant to hold no HAL
-//!   paths and no `quote!`, but it does: a deferred factory's control line is
-//!   built during lowering, so lowering itself needs both. Until that moves to
-//!   emission (G2.4 in the gardening plan), this file records the current count
-//!   per file and fails when one grows — the way `dead-code-allowlist.txt`
-//!   does. A file that shrinks must lower its number, so the list only shrinks.
+//! * the `espforge-elements` purity ratchet. That crate holds the IR and no
+//!   emission: every `esp_hal` path and every `quote!` lives in `espforge-emit`
+//!   (G2.4 in the gardening plan). The expected count is zero in every file,
+//!   and the check is exact rather than a ceiling: a new occurrence fails
+//!   here, in the crate that must not have one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -176,27 +175,11 @@ fn only_the_host_driver_fetcher_links_the_network() {
     }
 }
 
-/// `(file under `espforge-elements/src`, occurrences)`: the current HAL and
-/// `quote!` footprint, shrink-only. Lower a number when the file shrinks;
-/// deleting the entry is progress.
-const HAL_PATHS: &[(&str, usize)] = &[
-    ("bus_emit.rs", 16),
-    ("lower.rs", 10),
-    ("model.rs", 17),
-    ("raw_bus.rs", 1),
-];
+/// `(file under `espforge-elements/src`, occurrences)`: the HAL and `quote!`
+/// footprint. Both are empty by design: emission moved to `espforge-emit`.
+const HAL_PATHS: &[(&str, usize)] = &[];
 
-const QUOTE_MACROS: &[(&str, usize)] = &[
-    ("bus_emit.rs", 26),
-    ("devices/pin.rs", 5),
-    ("devices/recipe.rs", 2),
-    ("devices/rmt.rs", 8),
-    ("element.rs", 3),
-    ("model.rs", 105),
-    ("raw_bus.rs", 7),
-    ("services/mod.rs", 1),
-    ("services/wifi_station.rs", 7),
-];
+const QUOTE_MACROS: &[(&str, usize)] = &[];
 
 fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))

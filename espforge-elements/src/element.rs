@@ -2,8 +2,9 @@
 //!
 //! An [`Element`] owns one schema tag. It reads that tag's generated
 //! [`Attrs`](crate::generated), reports problems through [`LowerCx`], and
-//! pushes a [`Device`] whose [`Lowered`] implementation emits its own Rust
-//! through [`EmitCx`]. Nothing here knows the name of a single element.
+//! pushes a [`Device`] the emitter walks. This crate owns the IR, not the
+//! Rust text: [`Lowered`] only names an element and answers overlay tokens.
+//! Nothing here knows the name of a single element.
 //!
 //! Diagnostics are collected, not returned at the first one, like the core
 //! reader: [`LowerCx::report`] pushes and returns the [`Reported`] marker an
@@ -15,8 +16,6 @@ use espf::context::ParsedNode;
 use espforge_diagnostics::codes;
 use espforge_diagnostics::{DiagCode, Diagnostic};
 use espforge_schema::Schema;
-use proc_macro2::TokenStream;
-use quote::format_ident;
 
 use crate::model::{
     Board, BusId, ClaimedPin, Conflict, ConflictKind, Device, GpioDecl, Ident, Meta, Owner,
@@ -113,14 +112,15 @@ pub trait Element: Sync {
     fn lower<'s>(&self, node: &ParsedNode<'_>, cx: &mut LowerCx<'s>) -> Result<(), Reported>;
 }
 
-/// A lowered element: it can name itself, emit its Rust, and answer the
-/// overlay's `{{ <id>.<attr> }}` tokens.
+/// A lowered element: it can name itself and answer the overlay's
+/// `{{ <id>.<attr> }}` tokens.
+///
+/// Emission is not part of this trait: `espforge-emit` walks [`Device`] and
+/// [`Service`] and builds the Rust there, so this crate never holds a token
+/// stream.
 pub trait Lowered {
     /// The element's id.
     fn id(&self) -> &Ident;
-
-    /// Add this element's `Devices` or `Services` field and initialiser to `cx`.
-    fn emit(&self, board: &Board, cx: &mut EmitCx);
 
     /// The value of `{{ <id>.<attr> }}` in an example overlay, if this
     /// element can answer `attr`.
@@ -652,203 +652,6 @@ impl<'s> LowerCx<'s> {
     }
 }
 
-/// The locals a `Lowered::emit` startup statement may name in `main()`.
-///
-/// Typed rather than a documented sentence: a typo in a startup statement is
-/// then a compile error in the emitter, not a test failure someone may forget
-/// to run.
-#[derive(Debug, Clone)]
-pub struct MainCtx {
-    pub registry: proc_macro2::Ident,
-    pub spawner: proc_macro2::Ident,
-    pub services: proc_macro2::Ident,
-}
-
-impl MainCtx {
-    /// The `main()` locals this context names, as written.
-    ///
-    /// The emitter's drift test checks each one against [`RESERVED_IDENTS`]: a
-    /// new local that is not reserved there lets a user id collide with it.
-    pub fn names(&self) -> [String; 3] {
-        [
-            self.registry.to_string(),
-            self.spawner.to_string(),
-            self.services.to_string(),
-        ]
-    }
-}
-
-impl Default for MainCtx {
-    fn default() -> Self {
-        Self {
-            registry: format_ident!("registry"),
-            spawner: format_ident!("spawner"),
-            services: format_ident!("services"),
-        }
-    }
-}
-
-/// The emission context: a plain collector with no knowledge of any element.
-#[derive(Debug, Default)]
-pub struct EmitCx {
-    module_items: Vec<TokenStream>,
-    once: std::collections::BTreeSet<String>,
-    device_fields: Vec<TokenStream>,
-    device_inits: Vec<TokenStream>,
-    service_fields: Vec<TokenStream>,
-    service_inits: Vec<TokenStream>,
-    /// Statements `Services::new` runs before `Self { .. }`, in board order:
-    /// a provider's local (`let home = …;`) so its clients can call
-    /// `home.stack()` without an intermediate provider field.
-    service_prelude: Vec<TokenStream>,
-    startup: Vec<TokenStream>,
-    /// Statements `Devices::new` runs before `Self { .. }`.
-    device_prelude: Vec<TokenStream>,
-    main: MainCtx,
-}
-
-/// What an [`EmitCx`] collected, in board order.
-pub struct EmitParts {
-    /// Module-scope items the elements own (the generated `static` storage), in
-    /// board order. They outlive `Devices::new`, so they cannot live in it.
-    pub module_items: Vec<TokenStream>,
-    /// One field of the generated `Devices` struct.
-    pub device_fields: Vec<TokenStream>,
-    /// One initialiser inside `Devices::new`.
-    pub device_inits: Vec<TokenStream>,
-    /// One field of the generated `Services` struct.
-    pub service_fields: Vec<TokenStream>,
-    /// One initialiser inside `Services::new`.
-    pub service_inits: Vec<TokenStream>,
-    /// Statements `Services::new` runs before `Self { .. }`, in board order.
-    pub service_prelude: Vec<TokenStream>,
-    /// Statements for `main()` after the scheduler starts, in first-use order.
-    pub startup: Vec<TokenStream>,
-    /// Statements `Devices::new` runs before `Self { .. }`, in board order:
-    /// a device's bus is built here, inside `Devices::new`.
-    pub device_prelude: Vec<TokenStream>,
-    /// The board's `<reserve>` blocks: their handles become `Context` fields
-    /// and their types are generated beside `Devices`.
-    pub reserves: Vec<ReserveDecl>,
-}
-
-impl EmitCx {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// The same, with the `main()` locals handed in.
-    pub fn with_main(main: MainCtx) -> Self {
-        Self {
-            main,
-            ..Self::default()
-        }
-    }
-
-    /// One statement `Devices::new` runs before `Self { .. }`.
-    pub fn device_prelude(&mut self, statement: TokenStream) {
-        self.device_prelude.push(statement);
-    }
-
-    /// A statement `Devices::new` runs before `Self { .. }`, emitted once per
-    /// key. Returns whether this call inserted it.
-    ///
-    /// The bus builder is the caller: two devices on one bus share one `let`,
-    /// and a bus with no device is never built.
-    pub fn device_once(&mut self, key: &str, statement: TokenStream) -> bool {
-        if self.first(key) {
-            self.device_prelude.push(statement);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// The locals a startup statement names.
-    pub fn main(&self) -> &MainCtx {
-        &self.main
-    }
-
-    /// One field of the generated `Devices` struct.
-    pub fn device_field(&mut self, field: TokenStream) {
-        self.device_fields.push(field);
-    }
-
-    /// One initialiser inside `Devices::new`.
-    pub fn device_init(&mut self, init: TokenStream) {
-        self.device_inits.push(init);
-    }
-
-    /// One field of the generated `Services` struct.
-    pub fn service_field(&mut self, field: TokenStream) {
-        self.service_fields.push(field);
-    }
-
-    /// One initialiser inside `Services::new`.
-    pub fn service_init(&mut self, init: TokenStream) {
-        self.service_inits.push(init);
-    }
-
-    /// One statement `Services::new` runs before `Self { .. }`.
-    pub fn service_prelude(&mut self, statement: TokenStream) {
-        self.service_prelude.push(statement);
-    }
-
-    /// A statement for `main()` after the scheduler starts, in first-use order.
-    pub fn startup(&mut self, statement: TokenStream) {
-        self.startup.push(statement);
-    }
-
-    /// One field of the generated `Devices` struct.
-    ///
-    /// A bus handle, an addressed endpoint and a driver are all constructed
-    /// devices.
-    pub fn field(&mut self, field: TokenStream) {
-        self.device_fields.push(field);
-    }
-
-    /// One initialiser inside `Devices::new`.
-    pub fn init(&mut self, init: TokenStream) {
-        self.device_inits.push(init);
-    }
-
-    /// A module-scope item: generated storage statics, which must outlive the
-    /// constructor that fills them.
-    pub fn module_item(&mut self, item: TokenStream) {
-        self.module_items.push(item);
-    }
-
-    /// A statement that must appear before `Self { .. }`, emitted at most once
-    /// per key, in first-use order. Returns whether this call inserted it.
-    ///
-    /// The SPI prelude is the caller: two devices on one bus must not build
-    /// the bus twice, and a bus with no device must not be built at all.
-    pub fn once(&mut self, key: &str, statement: TokenStream) -> bool {
-        self.device_once(key, statement)
-    }
-
-    /// Mark `key` as seen, and report whether this is the first time. Unlike
-    /// [`Self::once`] it prints nothing, so a consumed bus can own the
-    /// statement itself and still keep its module items unique.
-    pub fn first(&mut self, key: &str) -> bool {
-        self.once.insert(key.to_string())
-    }
-
-    pub fn into_parts(self) -> EmitParts {
-        EmitParts {
-            module_items: self.module_items,
-            device_fields: self.device_fields,
-            device_inits: self.device_inits,
-            service_fields: self.service_fields,
-            service_inits: self.service_inits,
-            service_prelude: self.service_prelude,
-            startup: self.startup,
-            device_prelude: self.device_prelude,
-            reserves: Vec::new(),
-        }
-    }
-}
-
 /// A refused claim in the wording the diagnostics corpus pins: the code, the
 /// title, the label and which span is underlined.
 pub struct ConflictReport {
@@ -1011,26 +814,4 @@ pub fn is_rust_ident(text: &str) -> bool {
     !text.is_empty()
         && !text.starts_with(|c: char| c.is_ascii_digit())
         && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use quote::quote;
-
-    #[test]
-    fn once_emits_one_statement_per_key_in_first_use_order() {
-        let mut cx = EmitCx::new();
-        assert!(cx.once("spi2_bus", quote! { let a = 1; }));
-        assert!(!cx.once("spi2_bus", quote! { let a = 1; }));
-        assert!(cx.once("spi3_bus", quote! { let b = 2; }));
-
-        let parts = cx.into_parts();
-        let statements: Vec<String> = parts
-            .device_prelude
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert_eq!(statements, ["let a = 1 ;", "let b = 2 ;"]);
-    }
 }

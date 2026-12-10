@@ -1546,8 +1546,6 @@ dependencies = [
  "espforge-diagnostics",
  "espforge-schema",
  "linkme",
- "proc-macro2",
- "quote",
  "syn 3.0.8",
 ]
 
@@ -1557,6 +1555,7 @@ version = "0.9.4"
 dependencies = [
  "anyhow",
  "esp-metadata-generated",
+ "espf",
  "espforge-elements",
  "espforge-schema",
  "espforge_examples",

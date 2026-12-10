@@ -9,15 +9,15 @@
 //! hand-written class (UART) emits its own. The walk itself knows no class
 //! name, so a packaged peripheral gets a raw handle without touching this file.
 
+use espforge_elements::{Board, BusDevice, BusId, Resource, Runtime};
+use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
-use crate::bus_emit::{gpio, int, parity, peripheral_access, runtime_type, stop_bits};
-use crate::element::EmitCx;
-use crate::model::{Board, BusDevice, BusId, Runtime};
-use crate::resource::Resource;
+use super::EmitCx;
+use super::bus::{gpio, int, parity, peripheral_access, runtime_type, stop_bits};
 
 /// Emit a raw handle for every bus that no device binds to.
-pub fn emit_raw_buses(board: &Board, cx: &mut EmitCx) {
+pub(super) fn emit_raw_buses(board: &Board, cx: &mut EmitCx) {
     let bound: Vec<BusId> = board
         .devices
         .iter()
@@ -28,7 +28,7 @@ pub fn emit_raw_buses(board: &Board, cx: &mut EmitCx) {
         if bound.contains(&slot) {
             continue;
         }
-        if let Some((ty, value)) = crate::bus_emit::catalogue_raw(cx, board, slot, resource) {
+        if let Some((ty, value)) = super::bus::catalogue_raw(cx, board, slot, resource) {
             emit_handle(cx, board, resource, ty, value);
             continue;
         }
@@ -48,8 +48,8 @@ fn emit_handle(
     cx: &mut EmitCx,
     board: &Board,
     resource: &Resource,
-    ty: proc_macro2::TokenStream,
-    value: proc_macro2::TokenStream,
+    ty: TokenStream,
+    value: TokenStream,
 ) {
     let name = format_ident!("{}", resource.id().rust_name());
     if board.meta.runtime == Runtime::Embassy {

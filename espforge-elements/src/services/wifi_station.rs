@@ -9,18 +9,16 @@
 //! and the password's character length (there is no length `range` kind, and
 //! adding one for two attributes is not worth a schema feature).
 
+use crate::attrs::Issue;
+use crate::element::{Element, LowerCx, Reported, Section, is_rust_ident};
+use crate::generated::wifi_station::{Attrs, Auth};
+use crate::model::{Ident, Service};
+use crate::registry::ELEMENTS;
+use crate::services::span_of;
 use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espforge_diagnostics::codes;
 use linkme::distributed_slice;
-use quote::{format_ident, quote};
-
-use crate::attrs::Issue;
-use crate::element::{Element, EmitCx, LowerCx, Lowered, Reported, Section, is_rust_ident};
-use crate::generated::wifi_station::{Attrs, Auth};
-use crate::model::{Board, Ident, Service};
-use crate::registry::ELEMENTS;
-use crate::services::span_of;
 
 /// The `<wifi_station>` element.
 pub struct WifiStationElement;
@@ -166,16 +164,6 @@ pub enum Password {
     Literal(String),
 }
 
-impl Password {
-    /// The tokens the constructor argument is written with.
-    fn tokens(&self) -> proc_macro2::TokenStream {
-        match self {
-            Password::Open => quote! { "" },
-            Password::Literal(text) => quote! { #text },
-        }
-    }
-}
-
 /// One lowered `<wifi_station>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WifiStationService {
@@ -184,55 +172,6 @@ pub struct WifiStationService {
     pub radio: Ident,
     pub ssid: String,
     pub password: Password,
-}
-
-impl Lowered for WifiStationService {
-    fn id(&self) -> &Ident {
-        &self.id
-    }
-
-    fn emit(&self, _board: &Board, cx: &mut EmitCx) {
-        let name = format_ident!("{}", self.id.rust_name());
-        let ssid = &self.ssid;
-        let password = self.password.tokens();
-
-        // The station's own stack-resource pool, at module scope: two stations
-        // must not share one `StaticCell`.
-        let storage = format_ident!("__{}_STORAGE", self.id.rust_name().to_uppercase());
-        cx.module_item(quote! {
-            static #storage: espforge_runtime::WifiStorage = espforge_runtime::WifiStorage::new();
-        });
-        // A station is a service provider: `Services::new` builds it into a
-        // local first, so its clients can call `home.stack()`, then moves the
-        // local into the struct.
-        cx.service_prelude(quote! {
-            let #name = espforge_runtime::WifiStation::new(
-                espforge_runtime::WifiConfig {
-                    ssid: #ssid,
-                    password: #password,
-                },
-                &#storage,
-            );
-        });
-        cx.service_field(quote! {
-            pub #name: espforge_runtime::WifiStation,
-        });
-        cx.service_init(quote! {
-            #name,
-        });
-
-        // The radio needs the scheduler and the heap, so it starts from main
-        // after `esp_rtos::start` and after `Services::new` built it.
-        let services = cx.main().services.clone();
-        let registry = cx.main().registry.clone();
-        let spawner = cx.main().spawner.clone();
-        cx.startup(quote! {
-            #services
-                .#name
-                .start(#registry.peripherals.WIFI, &#spawner)
-                .expect("wifi start failed");
-        });
-    }
 }
 
 /// This element's wording for a schema-level problem.

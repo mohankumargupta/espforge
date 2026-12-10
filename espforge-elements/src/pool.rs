@@ -153,7 +153,7 @@ pub(crate) fn allocate_rmt_channel(
 /// `source_khz` is the block's source clock and `clk_divider` the channel
 /// divider; the carrier period is counted in divided-clock ticks. Both phases
 /// must be at least one tick and fit the 15-bit `u16` field.
-pub(crate) fn carrier_ticks(
+pub fn carrier_ticks(
     source_khz: u32,
     clk_divider: u8,
     carrier_hz: u32,

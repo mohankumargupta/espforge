@@ -6,10 +6,8 @@
 //! template unavailable, which is how a class offers more than one spelling
 //! (SPI's full-duplex and write-only constructors) without branching in KDL.
 
+use espforge_elements::{Resource, ResourceBinding, ResourceParam};
 use proc_macro2::TokenStream;
-
-use crate::model::{Resource, ResourceBinding};
-use crate::resource::ResourceParam;
 
 /// Render `template` against `resource`.
 ///
@@ -65,9 +63,8 @@ fn binding_value(resource: &Resource, binding: &ResourceBinding, name: &str) -> 
         .as_ref()?
         .device
         .iter()
-        .find(|value| value.name == name)?
-        .from
-        .as_deref()?;
+        .find(|value| value.name == name)?;
+    let from = from.from.as_deref()?;
     resource.params.get(from).and_then(param_value)
 }
 
@@ -87,7 +84,7 @@ fn registered(name: &str) -> String {
 }
 
 /// Substitute every hole; `None` when one of them cannot be filled.
-fn fill(template: &str, value: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+pub(crate) fn fill(template: &str, value: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let mut out = String::with_capacity(template.len());
     let mut chars = template.chars().peekable();
     while let Some(c) = chars.next() {

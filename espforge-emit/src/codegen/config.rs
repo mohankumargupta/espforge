@@ -146,7 +146,7 @@ pub fn toolchain(chip: &Chip) -> Result<String> {
 /// been.
 pub fn esp_config(meta: &Meta) -> String {
     let level = match meta.logger {
-        Some(logger) => logger.esp_log(),
+        Some(logger) => super::emit::esp_log(logger),
         None => "info".to_string(),
     };
     format!("# Keep user/runtime configuration values in this file.\n[env]\nESP_LOG=\"{level}\"\n")

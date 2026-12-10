@@ -306,6 +306,16 @@ All 58 golden cells stayed byte-identical, so the templates spell exactly the pa
    - The ratchet is exact, not a ceiling: a stale entry fails as loudly as a grown one, so lower `HAL_PATHS`/`QUOTE_MACROS` as each file shrinks. Only per-file counts make the final `0 / 0` (both lists empty) reachable.
 3. **Gate:** `just check-full` + `cargo test -p espforge --test boundaries`, with byte-identical goldens.
 
+**Phase 5 status (as executed).** `espforge-elements/src` now holds no `quote!` and no `esp_hal`, and the crate no longer depends on `quote` or `proc-macro2`. Emission lives in `espforge-emit/src/codegen/emit/` (1,954 lines): `mod.rs` (`EmitCx`, `EmitParts`, `MainCtx`, `collect`), `bus.rs`, `raw.rs`, `templates.rs`, `pin.rs`, `rmt.rs`, `device.rs`, `service.rs` and `logger.rs`.
+
+- **The trait shrank; the walk moved.** `Lowered` keeps `id` and `overlay_attr` only. `espforge-emit`'s `collect` walks `Board` and dispatches to one renderer per device family, so the ordering (station, pin devices, raw buses, raw RMT channels, bus devices, busless devices, protocol services) is emission's business, not the IR's.
+- **`line_from` left lowering entirely.** Lowering no longer stringifies a deferred factory's control line: `Step::factory` keeps its pin holes as sentinels, and `device.rs::rebuilt_pins` fills them with the expression the factory builds from the peripheral it stored. A pin that was not claimed is still `None`, resolved during lowering because that is the only place that knows it is absent.
+- **The log target tables moved with the emitter.** `LoggerConfig` records levels; which crate prefixes `drivers`/`network`/`hal` own is emission data, so `DRIVER_TARGETS`/`NETWORK_TARGETS`/`HAL_TARGETS`, `filters()` and the `ESP_LOG` spelling now live in `emit/logger.rs`. That is what makes the ratchet's `esp_hal` count reachable at all: the one remaining legitimate spelling of the crate is a log target name.
+- **The ratchet is exact at zero.** `HAL_PATHS` and `QUOTE_MACROS` in `espforge/tests/boundaries.rs` are both empty, so any new occurrence fails immediately. The fixtures that used to name `esp_hal` were rewritten to what they actually assert: a GPIO number and level, a `Pull::Up`, and the runtime's own `BlockingI2cEndpoint` alias.
+- **One test moved rather than disappeared.** The "two RMT channels build one block before any channel move" test now lives in `espforge-emit`, where the tokens are produced; `espforge-emit` gained `espf` as a dev-dependency to lower the fixture source.
+
+All 59 golden cells stayed byte-identical. `cargo test --workspace`, the boundary test (7/7), `cargo fmt --check` and `just check-fast` pass. `just check-full` still stops at its pre-existing `check-target` failure (the recipe builds `espforge-runtime` for `riscv32imc` with no chip feature, so `static_cell` has no atomic CAS); that step is unchanged by this phase and is not a regression.
+
 ---
 
 ### Phase 6 — Open `peripheral "<tag>"` to User Packages

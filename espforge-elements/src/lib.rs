@@ -7,7 +7,6 @@
 //! attribute readers `build.rs` writes from the schema.
 
 pub mod attrs;
-pub mod bus_emit;
 pub mod chips;
 pub mod core;
 pub mod devices;
@@ -16,11 +15,9 @@ pub mod element;
 pub mod lower;
 pub mod peripherals;
 pub mod pool;
-pub mod raw_bus;
 pub mod registry;
 pub mod resource;
 pub mod schema;
-mod templates;
 
 /// One `Attrs` struct per hand-written element, written by `build.rs`.
 ///
@@ -37,7 +34,7 @@ pub mod options;
 pub mod services;
 
 pub use core::core_from_section;
-pub use element::{Element, EmitCx, LowerCx, Lowered, MainCtx, PinRefusal, Reported};
+pub use element::{Element, LowerCx, Lowered, PinRefusal, Reported};
 pub use espforge_schema::{Compat, Kind, OptValue, OptionDef, Requires, Schema};
 pub use lower::lower;
 pub use model::{

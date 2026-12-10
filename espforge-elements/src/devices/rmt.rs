@@ -12,15 +12,14 @@ use espf::diag::node_span;
 use espforge_diagnostics::codes;
 use espforge_schema::RustType;
 use linkme::distributed_slice;
-use quote::{format_ident, quote};
 
 use crate::chips::rmt_caps;
 use crate::devices::{invalid_element, invalid_id, span_of};
-use crate::element::{Element, EmitCx, LowerCx, Lowered, Reported, Section, is_rust_ident};
+use crate::element::{Element, LowerCx, Reported, Section, is_rust_ident};
 use crate::generated::{rmt_rx, rmt_tx};
 use crate::model::{
-    Board, Carrier, Device, Ident, Owner, OwnerKind, Pin, PinUse, ResourceBinding,
-    RmtChannelDevice, RmtDirection, RmtLevel, Runtime,
+    Carrier, Device, Ident, Owner, OwnerKind, Pin, PinUse, ResourceBinding, RmtChannelDevice,
+    RmtDirection, RmtLevel,
 };
 use crate::pool::{allocate_rmt_channel, carrier_ticks};
 use crate::registry::ELEMENTS;
@@ -313,29 +312,4 @@ fn invalid_value(
         format!("invalid {tag}"),
         format!("<{tag} id=\"{}\"> {attr} {expected}", id.raw),
     )
-}
-
-impl Lowered for RmtChannelDevice {
-    fn id(&self) -> &Ident {
-        &self.id
-    }
-
-    fn emit(&self, board: &Board, cx: &mut EmitCx) {
-        let name = format_ident!("{}", self.id.rust_name());
-        let endpoint = crate::bus_emit::rmt_channel(cx, board, self);
-        let asynchronous = board.meta.runtime == Runtime::Embassy;
-        let ty = match (self.transport.direction(), asynchronous) {
-            (RmtDirection::Tx, false) => quote! { espforge_runtime::BlockingRmtTxEndpoint },
-            (RmtDirection::Tx, true) => quote! { espforge_runtime::AsyncRmtTxEndpoint },
-            (RmtDirection::Rx, false) => quote! { espforge_runtime::BlockingRmtRxEndpoint },
-            (RmtDirection::Rx, true) => quote! { espforge_runtime::AsyncRmtRxEndpoint },
-        };
-        if asynchronous {
-            cx.device_field(quote! { pub #name: espforge_runtime::AsyncMutex<#ty>, });
-            cx.device_init(quote! { #name: espforge_runtime::AsyncMutex::new(#endpoint), });
-        } else {
-            cx.device_field(quote! { pub #name: #ty, });
-            cx.device_init(quote! { #name: #endpoint, });
-        }
-    }
 }

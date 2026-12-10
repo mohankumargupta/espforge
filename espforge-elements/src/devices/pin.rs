@@ -20,13 +20,11 @@ use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espforge_diagnostics::{DiagCode, codes};
 use espforge_schema::{Direction as RecipeDirection, Recipe, RustPath};
-use quote::{format_ident, quote};
 
 use crate::attrs::Issue;
-use crate::element::{Element, EmitCx, LowerCx, Lowered, Reported, Section, is_rust_ident};
+use crate::element::{Element, LowerCx, Lowered, Reported, Section, is_rust_ident};
 use crate::model::{
-    Board, ClaimedPin, Device, Direction, Ident, Owner, OwnerKind, Pin, PinDevice, PinDeviceKind,
-    PinUse, Runtime,
+    ClaimedPin, Device, Direction, Ident, Owner, OwnerKind, Pin, PinDevice, PinDeviceKind, PinUse,
 };
 use crate::schema::schema;
 
@@ -201,36 +199,6 @@ impl PinDevice {
 impl Lowered for PinDevice {
     fn id(&self) -> &Ident {
         &self.id
-    }
-
-    fn emit(&self, board: &Board, cx: &mut EmitCx) {
-        let name = format_ident!("{}", self.id.rust_name());
-        let gpio = format_ident!("GPIO{}", self.pin.pin().0);
-        let runtime = &self.runtime;
-        let flag = match self.kind {
-            PinDeviceKind::Output { active_low } => active_low,
-            PinDeviceKind::Input { pull_up } => pull_up,
-        };
-        let init = quote! {
-            #runtime::new(
-                unsafe { registry.peripherals.#gpio.clone_unchecked() },
-                #flag,
-            )
-        };
-
-        // One accessor for every device: on an embassy board the container is
-        // an `AsyncMutex`, so `device!` can always call `.lock().await`.
-        if board.meta.runtime == Runtime::Embassy {
-            cx.field(quote! { pub #name: espforge_runtime::AsyncMutex<#runtime>, });
-            cx.init(quote! {
-                #name: espforge_runtime::AsyncMutex::new(
-                    #init,
-                ),
-            });
-        } else {
-            cx.field(quote! { pub #name: #runtime, });
-            cx.init(quote! { #name: #init, });
-        }
     }
 
     fn overlay_attr(&self, attr: &str) -> Option<String> {

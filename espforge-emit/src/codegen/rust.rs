@@ -4,17 +4,15 @@
 //!
 //! The four files are owned by the project (regenerated on every build).
 //!
-//! `generated()` walks `board.devices` and `board.services` and calls each
-//! one's `Lowered::emit` through an `EmitCx`; it has no arm per element. With
-//! nothing declared it emits exactly the empty `Devices {}` and `Services {}`
-//! of the helloworld golden.
+//! `generated()` prints what [`emit::collect`] gathered from `board.devices`
+//! and `board.services`; it has no arm per element. With nothing declared it
+//! emits exactly the empty `Devices {}` and `Services {}` of the helloworld
+//! golden.
 
 use anyhow::{Context, Result};
-use espforge_elements::element::EmitParts;
-use espforge_elements::{
-    Board, Device, EmitCx, LogLevel, Lowered, MainCtx, Meta, ReserveDecl, ResolvedOptions, Runtime,
-    Service,
-};
+use espforge_elements::{Board, LogLevel, Meta, ReserveDecl, ResolvedOptions, Runtime};
+
+use super::emit::{EmitParts, collect, log_filters};
 use proc_macro2::{Literal, TokenStream};
 use quote::format_ident;
 
@@ -136,8 +134,7 @@ fn generated(parts: &EmitParts, meta: &Meta) -> Result<String> {
     let logger = match meta.logger {
         Some(config) if !config.silenced() => {
             let default = level_filter(config.level);
-            let rules: Vec<TokenStream> = config
-                .filters()
+            let rules: Vec<TokenStream> = log_filters(config)
                 .into_iter()
                 .map(|(prefix, level)| {
                     let level = level_filter(level);
@@ -194,61 +191,6 @@ fn generated(parts: &EmitParts, meta: &Meta) -> Result<String> {
     };
 
     print(tokens)
-}
-
-/// Fill the `Devices` and `Services` fields and initialisers, and collect the
-/// `main()` startup statements, by asking every pin device, raw bus, bus
-/// device, busless device and service to emit itself. An element's own file
-/// owns every token it prints.
-///
-/// A station's provider local must exist before a client names it, and its
-/// storage static has always preceded the bus statics, so the station pass
-/// stays first. Pin devices and raw buses follow, then bus devices, then the
-/// busless devices (which need no bus handle) and finally the protocol
-/// services that consume the station. That keeps the generated text stable
-/// while removing the old non-device pass.
-fn collect(board: &Board) -> EmitParts {
-    let mut cx = EmitCx::with_main(MainCtx::default());
-    for service in &board.services {
-        if matches!(service, Service::WifiStation(_)) {
-            service.emit(board, &mut cx);
-        }
-    }
-    for device in &board.devices {
-        if let Device::Pin(device) = device {
-            device.emit(board, &mut cx);
-        }
-    }
-    espforge_elements::raw_bus::emit_raw_buses(board, &mut cx);
-    // A raw RMT channel moves one channel out of the `<rmt>` block. It has no
-    // bus endpoint to share, so it emits after the raw-bus pass (which skips
-    // `<rmt>`) and before the drivers.
-    for device in &board.devices {
-        if let Device::Rmt(device) = device {
-            device.emit(board, &mut cx);
-        }
-    }
-    for device in &board.devices {
-        if let Device::Bus(device) = device {
-            device.emit(board, &mut cx);
-        }
-    }
-    // A busless driver owns no peripheral and builds no handle, so it has
-    // nothing to wait for: it is emitted after the bus devices and before the
-    // services that may consume it.
-    for device in &board.devices {
-        if let Device::Pins(device) = device {
-            device.emit(board, &mut cx);
-        }
-    }
-    for service in &board.services {
-        if matches!(service, Service::Protocol(_)) {
-            service.emit(board, &mut cx);
-        }
-    }
-    let mut parts = cx.into_parts();
-    parts.reserves = board.resources.reserves().to_vec();
-    parts
 }
 
 /// One generated `Reserved*` struct per `<reserve>`: the raw handles, moved
@@ -823,7 +765,7 @@ mod tests {
     /// starts producing a `rustc` error in generated code.
     #[test]
     fn every_name_the_generated_code_binds_is_reserved() {
-        use espforge_elements::MainCtx;
+        use crate::codegen::emit::MainCtx;
         use espforge_elements::element::RESERVED_IDENTS;
 
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);

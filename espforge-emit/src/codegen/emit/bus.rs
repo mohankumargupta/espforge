@@ -1,18 +1,19 @@
 //! Shared emission helpers for bus construction and endpoints.
 //!
 //! A catalogue class is built from its `peripherals.kdl` `codegen` templates
-//! ([`crate::templates`]); a hand-written class (UART, RMT) keeps its own
+//! ([`super::templates`]); a hand-written class (UART, RMT) keeps its own
 //! builder below. The helpers here (`gpio`, `peripheral_access`, `rate`, ...)
 //! are the nouns both paths share.
 
+use espforge_elements::model::{Parity, StopBits};
+use espforge_elements::{
+    Board, BusId, BusMode, Resource, ResourceBinding, RmtChannelDevice, RmtDirection, RmtLevel,
+    Runtime,
+};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 
-use crate::element::EmitCx;
-use crate::model::{
-    Board, BusId, BusMode, Parity, Resource, ResourceBinding, RmtChannelDevice, RmtDirection,
-    RmtLevel, Runtime, StopBits,
-};
+use super::EmitCx;
 
 /// The resource `bus`, when it is a `class` peripheral.
 fn resource_of<'a>(board: &'a Board, bus: BusId, class: &str) -> Option<&'a Resource> {
@@ -116,7 +117,7 @@ fn build_catalogue_bus(cx: &mut EmitCx, board: &Board, bus: BusId, resource: &Re
     let constructor = runtime
         .constructors
         .iter()
-        .find_map(|template| crate::templates::render(resource, None, template))
+        .find_map(|template| super::templates::render(resource, None, template))
         .unwrap_or_else(|| {
             panic!(
                 "no `constructor` template for `<{}>` fits its pins",
@@ -126,7 +127,7 @@ fn build_catalogue_bus(cx: &mut EmitCx, board: &Board, bus: BusId, resource: &Re
     if cx.device_once(&handle.to_string(), constructor)
         && let Some(storage) = &runtime.storage
     {
-        let item = crate::templates::render(resource, None, storage).unwrap_or_else(|| {
+        let item = super::templates::render(resource, None, storage).unwrap_or_else(|| {
             panic!(
                 "the `storage` template for `<{}>` does not fit",
                 resource.class()
@@ -149,7 +150,7 @@ pub(crate) fn catalogue_endpoint(
     build_catalogue_bus(cx, board, transport.bus(), resource);
     let runtime = codegen_runtime(resource, board.bus_mode(transport.bus()));
     Some(
-        crate::templates::render(resource, Some(transport), &runtime.endpoint).unwrap_or_else(
+        super::templates::render(resource, Some(transport), &runtime.endpoint).unwrap_or_else(
             || {
                 panic!(
                     "the `endpoint` template for `<{}>` names a value its binding does not carry",
@@ -173,8 +174,8 @@ pub(crate) fn catalogue_raw(
 ) -> Option<(TokenStream, TokenStream)> {
     codegen_resource(board, bus)?;
     let runtime = codegen_runtime(resource, board.bus_mode(bus));
-    let value = crate::templates::render(resource, None, &runtime.raw)?;
-    let ty = crate::templates::render(resource, None, &runtime.raw_type)?;
+    let value = super::templates::render(resource, None, &runtime.raw)?;
+    let ty = super::templates::render(resource, None, &runtime.raw_type)?;
     build_catalogue_bus(cx, board, bus, resource);
     Some((ty, value))
 }
@@ -183,7 +184,7 @@ pub(crate) fn catalogue_raw(
 /// device's constructor takes.
 ///
 /// A `<uart>` that no device binds keeps its `UartDevice` field
-/// (`raw_bus.rs`); a bound one is built here instead, because the device owns
+/// (`raw.rs`); a bound one is built here instead, because the device owns
 /// the port. Lowering guarantees the port has at most one device, so this
 /// builder runs once and nothing shares a `Uart`.
 ///
@@ -265,7 +266,8 @@ fn rmt_endpoint(cx: &mut EmitCx, board: &Board, transport: &ResourceBinding) -> 
     let handle = format_ident!("{}_bus", resource.id().rust_name());
     let peripheral = peripheral_access(resource.require_peripheral());
     let rate = rate(resource.khz());
-    let clock = int(resource.khz());
+    let clock = resource.khz();
+    let clock = int(clock);
     let into_async = match mode {
         BusMode::Blocking => quote! {},
         BusMode::Async => quote! { .into_async() },
@@ -295,7 +297,7 @@ fn rmt_endpoint(cx: &mut EmitCx, board: &Board, transport: &ResourceBinding) -> 
                     .with_idle_output_level(#level)
             };
             if let Some(carrier) = transport.carrier() {
-                let (high, low) = crate::pool::carrier_ticks(
+                let (high, low) = espforge_elements::pool::carrier_ticks(
                     resource.khz(),
                     transport.clk_divider(),
                     carrier.hz,

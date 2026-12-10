@@ -1351,37 +1351,17 @@ fn slots(
                     None => RustExpr::none(),
                 };
                 args.push(expression.clone());
-                // A step may name the line as `{dc}` or `{dc_pin}`, and a
-                // deferred factory rebuilds it from the stored peripheral.
-                let rebuilt = match claimed {
-                    Some(_) => {
-                        let field = quote::format_ident!("pin_{}", arg.name);
-                        let build = crate::model::line_from(
-                            direction(arg.direction),
-                            arg.level,
-                            arg.pull,
-                            arg.open_drain,
-                            quote::quote! { self.#field },
-                        );
-                        let build = if optional {
-                            quote::quote! { self.#field.map(|pin| #build) }
-                        } else {
-                            build
-                        };
-                        rust_expr(
-                            cx,
-                            node,
-                            tag,
-                            id,
-                            &format!("the pin `{}`", arg.name),
-                            &build.to_string(),
-                        )?
-                    }
-                    None => RustExpr::none(),
-                };
+                // A step may name the line as `{dc}` or `{dc_pin}`. At boot
+                // it is the expression the constructor takes; a deferred
+                // factory rebuilds it from the peripheral it stored, which is
+                // emission's expression to write, so the hole stays a
+                // sentinel for emission to fill. A line that was not claimed
+                // is `None` either way.
                 for name in [arg.name.clone(), format!("{}_pin", arg.name)] {
                     boot_values.insert(name.clone(), expression.clone());
-                    factory_values.insert(name, rebuilt.clone());
+                    if claimed.is_none() {
+                        factory_values.insert(name, RustExpr::none());
+                    }
                 }
                 factory_args.push(match claimed {
                     Some(_) => FactoryArg::Pin {

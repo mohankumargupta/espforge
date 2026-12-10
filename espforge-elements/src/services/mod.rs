@@ -16,20 +16,10 @@ pub mod wifi_station;
 use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espforge_diagnostics::codes;
-use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
 
 use crate::attrs::Issue;
 use crate::element::{LowerCx, Reported};
 use crate::model::Ident;
-
-/// `<network>.stack()` — the embassy-net stack a service's `network=`
-/// reference names. The provider (`<wifi_station>`) built a local with that
-/// name in `Services::new`, so no separate provider field is involved.
-pub(crate) fn network_stack(network: &Ident) -> TokenStream {
-    let name = format_ident!("{}", network.rust_name());
-    quote! { #name.stack() }
-}
 
 /// The value span of one attribute on `node`, or the node itself.
 pub(crate) fn span_of(node: &ParsedNode<'_>, attr: &str) -> std::ops::Range<usize> {
