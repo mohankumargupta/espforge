@@ -1,0 +1,428 @@
+# Plan: Adding a Peripheral Without Touching the Rust
+
+**Status:** recommended course of action. Supersedes `simplify-adding-peripherals.md`
+as the working plan; that document stays as the analysis record. **S-1 is run and green**
+(result at the end of §2 S-1); S0 is next.
+**Baseline:** workspace `0.9.4`, branch `dev`.
+**Guardrails (`AGENTS.md`):** the `espforge` version is never bumped; `.github/workflows/`
+is never edited. Every gate below runs locally through `just`/`cargo`.
+
+---
+
+## 0. The Honest Goal
+
+The original goal — adding a peripheral with **zero edits to schema, elements, emit or
+`build.rs` Rust** — cannot be met as written, and chasing it is what makes the old plan
+twice as large as the problem. Three things are irreducibly manual:
+
+| Hand-kept data | Why it cannot be derived |
+|---|---|
+| `include_str!` entry in `espforge-schema/src/manifests.rs` (`DRIVER_MANIFESTS`) | `include_str!` takes a literal path; there is no runtime file list in a `no_std` host crate. |
+| `element "<tag>"` block in `espforge-schema/src/espf.schema.kdl` | It is the vocabulary the parser accepts. Data, but still a Rust-side file. |
+| One chip-table row in `espforge-elements/src/chips.rs` | `soc_has_pcnt` says the block *exists*, not how many units it has. `ledc_caps`/`rmt_caps` already refuse a chip whose numbers nobody verified, because a guessed table compiles and fails on hardware. |
+
+So the goal becomes:
+
+> **Adding a peripheral that fits an existing binding shape is one element block, one
+> `peripheral` block, one chip-table row and one `include_str!` line — no logic edits in
+> `lower.rs`, `driver.rs`, `peripheral.rs`, `peripherals/recipe.rs`, `devices/recipe.rs`,
+> or `cargo.rs`. A peripheral with a genuinely new binding shape costs one arm in
+> `BusBinding`, declared once and covered by tests.**
+
+That is testable, and it is what `pcnt` needs. Measured against it, the plan shrinks from
+seven phases to five work phases plus a spike, and `pcnt` is green in about two weeks.
+
+Two supporting claims, stated honestly so the doc cannot be read as more than it is:
+
+- **`BindingStyle` relabels a switch, it does not delete one.** `i2c`/`spi`/`uart`/`ledc`/`rmt`
+  each keep their arm. The win is that the arm lives in one place, is keyed by capability
+  rather than by string-compare scattered over five files, and is the *only* place a new
+  bus shape has to be taught.
+- **`check_*` helpers in `lower.rs` become structural, not peripheral-shaped.** That removes
+  the tag literals; it does not remove the checks.
+
+---
+
+## 1. Corrected Diagnosis (numbers verified against `0.9.4`)
+
+The original plan's structural reading is right. Its magnitudes are not, and they inflate
+the first phase.
+
+- `espforge-elements/src/lower.rs` is **3,883 lines**, with `#[cfg(test)]` starting at
+  line 419. That is **~418 lines of lowering logic and ~3,465 lines of tests** (160 of
+  them). The plan said ~335 + ~1,185, which understates the test extraction by roughly 3×.
+  Extraction is still worth doing, but it is a phase of its own with real risk of dropping
+  coverage in the move — not a tidy-up inside S0.
+- The `driver.rs` circularity is real, but its root cause is narrower than "two-stage
+  schema resolution". Peripherals are already parsed into `schema.peripherals` during
+  `parse_into` (`espforge-schema/src/lib.rs:1258`) and `bundled_sources()` already lists
+  `peripherals.kdl` before `DRIVER_MANIFESTS`. The only thing that loses the registry is
+  `load_composed`'s per-source temp schema, which copies `sections` and nothing else
+  (`lib.rs:1156-1158`). Fixing that is one line; teaching `driver.rs` to *look up*
+  `provides` instead of string-matching is a small refactor. A `PendingDriver` +
+  `resolve_all` second pass is not required and should not be built.
+- The seven hardcoded seams are accurately identified: `parse_slot`'s
+  `matches!(table, "ledc_timers" | "ledc_channels")` (`peripheral.rs:787`), `chip_slots`'s
+  panicking `match` (`peripherals/recipe.rs:294`), `owner_kind`'s `provides` match
+  (`:331`), `pooled_binding`'s unconditional `values.pin_or_ref(&pool.pin)` and hardcoded
+  `Direction::Output`/`PinUse::Output` (`devices/recipe.rs:1014`, `:1042`, `:1053`),
+  `(kind == "ledc").then(PoolBus::ledc)` (`driver.rs:1129`), `board.uses_rmt()`
+  (`cargo.rs:497`), and the three `class()`/`provides` comparisons in `lower.rs`
+  (`:102`, `:139`, `:186`).
+- The plan's ordering is wrong in one place and missing one phase: `S4` (rmt migration,
+  ~18–20 files) gates nothing for `pcnt` and carries the worst risk/reward in the
+  document, while nothing verifies that `esp-hal`'s PCNT API even has the shape the
+  templates assume.
+
+---
+
+## 2. Phase Order
+
+```
+S-1  esp-hal pcnt spike        DONE      (green; fixed S5's chip row and golden chip)
+S0   test extraction + ratchet ~1 day
+S1   chip tables + decl fields ~2 days
+S3   class-blind lowering      ~2–3 days
+S2'  capability lookup         ~2 days
+S5   pcnt acceptance test      ~3 days
+---  deferred: S4 (rmt), S6 (user peripherals)
+```
+
+`S-1 → S0` is strict: the spike may change what S1 has to express.
+`S1 → S3` is strict: S3 reads `BindingContract` off `Resource`, which S1 puts there.
+`S3` and `S2'` are independent and may be done in either order.
+`S2' → S5` is strict: `driver "rotary_encoder"` cannot declare `bus "pcnt"` while
+`driver.rs` still rejects unknown kinds.
+
+Run `just check-full` at the end of every phase. It is `check-fast` (fmt + clippy on
+`espf`/`espforge-schema`/`espforge-elements`), `check-target` (both riscv32 triples),
+`cargo test --workspace`, and the ignored golden compile. Goldens must stay
+byte-identical in every phase but S5.
+
+---
+
+### S-1 — Spike `esp_hal::pcnt` by hand (~1 day)
+
+Write a throwaway `esp32c6` binary outside the workspace tree that builds one PCNT unit
+blocking and one under embassy. Answer exactly these, in a note appended to the
+implementation PR:
+
+1. **Shape:** does `Pcnt::new(peripheral)` hand back units as `unit0()`…`unit3()`, or does
+   each `Unit` need its own constructor? Is the unit type nameable as
+   `Unit<'static, N>` with a const parameter (needed for a `PcntUnit::U0(..)` enum), or is
+   it erased behind a trait object?
+2. **`Send`:** is `Unit<'static, N>: Send`? Embassy projects share a peripheral across
+   tasks, so a `!Send` unit forces storage through `static_cell`, which conflicts with the
+   runtime's "no hidden statics" rule and changes the `codegen` templates.
+3. **Input pins:** how does a unit acquire an input — `Input::new`, `peripheral_input()`,
+   or a `pin.peripheral_input()` borrow? Does the pin move, and can two channels of one
+   unit take two pins (the `rotary_encoder` case)?
+4. **Counts are hardware truth, not `soc_has_pcnt`.** Record the real unit counts for
+   `esp32` and for the `c5`/`c6`/`s2`/`s3`/`h2` family from the reference manual, and mark every
+   other chip `None`. This table is the row S5 adds to `chips.rs`; do not guess it from
+   `esp-metadata`.
+5. **Async:** is there anything to await, or is PCNT poll-only? If poll-only, the `async`
+   codegen block may be the same template with `awaits #false`, which the plan must say
+   outright rather than implying an async PCNT API.
+
+**Template-substitution risk is already retired:** `ledc`'s
+`esp_hal::ledc::timer::Number::Timer{param:timer}` proves a hole can sit inside an
+identifier, so `unit{bind:unit}` needs no new mechanism.
+
+**Kill criterion:** if `Unit` is not nameable in an enum, or is `!Send` without storage,
+stop and re-scope S1/S5 before writing schema fields — the whole `pcnt` declaration shape
+depends on this answer.
+
+**Result (spike run 2026-12-10):** green. `.esphal/pcnt-spike` (gitignored, not a workspace
+member) type-checks against `esp-hal 1.2.2` for `esp32c6` with `cargo check --target
+riscv32imac-unknown-none-elf`. All five answers are compiled, not just read:
+
+1. **Shape.** `Pcnt::new(PCNT)` returns a struct whose `unit0`…`unit3` are public fields
+   (`unit4`…`unit7` additional under `#[cfg(esp32)]`). `Unit<'d, const NUM: usize>` is
+   nameable, so `enum PcntUnit { U0(Unit<'static, 0>), … }` compiles. `Unit::new` is
+   `pub(super)`: a unit can only come from `Pcnt`.
+2. **`Send`.** esp-hal has `unsafe impl<const NUM: usize> Send for Unit<'_, NUM>`, while
+   `Channel` is deliberately `!Send`. The wrappers that own a unit *and* its `Input` pins
+   also satisfy `Send`, so embassy tasks can hold them without `static_cell`.
+3. **Input pins.** `Input::new(pin, config)` then `pin.peripheral_input()`. The `Input` must
+   be stored beside the unit: the signal borrows it and dropping it releases the pad.
+   `PeripheralInput` is `Clone`, so two channels of one unit take two pins — the
+   `rotary_encoder` shape. `set_ctrl_signal`/`set_edge_signal` are setup-time only.
+4. **Counts** (esp-idf v5.5 `components/soc/<chip>/include/soc/soc_caps.h`): `esp32` 8
+   units; `esp32c5`, `esp32c6`, `esp32h2`, `esp32s2`, `esp32s3` 4 each; `esp32c2`,
+   **`esp32c3`** and `esp32c61` have no PCNT at all; `esp32p4` has the block but
+   `pcnt_driver_supported` is off; `esp32s31` has it but stays unverified. The chip most
+   goldens use cannot host the acceptance test.
+5. **Async.** There is nothing to await: `esp_hal::pcnt` exposes no future, and `value()` /
+   `counter.get()` are plain register reads. The `async` template is the blocking one with
+   no `await`.
+
+Two findings the plan did not predict:
+
+- **Dropping `Pcnt` after moving a unit out is safe.** Every `Unit`/`Channel`/`Counter`
+  carries a refcounted `GenericPeripheralGuard`, so the peripheral clock stays enabled.
+- **No registry seam.** `PeripheralRegistry.peripherals` *is* `esp_hal::peripherals::
+  Peripherals`, so `registry.peripherals.PCNT` needs no per-peripheral code.
+
+The kill criterion did not trigger. Consequences, applied in S5 below: the golden chip is
+`esp32s3` or `esp32c6` (negative case `esp32c3`); the chip row is fixed by the numbers
+above; and because esp-hal gates the module on `pcnt_driver_supported`, the runtime `pcnt`
+feature must be emitted only where the table is `Some` — a `p4` project is refused by the
+chip gate before any feature is enabled.
+
+---
+
+### S0 — Extract `lower.rs` tests, then ratchet (~1 day)
+
+Sequenced as two commits so a coverage loss is visible.
+
+1. **Move tests out, change nothing else.** Split the 160 tests into
+   `espforge-elements/tests/lowering_peripherals.rs`, `lowering_devices.rs` and
+   `lowering_services.rs` (buses+reserve+gpio+wifi / devices+compose+multi-transport /
+   services). Keep in `lower.rs` only the pipeline invariants that are about ordering and
+   rollback, not about a tag. `lower.rs` should end near its 418 lines of logic.
+   *Gate: `cargo test --workspace` green, test count unchanged, no golden diff.*
+2. **Stop pinning the catalogue text.** `an_unknown_element_names_what_is_known` and
+   `an_unknown_device_names_the_recipe_elements` currently assert an exact comma-joined
+   list of all 18 devices and 8 peripherals, so every new peripheral breaks them. The
+   list is already computable — `Session::known_tags(section)` (`espforge-elements/src/schema.rs:224`)
+   and the free `known_tags` helper (`lower.rs:410`) — and `lower_src_with` already builds a
+   `Session::bundled()`, so assert against `Session::bundled().known_tags(section)` or against
+   membership of `<led>`, `<ssd1306>` with `.contains()`.
+3. **Extend `espforge/tests/boundaries.rs`.** Its existing ratchets are exact-match over
+   `espforge-elements/src` only, and `counts()` hardcodes that base path — generalize the
+   helper to take a base path. Add a ratchet on class literals in `lower.rs`,
+   `peripherals/recipe.rs`, `devices/recipe.rs`, `espforge-schema/src/driver.rs`,
+   `espforge-schema/src/peripheral.rs` and `espforge-emit/src/codegen/cargo.rs`.
+
+   Do **not** count `"i2c"` occurrences; a string ratchet is defeated by
+   `const CLASS_I2C: &str = "i2c";`. Count comparisons instead: assert zero matches of
+   `(class|provides|kind)\(\)\s*[!=]=\s*"` and of `==\s*"(i2c|spi|uart|rmt|ledc|pwm)"`
+   outside a small, named allowlist that S1–S3 must empty. Writing the allowlist is what
+   makes the ratchet a plan rather than a wish.
+
+**Gate:** `just check-full`; zero golden changes.
+
+---
+
+### S1 — Uniform chip tables and the missing `PeripheralDecl` fields (~2 days)
+
+1. **`chips.rs` gains a table registry.** Keep `has_peripheral` as the presence gate — it
+   already lowercases and prefixes `soc_has_`, so `has_peripheral(chip, "PCNT")` works
+   today. Add `pub fn slot_table(chip: &str, table: &str) -> Option<Vec<u8>>` and
+   `pub const SLOT_TABLES: &[&str]`, following the `ledc_caps`/`rmt_caps` convention:
+   every chip is an explicit arm, unknown or unverified is `None`, never a fallback.
+   `"ledc_timers"`/`"ledc_channels"` move behind it; `"pcnt_units"` joins the list in S5 as
+   data only.
+2. **`peripheral.rs` stops hardcoding table names.** `parse_slot` (`:787`) validates
+   against an exported `SLOT_TABLES` constant instead of the inline `matches!`. Own the
+   constant in `espforge-schema` and assert it against `chips.rs` in a contract test:
+   `boundaries.rs` already forbids `espforge-schema` from depending on
+   `espforge-elements`, so the constant must flow the other way.
+3. **`PeripheralDecl` gains exactly four fields**, all optional so existing blocks parse
+   unchanged:
+   - `exclusive: bool` — **required, no default heuristic.** `ledc` says `exclusive #false`;
+     `i2c`, `spi`, and later `pcnt` say `#true`. The heuristic in the old plan ("default
+     false for pool when a `unit=#true` slot exists") encodes a coincidence, not a rule.
+   - `chip_gate: Option<String>` — the `soc_has_*` symbol **without** its prefix; reject an
+     input that already carries `soc_has_` rather than stripping it silently.
+   - `runtime_feature: Option<String>`.
+   - `binding: BindingContract`.
+   Not added: `requires_runtime` (nothing consumes it until a third-party peripheral
+   exists — it is dormant surface), and `dependencies` (only user-peripheral packages need
+   it; it belongs in S6).
+4. **`BindingContract` stays small.** Only what `codegen { device }` already cannot say:
+   `style: BindingStyle` (`Address`, `SpiConfig`, `Pool`, `Rmt`, `None`),
+   `unique_param: Option<UniqueParam>` (a struct with `name`, `code`, `noun`, not a
+   positional triple), `single_peer`, `match_project_runtime`, `whole_block_mode`.
+
+   The binding attributes are deliberately **not** duplicated here:
+   `codegen { device { slot "channel" param "duty" pin "pin" } }` already declares them
+   (`Codegen::device`, `peripheral.rs`), and a second list would be two sources of truth
+   for one fact. **`boot_async_ok` does not go here either** — it is a property of a
+   codegen template ("can this bus be built before the executor starts"), so it belongs
+   on `CodegenRuntime` where the template lives.
+
+   `PoolBus` (`espforge-schema/src/lib.rs:494`) gains `pin: Option<String>` and
+   `pin_direction: PinDirection`. Its `pin`/`slot`/`values` are populated from the
+   `codegen { device }` block rather than from `PoolBus::ledc()`; a `pin` entry gains an
+   optional `direction=` prop defaulting to `output`, so `ledc` compiles and its goldens
+   do not move.
+5. **`raw_type`/`raw` become `Option`** and must be both-`Some` or both-`None`
+   (`peripheral.rs:217-219`, enforcement at `:961-975`); `emit/raw.rs` skips the unbound
+   field when absent. `pcnt` and `ledc` take this path.
+6. **`cargo.rs` collects features.** Replace `board.uses_rmt()` (`:497`) with
+   `Board::runtime_features()` collecting `resource.runtime_feature`. Keep the existing
+   `"rmt"` behaviour by setting `runtime_feature "rmt"` wherever rmt is still lowered by
+   hand, so this phase changes no golden.
+7. **`peripherals/recipe.rs` uses the fields.** `if decl.exclusive` replaces
+   `if decl.kind != PeripheralKind::Pool`; `decl.chip_gate` replaces the direct
+   `chips::has_ledc(cx.chip())` call; `chips::slot_table` replaces `chip_slots`'s match and
+   its `panic!`. `owner_kind`'s `provides` match (`:331`) stays until S3 — it is a naming
+   concern, not a capability one.
+
+**Gate:** `just check-full`; 59 goldens byte-identical; `ledc` tests pass with no
+`"ledc_timers"`/`"ledc_channels"` literal left outside `chips.rs`.
+
+---
+
+### S3 — Class-blind lowering (~2–3 days)
+
+This is the phase that actually buys `pcnt`, because `pooled_binding` is the function that
+would otherwise refuse a pulse counter.
+
+1. **`lower.rs` — merge the two GPIO checks.** `check_spi_cs_gpio_declarations` exists only
+   because `check_bus_gpio_declarations` skips `cs` and skips `class() == "rmt"`
+   (`lower.rs:102`, `:139`). `<rmt>` has no pins of its own (its channels claim them), so
+   with the `rmt` skip removed `resource.pins()` is empty for it anyway; and with `cs`
+   checked there is nothing left for the spi-specific function to add. One loop over
+   `resource.pins()` on every resource replaces both, preserving the exact
+   `"<gpio id=…> and <spi id=…> both use GPIO…"` wording.
+2. **`lower.rs` — `check_i2c_addresses` becomes `check_unique_binding_params`.** Group
+   `Device::Bus` entries by `(bus, param, value)`, take the parameter name, code and noun
+   from the bus `Resource`'s `BindingContract::unique_param`. `i2c` keeps `E0708` and its
+   current message character-for-character.
+3. **`hold_runtime_resources`** keeps `UART0`/`FLASH`/`TIMG0.timer0`/`FROM_CPU_INTR0`, and
+   additionally holds `USB_DEVICE` under `Console::JtagSerial` — a pre-existing hole that
+   `<reserve peripherals+="USB_DEVICE" />` can currently collide with.
+4. **`devices/recipe.rs` — dispatch on `BindingContract::style`, not `kind.as_str()`.**
+   `"single_peer"`/`"match_project_runtime"` checks fall out of the contract.
+   `recipe.bus != "rmt"` becomes `!bindings[budget].boot_async_ok` or its equivalent on
+   `CodegenRuntime`.
+5. **`pooled_binding` (`:977`) loses its assumptions.** It must:
+   - take `pin: Option<&str>` — `if let Some(attr) = pool.pin.as_deref()` around the
+     `pin_or_ref`/`claim_pin` block, instead of returning `Missing` when a pool publishes
+     no pin (`:1014`);
+   - take the pin's direction from `PoolBus::pin_direction` rather than hardcoding
+     `Direction::Output`/`PinUse::Output` (`:1042`, `:1053`), so an input-only counter is
+     expressible;
+   - when there is no pin, allocate only the slot and let the driver's ordinary
+     `pin "pin_a" direction="input"` declarations claim their pins through the normal path.
+   This is the single most important edit in the plan: without it, `pcnt` needs new code
+   the moment it is declared.
+6. **`Resource` carries the contract.** Whatever shape `Resource` uses for slots today
+   (`SlotSpec { name, capability, table, slots, unit }`) already reaches `pooled_binding`;
+   add the contract beside it so `lower.rs` and `devices/recipe.rs` never look a tag up.
+
+**Gate:** `just check-full`; the boundaries allowlist from S0 for `lower.rs` and
+`devices/recipe.rs` is empty; goldens byte-identical.
+
+**Kill criterion:** if any *existing* peripheral needs a new `check_*` function during this
+phase, the abstraction is wrong — stop and fix the contract rather than adding a fourth
+special case.
+
+---
+
+### S2' — Capability lookup instead of kind matching (~2 days)
+
+Deliberately narrow. No `PendingDriver`, no second resolution pass.
+
+1. **One line in `load_composed`:** `one.peripherals = schema.peripherals.clone();`
+   (`lib.rs:1156-1158`). The bundled sources already parse `peripherals.kdl` before
+   `DRIVER_MANIFESTS`, and `parse_into` already fills `schema.peripherals` (`:1258`), so
+   after this the registry is visible while driver fragments parse.
+2. **One resolver in `driver.rs`:** `fn binding_for(schema: &Schema, kind: &str) ->
+   Option<BusBinding>` — look up `provides == kind` in `schema.peripherals`; fall back to a
+   single explicit `HAND_WRITTEN_BINDINGS` table holding `uart` and `rmt` (both still
+   `element`-declared, both removed in the deferred S4).
+3. **Replace the scattered matches** in `parse_transport` (`:582`), `add_union_bus_attrs`
+   (`:676`), `add_bus_attrs` (`:822`), `parse_bus` (`:1081`) and `parse_constructor`
+   (`:2708`) with `match binding_for(..)` on `BusBinding`. In particular delete
+   `(kind == "ledc").then(PoolBus::ledc)` (`:1129`) — `PoolBus` is built from the
+   peripheral's `codegen { device }` block, so the pool slot is described once.
+   `BusBinding` is the one place a new shape is taught; its match is exhaustive, so a new
+   variant is a compile error rather than a silent fallthrough.
+4. **Error for an unknown capability stays a schema error at the same span**, with wording
+   that names the capability, since `PERIPHERAL_UNKNOWN_CAPABILITY` does not exist today
+   and inventing a `DiagCode` moves golden diagnostics.
+
+**Gate:** `just check-full`; goldens byte-identical; the boundaries allowlist for
+`driver.rs` holds only the two hand-written kinds.
+
+---
+
+### S5 — `pcnt` acceptance test (~3 days)
+
+Only data and runtime, per the honest goal.
+
+1. **Runtime** (`espforge-runtime`, behind a `pcnt` feature):
+   `hw/pcnt.rs` with `PcntUnit` — an enum over `Unit<'static, N>` for `N` in `0..=3`, plus
+   `4..=7` under `cfg(esp32)` — and `PulseCounter`/`RotaryEncoder` owning their `Unit` and
+   the `Input` pins fed to its channels. S-1 proved both wrappers are `Send`, so no
+   `static_cell` is needed; `Channel` is `!Send` and stays borrowed from the unit during
+   setup, never stored.
+2. **Chip table:** one `"pcnt_units"` arm in `chips.rs`: `esp32` → 8; `esp32c5`,
+   `esp32c6`, `esp32h2`, `esp32s2`, `esp32s3` → 4 (esp-idf `SOC_PCNT_UNITS_PER_GROUP`);
+   `None` for every other chip — `esp32p4` (block present, `pcnt_driver_supported` off),
+   `esp32s31` (unverified), and `esp32c2`/`esp32c3`/`esp32c61` (no PCNT at all).
+3. **KDL, no logic:**
+   - `espf.schema.kdl`: `element "pcnt" section="peripherals"`.
+   - `peripherals.kdl`: `peripheral "pcnt"` with `exclusive #true`, `chip_gate "pcnt"`,
+     `runtime_feature "pcnt"`, `slot "unit" capability="pcnt" table="pcnt_units"`,
+     **no `raw_type`/`raw`**, `binding { style "pool"; whole_block_mode #true; }`, and
+     `codegen { device { slot "unit" } }` — the slot is described once, in the place
+     `devices/recipe.rs` already reads it.
+   - `manifests/pulse_counter.kdl`: `bus "pcnt"`, one `pin "pin" direction="input"`.
+   - `manifests/rotary_encoder.kdl`: `bus "pcnt"`, `pin "pin_a" direction="input"`,
+     `pin "pin_b" direction="input"` — the case that proves S3's pin-direction fix.
+   - Two `include_str!` lines in `manifests.rs`.
+4. **Golden:** one `esp32s3` or `esp32c6` project pair (blocking + embassy), generated
+   through the normal path, so the emitted Rust is pinned like every other project. The
+   negative case is `esp32c3`: it is already a golden chip and has no PCNT, so the refusal
+   (naming the chip, not an internal panic) needs no new chip plumbing.
+5. **Definition of done:** `git diff --stat` for the phase touches only
+   `chips.rs` (data row), `espf.schema.kdl`, `peripherals.kdl`, two manifests,
+   `manifests.rs` (two `include_str!` lines), `espforge-runtime`, goldens, and the new
+   example. Any `espforge-elements` logic diff is a failure of S1/S3 — fix it there, do not
+   land `pcnt` around it.
+
+**Gate:** `just check-full`; new goldens compile on riscv;
+`cargo check -p espforge-runtime --target riscv32imc-unknown-none-elf` still passes with
+the `pcnt` feature off (a non-PCNT chip must not link `esp_hal::pcnt`).
+
+---
+
+## 3. Deferred, With Reasons
+
+**S4 — migrate `rmt` into `peripherals.kdl`.** ~18–20 files across five crates, wants
+two-text chip gates, a caps-derived default frequency, capability-tagged channel slots and
+carrier-tick helpers moved into the runtime, and its reward is a cleaner `HAND_WRITTEN_BINDINGS`
+table in `driver.rs`. It gates nothing for `pcnt` and risks byte-level golden drift on four
+projects. Do it after S5 lands, as its own plan, when `twai` or `i2s` makes the old path
+actually hurt.
+
+**S6 — user-supplied `peripheral "<tag>"` packages.** Needs `Session::compose` changes, a
+composed-manifest tier, `.espforge/drivers.lock` coverage, a fixture crate and an offline
+test. It is a distribution feature, not a coupling one, and nothing in S-1…S5 depends on
+it. Defer until someone asks for `twai` from a package.
+
+**`adc`/`tsens`.** They need analog-channel binding shapes (`Attenuation`, per-channel
+calibration). That is exactly the "genuinely new shape costs one `BusBinding` arm" case;
+handle it when it arrives, with the data from a spike like S-1.
+
+---
+
+## 4. Invariants to Keep Green
+
+| Invariant | Where it is enforced |
+|---|---|
+| 59 goldens byte-identical until the phase that intends a change | `cargo test -p espforge --test golden_projects -- --ignored` |
+| `espforge-elements` holds no `esp_hal` path and no `quote!` | `boundaries.rs` exact-match ratchets |
+| `i2c` address conflict keeps `E0708` and its wording | `lower.rs` test, unchanged message |
+| A chip whose table nobody verified is refused, not guessed | `chips.rs` `None` arms (`esp32s31` for LEDC today) |
+| `espforge-runtime` has no hidden statics | i2c/spi storage templates; `PcntUnit` owns its unit |
+| Version stays `0.9.4`; workflows untouched | `AGENTS.md` |
+
+---
+
+## 5. What Would Make Me Stop
+
+- S-1 finds `Unit` unnameable in an enum or unusable without `static_cell` → the `pcnt`
+  declaration cannot be data; re-plan before S1, not after.
+- S0's test move loses tests or forces a golden change → the tests are not redundant with
+  goldens; keep them in place and revisit.
+- S3 needs a fourth `check_*` for an existing peripheral → the contract is under-modelled;
+  stop and redesign `BindingContract` rather than accumulating special cases.
+- S2' forces a new `DiagCode` to report an unknown capability → diagnostics drift is
+  user-visible; reuse the existing schema-error path.
+- S5 touches any logic file → S1/S3 are incomplete; finish them first.
