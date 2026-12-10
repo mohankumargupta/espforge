@@ -6,7 +6,8 @@
 //! other failure mode: a slice the linker drops.
 //!
 //! The recipe doors — a pin device with a `recipe`, a device with a driver
-//! recipe, a service with a `service_recipe` — are not process-wide:
+//! recipe, a service with a `service_recipe`, a peripheral with a catalogue
+//! block — are not process-wide:
 //! they are built from the schema a [`Session`](crate::schema::Session) owns,
 //! so two sessions generated in one process cannot disagree about a tag. The
 //! coherence tests keep the four doors apart: every element has exactly one
@@ -72,12 +73,14 @@ mod tests {
             .count();
         let recipe = element.recipe.is_some()
             || element.driver.is_some()
-            || element.service_recipe.is_some();
+            || element.service_recipe.is_some()
+            || element.peripheral.is_some();
         match (registered, recipe) {
             (1, false) | (0, true) => None,
             (0, false) => Some(format!(
                 "`<{}>` has no implementation: add a `recipe` to its schema block (a \
-                 `driver` manifest for a device, a `service_recipe` for a service), or \
+                 `driver` manifest for a device, a `service_recipe` for a service, a \
+                 `peripheral` catalogue entry for on-chip silicon), or \
                  `espforge-elements/src/{}/{}.rs`",
                 element.tag,
                 element.section,

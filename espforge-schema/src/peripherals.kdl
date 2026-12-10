@@ -1,0 +1,22 @@
+// The bundled peripheral catalogue: one block per `# peripherals` element
+// whose lowering is data rather than a Rust file.
+//
+// The `element` block in `espf.schema.kdl` stays the source of truth for the
+// vocabulary (attributes, docs, examples). This file adds what lowering and
+// emission need: the ids the tag accepts, the chip table that bounds them, the
+// esp-hal peripheral name, the pins it claims and the values it records.
+//
+// A `pin`/`param` names an attribute the element declares; the schema refuses
+// a block that reads an attribute its element does not have.
+
+peripheral "i2c" {
+    format_version 2
+    provides "i2c"
+    kind "singleton"
+    ids "i2c" family="0..=2" instances="i2c"
+    peripheral from="id"
+    pin "sda" attr="sda" usage="bidirectional"
+    pin "scl" attr="scl" usage="bidirectional"
+    param "frequency" attr="frequency" kind="khz"
+    diagnostics invalid_id="E0504" invalid_pin="E0505" invalid_frequency="E0506" noun="I2C controller"
+}

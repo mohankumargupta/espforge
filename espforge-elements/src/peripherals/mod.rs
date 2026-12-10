@@ -1,7 +1,7 @@
 //! Elements that live in `# peripherals`: hardware the chip provides.
 
 pub mod gpio;
-pub mod i2c;
+pub mod recipe;
 pub mod reserve;
 pub mod rmt;
 pub mod spi;

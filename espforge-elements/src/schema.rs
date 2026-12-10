@@ -25,6 +25,7 @@ use espforge_schema::Schema;
 use crate::devices::pin::PinRecipeElement;
 use crate::devices::recipe::DriverElement;
 use crate::element::Element;
+use crate::peripherals::recipe::PeripheralElement;
 use crate::registry;
 use crate::services::recipe::ServiceRecipeElement;
 
@@ -39,6 +40,10 @@ fn bundled_sources() -> Vec<(String, String)> {
         (
             "bundled services.schema.kdl".to_string(),
             espforge_schema::SERVICES_SCHEMA_KDL.to_string(),
+        ),
+        (
+            "bundled peripherals.kdl".to_string(),
+            espforge_schema::PERIPHERALS_SCHEMA_KDL.to_string(),
         ),
     ];
     sources.extend(
@@ -99,6 +104,8 @@ pub struct Session {
     driver_recipes: Vec<DriverElement>,
     /// One interpreter per schema element that declares a `service_recipe`.
     service_recipes: Vec<ServiceRecipeElement>,
+    /// One interpreter per element that carries a `peripheral` catalogue block.
+    peripheral_recipes: Vec<PeripheralElement>,
 }
 
 impl Session {
@@ -137,11 +144,18 @@ impl Session {
             .filter(|element| element.service_recipe.is_some())
             .map(|element| ServiceRecipeElement::new(element.tag.clone()))
             .collect();
+        let peripheral_recipes = schema
+            .elements
+            .iter()
+            .filter(|element| element.peripheral.is_some())
+            .map(|element| PeripheralElement::new(element.tag.clone()))
+            .collect();
         Self {
             schema,
             pin_recipes,
             driver_recipes,
             service_recipes,
+            peripheral_recipes,
         }
     }
 
@@ -163,6 +177,11 @@ impl Session {
     /// The service interpreters this session built, in schema order.
     pub fn service_recipes(&self) -> &[ServiceRecipeElement] {
         &self.service_recipes
+    }
+
+    /// The catalogue interpreters this session built, in schema order.
+    pub fn peripheral_recipes(&self) -> &[PeripheralElement] {
+        &self.peripheral_recipes
     }
 
     /// The registered element for `tag`, if any: a hand-written element first,
@@ -188,6 +207,12 @@ impl Session {
             })
             .or_else(|| {
                 self.service_recipes
+                    .iter()
+                    .find(|element| element.tag() == tag)
+                    .map(|element| element as &dyn Element)
+            })
+            .or_else(|| {
+                self.peripheral_recipes
                     .iter()
                     .find(|element| element.tag() == tag)
                     .map(|element| element as &dyn Element)

@@ -25,7 +25,6 @@ use espforge_schema::{AttrDef, AttrKind, Element, SchemaError};
 /// fails the build instead of generating an unused module.
 const HAND_WRITTEN: &[&str] = &[
     "gpio",
-    "i2c",
     "led",
     "rmt",
     "rmt_rx",
@@ -42,6 +41,7 @@ fn main() {
     // what this script generates.
     println!("cargo:rerun-if-changed=../espforge-schema/src/espf.schema.kdl");
     println!("cargo:rerun-if-changed=../espforge-schema/src/services.schema.kdl");
+    println!("cargo:rerun-if-changed=../espforge-schema/src/peripherals.kdl");
     println!("cargo:rerun-if-changed=../espforge-schema/src/lib.rs");
     for (path, _) in espforge_schema::DRIVER_MANIFESTS {
         println!("cargo:rerun-if-changed=../{path}");
@@ -52,6 +52,7 @@ fn main() {
     let mut sources = vec![
         espforge_schema::SCHEMA_KDL,
         espforge_schema::SERVICES_SCHEMA_KDL,
+        espforge_schema::PERIPHERALS_SCHEMA_KDL,
     ];
     sources.extend(
         espforge_schema::DRIVER_MANIFESTS

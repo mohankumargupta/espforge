@@ -113,6 +113,18 @@ impl Resource {
         }
     }
 
+    /// A resource whose shape a catalogue block declared.
+    ///
+    /// The engine fills `pins`/`params` from the block, so the class has no
+    /// constructor here: the tag is the class and the capability is the one
+    /// the block provides.
+    pub fn declared(decl: &espforge_schema::PeripheralDecl, id: Ident, peripheral: String) -> Self {
+        let mut resource = Self::base(&decl.tag, id);
+        resource.provides = decl.provides.clone();
+        resource.peripheral = Some(peripheral);
+        resource
+    }
+
     /// The bus id as the user wrote it.
     pub fn id(&self) -> &Ident {
         &self.id

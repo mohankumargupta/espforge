@@ -36,10 +36,15 @@ use std::sync::LazyLock;
 
 mod driver;
 pub mod manifests;
+mod peripheral;
 mod requirement;
 pub mod syntax;
 
 pub use manifests::DRIVER_MANIFESTS;
+pub use peripheral::{
+    IdRule, ParamKind, PeripheralDecl, PeripheralKind, PeripheralName, PeripheralParam,
+    PeripheralPin, PinUsage,
+};
 
 pub use syntax::{
     MappedValue, RustExpr, RustPath, RustType, STEP_RECEIVER, ServiceExprTemplate, TypeTemplate,
@@ -47,6 +52,15 @@ pub use syntax::{
 
 /// The core schema text, embedded at compile time.
 pub const SCHEMA_KDL: &str = include_str!("espf.schema.kdl");
+
+/// The bundled peripheral catalogue, embedded at compile time.
+///
+/// An `element` block in [`SCHEMA_KDL`] declares a peripheral's vocabulary; a
+/// `peripheral` block here adds the lowering facts (accepted ids, chip table,
+/// peripheral name, claimed pins). Compose it after the core schema with
+/// [`load_all`]; the block is attached to its element once every source is
+/// read, so file order does not matter.
+pub const PERIPHERALS_SCHEMA_KDL: &str = include_str!("peripherals.kdl");
 
 /// The `# services` elements, embedded at compile time.
 ///
@@ -62,13 +76,15 @@ pub const SERVICES_SCHEMA_KDL: &str = include_str!("services.schema.kdl");
 /// the workspace's own tests parse it before it can ever be shipped.
 pub fn schema() -> &'static Schema {
     static SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
-        load_all(&[SCHEMA_KDL, SERVICES_SCHEMA_KDL]).unwrap_or_else(|errors| {
-            let mut text = String::from("espf.schema.kdl does not load:");
-            for error in errors {
-                text.push_str(&format!("\n  {}: {}", error.span.start, error.message));
-            }
-            panic!("{text}")
-        })
+        load_all(&[SCHEMA_KDL, SERVICES_SCHEMA_KDL, PERIPHERALS_SCHEMA_KDL]).unwrap_or_else(
+            |errors| {
+                let mut text = String::from("espf.schema.kdl does not load:");
+                for error in errors {
+                    text.push_str(&format!("\n  {}: {}", error.span.start, error.message));
+                }
+                panic!("{text}")
+            },
+        )
     });
     &SCHEMA
 }
@@ -83,6 +99,12 @@ pub struct Schema {
     pub sections: Vec<Section>,
     pub elements: Vec<Element>,
     pub options: Vec<OptionDef>,
+    /// The `peripheral` blocks read from a catalogue.
+    ///
+    /// They are parsed before every source is read, then attached to the
+    /// elements they describe ([`peripheral::attach`]). The list is kept so a
+    /// consumer can see the catalogue's order.
+    pub peripherals: Vec<PeripheralDecl>,
 }
 
 impl Default for Schema {
@@ -98,6 +120,7 @@ impl Schema {
             sections: Vec::new(),
             elements: Vec::new(),
             options: Vec::new(),
+            peripherals: Vec::new(),
         }
     }
 
@@ -107,6 +130,10 @@ impl Schema {
 
     pub fn element(&self, tag: &str) -> Option<&Element> {
         self.elements.iter().find(|e| e.tag == tag)
+    }
+
+    pub fn element_mut(&mut self, tag: &str) -> Option<&mut Element> {
+        self.elements.iter_mut().find(|e| e.tag == tag)
     }
 
     /// Every element that lives in `section`, in schema order.
@@ -151,6 +178,9 @@ pub struct Element {
     /// The driver recipe, when this element is a driver built from a bus,
     /// auxiliary pins and value slots rather than its own Rust file.
     pub driver: Option<DriverRecipe>,
+    /// The peripheral catalogue block, when this element's lowering is data
+    /// rather than a Rust file.
+    pub peripheral: Option<PeripheralDecl>,
     /// The `service_recipe` child, when this element is a service built from
     /// its network provider, config fields and arguments rather than its own
     /// Rust file.
@@ -1065,6 +1095,7 @@ pub fn load_all(sources: &[&str]) -> Result<Schema, Vec<SchemaError>> {
     for src in sources {
         parse_into(&mut schema, src, &mut errors);
     }
+    peripheral::attach(&mut schema, &mut errors);
 
     check_references(&schema, &mut errors);
     check_compositions(&schema, &mut errors);
@@ -1101,6 +1132,7 @@ pub fn load_composed(sources: &[(String, String)]) -> Result<Schema, Vec<SchemaE
         }
     }
 
+    peripheral::attach(&mut schema, &mut errors);
     check_references(&schema, &mut errors);
     check_compositions(&schema, &mut errors);
 
@@ -1127,6 +1159,7 @@ impl Schema {
                 self.sections.push(section);
             }
         }
+        self.peripherals.extend(other.peripherals);
         for option in other.options {
             if self.get(&option.name).is_some() {
                 errors.push(err(
@@ -1193,6 +1226,7 @@ fn parse_into(schema: &mut Schema, src: &str, errors: &mut Vec<SchemaError>) {
             "section" => parse_section(node, schema, errors),
             "element" => parse_element(node, schema, errors),
             "driver" => driver::parse_driver(node, schema, errors),
+            "peripheral" => peripheral::parse_peripheral(node, schema, errors),
             "required" | "options" => parse_options(node, schema, errors),
             other => errors.push(err(
                 node_range(node),
@@ -1477,6 +1511,7 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
         provides,
         recipe,
         driver: None,
+        peripheral: None,
         service_recipe,
         implementation: None,
         dependencies: Vec::new(),

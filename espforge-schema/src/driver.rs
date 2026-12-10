@@ -567,6 +567,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
         provides: None,
         recipe: None,
         driver: Some(recipe),
+        peripheral: None,
         service_recipe: None,
         implementation,
         dependencies,

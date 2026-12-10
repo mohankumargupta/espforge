@@ -446,6 +446,9 @@ pub enum OwnerKind {
     /// A device driving its auxiliary pins (`<ili9341>`); carries its schema
     /// tag.
     Device(String),
+    /// A peripheral lowered from a catalogue block; carries the capability it
+    /// provides (`twai`).
+    Peripheral(String),
     /// The on-chip Wi-Fi radio (`<wifi>`), which claims the `WIFI` block.
     Wifi,
     /// A `<reserve>` block, which claims raw silicon for the app itself.
@@ -464,6 +467,7 @@ impl OwnerKind {
             OwnerKind::Uart => "uart",
             OwnerKind::Rmt => "rmt",
             OwnerKind::Device(tag) => tag,
+            OwnerKind::Peripheral(tag) => tag,
             OwnerKind::Wifi => "wifi",
         }
     }
