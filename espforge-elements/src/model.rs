@@ -1636,37 +1636,17 @@ impl crate::element::Lowered for BusDevice {
         // endpoint rewrites: the driver's own `I2c` calls reach the address it
         // asks for, so a second part on the same bus is addressable too.
         let handle = match transport.class() {
-            // The address is one of `driver.args`, in the position the manifest
-            // wrote it: the driver's own `I2c` calls reach it.
-            "i2c" => crate::bus_emit::i2c_device(cx, board, transport.bus()),
-            "spi" => {
-                // A config-declaring recipe applies its own mode and clock;
-                // every other part inherits the bus boot values.
-                let (config_khz, config_mode) = transport
-                    .spi_config()
-                    .map(|config| (config.khz, config.mode))
-                    .unwrap_or_else(|| match board.resources.bus(transport.bus()) {
-                        Some(resource) => (
-                            resource.require_number("frequency"),
-                            resource.require_number("mode") as u8,
-                        ),
-                        None => unreachable!("an SPI binding names an SPI bus"),
-                    });
-                crate::bus_emit::spi_device(
-                    cx,
-                    board,
-                    transport.bus(),
-                    transport.require_pin("cs").pin().0,
-                    config_khz,
-                    config_mode,
-                    transport.cs_polarity(),
-                )
-            }
             // A UART port has one peer, so the device takes the whole port and
             // emission builds it once: lowering already refused a second bind.
             "uart" => crate::bus_emit::uart_device(cx, board, transport.bus()),
             "rmt" => crate::bus_emit::rmt_device(cx, board, transport),
-            other => unreachable!("a device binds to a known resource class, not `{other}`"),
+            // Every catalogue class (i2c, spi, and whatever a package adds)
+            // builds its bus and endpoint from its `codegen` templates.
+            class => {
+                crate::bus_emit::catalogue_endpoint(cx, board, transport).unwrap_or_else(|| {
+                    panic!("`<{class}>` declares no `codegen` templates to emit from")
+                })
+            }
         };
 
         // The endpoint is the constructor's first argument, unless the manifest

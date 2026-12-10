@@ -1643,7 +1643,8 @@ mod tests {
             transport: ResourceBinding::spi(
                 bus,
                 cs,
-                None,
+                40_000,
+                0,
                 espforge_elements::model::CsPolarity::ActiveLow,
                 None,
                 None,

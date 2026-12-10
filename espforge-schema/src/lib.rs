@@ -42,8 +42,8 @@ pub mod syntax;
 
 pub use manifests::DRIVER_MANIFESTS;
 pub use peripheral::{
-    IdLimit, IdRule, ParamKind, PeripheralDecl, PeripheralKind, PeripheralName, PeripheralParam,
-    PeripheralPin, PinUsage,
+    Codegen, CodegenMode, CodegenRuntime, DeviceValue, IdLimit, IdRule, ParamKind, PeripheralDecl,
+    PeripheralKind, PeripheralName, PeripheralParam, PeripheralPin, PinUsage,
 };
 
 pub use syntax::{

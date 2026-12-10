@@ -98,6 +98,8 @@ pub struct Resource {
     pub params: BTreeMap<String, ResourceParam>,
     /// The finite pools the resource hands out.
     pub slots: Vec<SlotSpec>,
+    /// The catalogue's emission templates, when the class declares them.
+    pub codegen: Option<espforge_schema::Codegen>,
 }
 
 impl Resource {
@@ -110,6 +112,7 @@ impl Resource {
             pins: BTreeMap::new(),
             params: BTreeMap::new(),
             slots: Vec::new(),
+            codegen: None,
         }
     }
 
@@ -122,6 +125,7 @@ impl Resource {
         let mut resource = Self::base(&decl.tag, id);
         resource.provides = decl.provides.clone();
         resource.peripheral = Some(peripheral);
+        resource.codegen = decl.codegen.clone();
         resource
     }
 
@@ -211,6 +215,7 @@ impl Resource {
     /// `<i2c>`: one controller and the two pins it owns.
     pub fn i2c(id: Ident, peripheral: String, sda: ClaimedPin, scl: ClaimedPin, khz: u32) -> Self {
         let mut resource = Self::base("i2c", id);
+        resource.codegen = bundled_codegen("i2c");
         resource.peripheral = Some(peripheral);
         resource.pins.insert("sda".to_string(), sda);
         resource.pins.insert("scl".to_string(), scl);
@@ -233,6 +238,7 @@ impl Resource {
         cs: Option<ClaimedPin>,
     ) -> Self {
         let mut resource = Self::base("spi", id);
+        resource.codegen = bundled_codegen("spi");
         resource.peripheral = Some(peripheral);
         resource.pins.insert("sclk".to_string(), sclk);
         resource.pins.insert("mosi".to_string(), mosi);
@@ -288,6 +294,21 @@ impl Resource {
     pub fn khz(&self) -> u32 {
         self.require_number("frequency")
     }
+}
+
+/// The bundled catalogue's emission templates for `tag`.
+///
+/// The hand-written constructors exist only so a test (or a legacy in-tree
+/// caller) can build a resource without a schema session. They still emit
+/// through the catalogue, so they carry the same templates the engine attaches
+/// when it lowers `<tag>`.
+fn bundled_codegen(tag: &str) -> Option<espforge_schema::Codegen> {
+    crate::schema::schema()
+        .element(tag)?
+        .peripheral
+        .as_ref()?
+        .codegen
+        .clone()
 }
 
 /// One device's binding to a resource: which block, which slot, which pins.
@@ -398,7 +419,7 @@ impl ResourceBinding {
 
     /// The level that asserts this device's chip select.
     pub fn cs_polarity(&self) -> CsPolarity {
-        if self.flag("cs_active_high") {
+        if self.text("cs_polarity") == Some("ActiveHigh") {
             CsPolarity::ActiveHigh
         } else {
             CsPolarity::ActiveLow
@@ -492,29 +513,40 @@ impl ResourceBinding {
     }
 
     /// A device on an SPI bus: it owns its chip select and its transfer mode.
+    ///
+    /// The clock and mode are always recorded, because the catalogue endpoint
+    /// reads them from the binding: a recipe that declares no `spi_config`
+    /// inherits the bus's boot values, which its lowering resolves before it
+    /// builds this binding.
+    #[allow(clippy::too_many_arguments)]
     pub fn spi(
         bus: BusId,
         cs: ClaimedPin,
-        spi_config: Option<SpiConfig>,
+        khz: u32,
+        mode: u8,
         cs_polarity: CsPolarity,
         endpoint: Option<RustType>,
         async_endpoint: Option<RustType>,
     ) -> Self {
         let mut binding = Self::base("spi", bus);
         binding.pins.insert("cs".to_string(), cs);
-        if let Some(config) = spi_config {
-            binding
-                .params
-                .insert("spi_khz".to_string(), ResourceParam::Number(config.khz));
-            binding.params.insert(
-                "spi_mode".to_string(),
-                ResourceParam::Number(u32::from(config.mode)),
-            );
-        }
+        binding
+            .params
+            .insert("spi_khz".to_string(), ResourceParam::Number(khz));
         binding.params.insert(
-            "cs_active_high".to_string(),
-            ResourceParam::Flag(cs_polarity == CsPolarity::ActiveHigh),
+            "spi_mode".to_string(),
+            ResourceParam::Number(u32::from(mode)),
         );
+        let (idle, polarity) = match cs_polarity {
+            CsPolarity::ActiveLow => ("High", "ActiveLow"),
+            CsPolarity::ActiveHigh => ("Low", "ActiveHigh"),
+        };
+        binding
+            .params
+            .insert("cs_idle".to_string(), ResourceParam::Text(idle));
+        binding
+            .params
+            .insert("cs_polarity".to_string(), ResourceParam::Text(polarity));
         binding.endpoint = endpoint;
         binding.async_endpoint = async_endpoint;
         binding

@@ -20,6 +20,7 @@ pub mod raw_bus;
 pub mod registry;
 pub mod resource;
 pub mod schema;
+mod templates;
 
 /// One `Attrs` struct per hand-written element, written by `build.rs`.
 ///

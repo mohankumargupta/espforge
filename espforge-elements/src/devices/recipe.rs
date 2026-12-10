@@ -724,10 +724,26 @@ fn lower_recipe<'s>(
                     ),
                 ));
             };
+            // The catalogue's endpoint templates read the clock and mode
+            // from the binding. A recipe that declares no `spi_config`
+            // inherits the bus's boot values, so every binding carries both.
+            let (khz, mode) = match spi_config {
+                Some(config) => (config.khz, config.mode),
+                None => {
+                    let resource = cx.bus(bus).unwrap_or_else(|| {
+                        panic!("`<{tag}>` binds to an SPI bus that was not lowered")
+                    });
+                    (
+                        resource.require_number("frequency"),
+                        resource.require_number("mode") as u8,
+                    )
+                }
+            };
             ResourceBinding::spi(
                 bus,
                 cs,
-                spi_config,
+                khz,
+                mode,
                 cs_polarity,
                 endpoint.clone(),
                 async_endpoint.clone(),

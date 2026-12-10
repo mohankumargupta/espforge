@@ -180,20 +180,20 @@ fn only_the_host_driver_fetcher_links_the_network() {
 /// `quote!` footprint, shrink-only. Lower a number when the file shrinks;
 /// deleting the entry is progress.
 const HAL_PATHS: &[(&str, usize)] = &[
-    ("bus_emit.rs", 23),
+    ("bus_emit.rs", 16),
     ("lower.rs", 10),
     ("model.rs", 17),
-    ("raw_bus.rs", 7),
+    ("raw_bus.rs", 1),
 ];
 
 const QUOTE_MACROS: &[(&str, usize)] = &[
-    ("bus_emit.rs", 54),
+    ("bus_emit.rs", 26),
     ("devices/pin.rs", 5),
     ("devices/recipe.rs", 2),
     ("devices/rmt.rs", 8),
     ("element.rs", 3),
     ("model.rs", 105),
-    ("raw_bus.rs", 20),
+    ("raw_bus.rs", 7),
     ("services/mod.rs", 1),
     ("services/wifi_station.rs", 7),
 ];

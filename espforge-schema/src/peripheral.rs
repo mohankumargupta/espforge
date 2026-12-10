@@ -48,6 +48,8 @@ pub struct PeripheralDecl {
     pub pins: Vec<PeripheralPin>,
     /// The values the class records on its resource, in catalogue order.
     pub params: Vec<PeripheralParam>,
+    /// How the class emits its bus and handles, when it declares templates.
+    pub codegen: Option<Codegen>,
     /// The `DiagCode` for an id the class refuses.
     pub invalid_id: DiagCode,
     /// The `DiagCode` for a pin the class refuses.
@@ -157,6 +159,78 @@ pub enum ParamKind {
     Number,
 }
 
+/// A class's emission templates, one block per driver mode.
+///
+/// The templates are Rust with `{holes}`: `{{`/`}}` are literal braces, and a
+/// hole is filled from the resource the element lowered (`{pin:sda}`,
+/// `{param:frequency}`, `{handle}`) or from the binding a device holds
+/// (`{bind:cs}`). A template whose holes cannot all be filled is not used:
+/// that is how a full-duplex SPI bus is chosen only when `miso` is wired.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Codegen {
+    /// One block per driver mode; emission picks the project's.
+    pub runtimes: Vec<CodegenRuntime>,
+    /// The values a bound device's `{bind:..}` holes may name.
+    pub device: Vec<DeviceValue>,
+}
+
+/// One mode's templates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodegenRuntime {
+    /// Which driver mode this block emits.
+    pub mode: CodegenMode,
+    /// Bus constructions, most specific first: the first whose holes all
+    /// resolve wins (a full-duplex SPI bus names `{pin:miso}`, the write-only
+    /// spelling does not).
+    pub constructors: Vec<String>,
+    /// The `static` storage statement the constructor borrows, if any.
+    pub storage: Option<String>,
+    /// The endpoint expression a bound device receives.
+    pub endpoint: String,
+    /// The raw handle's type, for a bus no device binds.
+    pub raw_type: String,
+    /// The raw handle's value expression.
+    pub raw: String,
+}
+
+/// Which driver mode a codegen block emits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodegenMode {
+    Blocking,
+    Async,
+}
+
+/// One value a bound device's template may name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceValue {
+    /// The binding key the template names (`cs`, `spi_khz`).
+    pub name: String,
+    /// The resource value the binding omits the key for (`frequency`).
+    pub from: Option<String>,
+}
+
+impl CodegenMode {
+    /// The schema spelling (`blocking`, `async`).
+    pub fn word(self) -> &'static str {
+        match self {
+            CodegenMode::Blocking => "blocking",
+            CodegenMode::Async => "async",
+        }
+    }
+}
+
+impl CodegenRuntime {
+    /// Every template this block carries, constructors first.
+    pub fn templates(&self) -> Vec<&str> {
+        let mut templates: Vec<&str> = self.constructors.iter().map(String::as_str).collect();
+        templates.extend(self.storage.as_deref());
+        templates.push(&self.endpoint);
+        templates.push(&self.raw_type);
+        templates.push(&self.raw);
+        templates
+    }
+}
+
 impl PeripheralKind {
     /// The schema spelling (`singleton`/`pool`).
     pub fn word(self) -> &'static str {
@@ -204,6 +278,7 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
     let mut peripheral = None;
     let mut pins: Vec<PeripheralPin> = Vec::new();
     let mut params: Vec<PeripheralParam> = Vec::new();
+    let mut codegen = None;
     let mut invalid_id = None;
     let mut invalid_pin = None;
     let mut invalid_frequency = None;
@@ -304,6 +379,17 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
                     }
                 }
             }
+            "codegen" => {
+                if codegen.is_some() {
+                    errors.push(err(
+                        node_range(child),
+                        "`codegen` given twice",
+                        "keep one",
+                    ));
+                } else {
+                    codegen = parse_codegen(child, errors);
+                }
+            }
             "diagnostics" => {
                 invalid_id = code_prop(child, "invalid_id", errors);
                 invalid_pin = code_prop(child, "invalid_pin", errors);
@@ -313,7 +399,7 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
             other => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in peripheral `{tag}`"),
-                "expected format_version, provides, kind, ids, peripheral, pin, param or diagnostics",
+                "expected format_version, provides, kind, ids, peripheral, pin, param, codegen or diagnostics",
             )),
         }
     }
@@ -366,6 +452,10 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
         return;
     };
 
+    if let Some(codegen) = &codegen {
+        validate_codegen(codegen, &pins, &params, span.clone(), errors);
+    }
+
     schema.peripherals.push(PeripheralDecl {
         tag,
         provides: provides.unwrap_or_default(),
@@ -374,6 +464,7 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
         peripheral,
         pins,
         params,
+        codegen,
         invalid_id,
         invalid_pin,
         invalid_frequency,
@@ -617,6 +708,278 @@ fn parse_param(
     ))
 }
 
+/// One `codegen` block: a `runtime` per driver mode and the values a device
+/// may name.
+fn parse_codegen(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Codegen> {
+    let mut runtimes: Vec<CodegenRuntime> = Vec::new();
+    let mut device: Vec<DeviceValue> = Vec::new();
+
+    for child in children(node) {
+        match child.name().value() {
+            "runtime" => {
+                if let Some(runtime) = parse_codegen_runtime(child, errors) {
+                    if runtimes.iter().any(|known| known.mode == runtime.mode) {
+                        errors.push(err(
+                            node_range(child),
+                            format!("duplicate `{}` runtime", runtime.mode.word()),
+                            "each driver mode has one codegen block",
+                        ));
+                    } else {
+                        runtimes.push(runtime);
+                    }
+                }
+            }
+            "device" => {
+                for value in children(child) {
+                    let kind = value.name().value();
+                    if !matches!(kind, "pin" | "param" | "text" | "flag") {
+                        errors.push(err(
+                            node_range(value),
+                            format!("unknown node `{kind}` in `device`"),
+                            "expected pin, param, text or flag",
+                        ));
+                        continue;
+                    }
+                    let Some((name, name_span)) =
+                        positional_strings(value, errors).into_iter().next()
+                    else {
+                        errors.push(err(
+                            node_range(value),
+                            "`device` value has no name",
+                            "write `pin \"cs\"`",
+                        ));
+                        continue;
+                    };
+                    let from = prop(value, "from", errors).map(|(from, _)| from);
+                    if from.is_some() && kind != "param" {
+                        errors.push(err(
+                            name_span.clone(),
+                            format!("`{name}` is a `{kind}`, so it takes no `from`"),
+                            "only a `param` falls back to a resource value",
+                        ));
+                    }
+                    if device.iter().any(|known| known.name == name) {
+                        errors.push(err(
+                            name_span,
+                            format!("duplicate `device` value `{name}`"),
+                            "each binding value is declared once",
+                        ));
+                    } else {
+                        device.push(DeviceValue { name, from });
+                    }
+                }
+            }
+            other => errors.push(err(
+                node_range(child),
+                format!("unknown node `{other}` in `codegen`"),
+                "expected `runtime` or `device`",
+            )),
+        }
+    }
+
+    if runtimes.is_empty() {
+        errors.push(err(
+            node_range(node),
+            "`codegen` has no `runtime` block",
+            "write `runtime \"blocking\" { .. }`",
+        ));
+        return None;
+    }
+    Some(Codegen { runtimes, device })
+}
+
+/// One `runtime "blocking" { .. }` block.
+fn parse_codegen_runtime(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<CodegenRuntime> {
+    let span = node_range(node);
+    let mode = match positional_strings(node, errors).into_iter().next() {
+        Some((value, value_span)) => match value.as_str() {
+            "blocking" => CodegenMode::Blocking,
+            "async" => CodegenMode::Async,
+            other => {
+                errors.push(err(
+                    value_span,
+                    format!("`{other}` is not a driver mode"),
+                    "write `runtime \"blocking\"` or `runtime \"async\"`",
+                ));
+                return None;
+            }
+        },
+        None => {
+            errors.push(err(
+                span,
+                "`runtime` takes its mode",
+                "write `runtime \"blocking\" { .. }`",
+            ));
+            return None;
+        }
+    };
+
+    let mut constructors: Vec<String> = Vec::new();
+    let mut storage = None;
+    let mut endpoint = None;
+    let mut raw_type = None;
+    let mut raw = None;
+    for child in children(node) {
+        let key = child.name().value();
+        let Some((text, text_span)) = positional_strings(child, errors).into_iter().next() else {
+            errors.push(err(
+                node_range(child),
+                format!("`{key}` takes its template as a string"),
+                "write it as a raw string: `constructor #\"..\"#`",
+            ));
+            continue;
+        };
+        match key {
+            // Repeated, most specific first: the first spelling whose holes
+            // all resolve is the one emitted.
+            "constructor" => constructors.push(text),
+            "storage" => set_once(&mut storage, text, key, text_span, errors),
+            "endpoint" => set_once(&mut endpoint, text, key, text_span, errors),
+            "raw_type" => set_once(&mut raw_type, text, key, text_span, errors),
+            "raw" => set_once(&mut raw, text, key, text_span, errors),
+            other => errors.push(err(
+                node_range(child),
+                format!("unknown node `{other}` in `runtime`"),
+                "expected constructor, storage, endpoint, raw_type or raw",
+            )),
+        }
+    }
+
+    if constructors.is_empty() {
+        errors.push(err(
+            span.clone(),
+            format!("`{}` has no `constructor` template", mode.word()),
+            "name how the bus is built",
+        ));
+        return None;
+    }
+    let Some(endpoint) = endpoint else {
+        errors.push(err(
+            span.clone(),
+            format!("`{}` has no `endpoint` template", mode.word()),
+            "name the expression a bound device receives",
+        ));
+        return None;
+    };
+    let Some(raw_type) = raw_type else {
+        errors.push(err(
+            span.clone(),
+            format!("`{}` has no `raw_type` template", mode.word()),
+            "name the handle type an unbound bus exposes",
+        ));
+        return None;
+    };
+    let Some(raw) = raw else {
+        errors.push(err(
+            span.clone(),
+            format!("`{}` has no `raw` template", mode.word()),
+            "name the handle expression an unbound bus exposes",
+        ));
+        return None;
+    };
+    Some(CodegenRuntime {
+        mode,
+        constructors,
+        storage,
+        endpoint,
+        raw_type,
+        raw,
+    })
+}
+
+/// Store one template, refusing a second spelling of the same key.
+fn set_once(
+    slot: &mut Option<String>,
+    text: String,
+    key: &str,
+    span: Range<usize>,
+    errors: &mut Vec<SchemaError>,
+) {
+    if slot.is_some() {
+        errors.push(err(span, format!("`{key}` given twice"), "keep one"));
+    } else {
+        *slot = Some(text);
+    }
+}
+
+/// Check every hole a class's templates name against what the class declares.
+fn validate_codegen(
+    codegen: &Codegen,
+    pins: &[PeripheralPin],
+    params: &[PeripheralParam],
+    span: Range<usize>,
+    errors: &mut Vec<SchemaError>,
+) {
+    for runtime in &codegen.runtimes {
+        for template in runtime.templates() {
+            for hole in template_holes(template) {
+                check_hole(&hole, codegen, pins, params, &span, errors);
+            }
+        }
+    }
+    for value in &codegen.device {
+        if let Some(from) = &value.from
+            && !params.iter().any(|param| param.name == *from)
+        {
+            errors.push(err(
+                span.clone(),
+                format!(
+                    "`{}` reads `from=\"{from}\"`, which this peripheral does not declare",
+                    value.name
+                ),
+                "name a declared `param`",
+            ));
+        }
+    }
+}
+
+/// One hole: a synthetic name, a pin, a parameter or a binding value.
+fn check_hole(
+    hole: &str,
+    codegen: &Codegen,
+    pins: &[PeripheralPin],
+    params: &[PeripheralParam],
+    span: &Range<usize>,
+    errors: &mut Vec<SchemaError>,
+) {
+    let known = match hole.split_once(':') {
+        None => matches!(hole, "handle" | "storage" | "name" | "peripheral"),
+        Some(("pin", name)) => pins.iter().any(|pin| pin.name == name),
+        Some(("param", name)) => params.iter().any(|param| param.name == name),
+        Some(("bind", name)) => codegen.device.iter().any(|value| value.name == name),
+        Some(_) => false,
+    };
+    if !known {
+        errors.push(err(
+            span.clone(),
+            format!("`{{{hole}}}` is not a codegen hole this peripheral can fill"),
+            "use {handle}, {storage}, {name}, {peripheral}, {pin:<pin>}, {param:<param>} or {bind:<value>}",
+        ));
+    }
+}
+
+/// Every hole a template names, with `{{`/`}}` read as literal braces.
+fn template_holes(template: &str) -> Vec<String> {
+    let mut holes = Vec::new();
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' if chars.peek() == Some(&'{') => {
+                chars.next();
+            }
+            '{' => {
+                let key: String = chars.by_ref().take_while(|&c| c != '}').collect();
+                holes.push(key);
+            }
+            '}' if chars.peek() == Some(&'}') => {
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    holes
+}
+
 /// One `invalid_..="E0504"` property, resolved against the workspace codes.
 fn code_prop(node: &KdlNode, key: &str, errors: &mut Vec<SchemaError>) -> Option<DiagCode> {
     let (code, code_span) = prop(node, key, errors)?;
@@ -786,6 +1149,75 @@ mod tests {
             .find(|param| param.name == "frequency")
             .unwrap();
         assert_eq!(frequency.default, Some(1000), "the runtime's 1MHz");
+    }
+
+    #[test]
+    fn the_bundled_catalogue_attaches_emission_templates() {
+        let schema = load_all(&[SCHEMA_KDL, PERIPHERALS_SCHEMA_KDL]).expect("the catalogue loads");
+        let i2c = schema
+            .element("i2c")
+            .and_then(|element| element.peripheral.as_ref())
+            .and_then(|decl| decl.codegen.as_ref())
+            .expect("`<i2c>` declares codegen");
+        assert_eq!(i2c.runtimes.len(), 2, "one block per driver mode");
+        assert!(i2c.device.is_empty(), "an I2C device names no bus value");
+        let blocking = i2c
+            .runtimes
+            .iter()
+            .find(|runtime| runtime.mode == CodegenMode::Blocking)
+            .expect("a blocking block");
+        assert_eq!(blocking.constructors.len(), 1);
+        assert!(blocking.storage.is_some(), "the bus borrows a static");
+
+        let spi = schema
+            .element("spi")
+            .and_then(|element| element.peripheral.as_ref())
+            .and_then(|decl| decl.codegen.as_ref())
+            .expect("`<spi>` declares codegen");
+        let blocking = spi
+            .runtimes
+            .iter()
+            .find(|runtime| runtime.mode == CodegenMode::Blocking)
+            .expect("a blocking block");
+        assert_eq!(
+            blocking.constructors.len(),
+            2,
+            "full duplex first, then write-only"
+        );
+        assert!(
+            blocking.constructors[0].contains("{pin:miso}"),
+            "the first spelling is the one that needs MISO"
+        );
+        let names: Vec<&str> = spi.device.iter().map(|value| value.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["cs", "spi_khz", "spi_mode", "cs_idle", "cs_polarity"]
+        );
+        assert_eq!(spi.device[1].from.as_deref(), Some("frequency"));
+    }
+
+    #[test]
+    fn a_hole_naming_an_undeclared_pin_is_refused() {
+        let catalogue = PERIPHERALS_SCHEMA_KDL.replace("{pin:sda}", "{pin:data}");
+        let errors = load_with(&catalogue).expect_err("`data` is not a declared pin");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("not a codegen hole")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn a_bind_hole_without_a_device_value_is_refused() {
+        let catalogue = PERIPHERALS_SCHEMA_KDL.replace("{bind:cs_idle}", "{bind:cs_level}");
+        let errors = load_with(&catalogue).expect_err("`cs_level` is not a device value");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("not a codegen hole")),
+            "{errors:?}"
+        );
     }
 
     #[test]
