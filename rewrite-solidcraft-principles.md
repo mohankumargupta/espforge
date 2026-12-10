@@ -1,0 +1,738 @@
+# Rewrite to SolidCraft Principles — Plan
+
+**Supersedes** `research/20-greenfield.md` (whose intended output name was
+`rewrite-solidcraft-ground-up.md`). This document replaces it, because that
+proposal was written from a stale picture of the tree: roughly a third of the
+"ground-up" target it describes already exists, several of its measurements
+are wrong, its phase order cannot stay green, and two of its guarantees are
+weaker than advertised. Every correction is stated with the evidence.
+
+**Baseline:** workspace `0.9.4`, branch `dev`, audited 2026-12-11.
+
+**Hard constraints** (from `AGENTS.md`, non-negotiable):
+
+1. Never bump the `espforge` version.
+2. Never modify `.github/workflows/`.
+3. Therefore every gate below runs through `just` and `cargo test` locally, and
+   the two CI workflows stay exactly as they are. A gate that only runs on one
+   machine is a habit, not a gate — so each gate is either a plain `cargo test`
+   (reachable from `just check-full`) or explicitly marked **local-only**.
+
+---
+
+## 1. Baseline audit
+
+Measured, not estimated. `rust` lines exclude `target/` and the vendored
+`.esphal/` checkout.
+
+| Crate | src lines | Files | Role today |
+|---|---:|---:|---|
+| `espf` | 1,509 | — | Winnow ESPF parser, spans, value tree |
+| `espforge-diagnostics` | 811 | — | `DiagCode`, snippets, JSON? **no** |
+| `espforge-schema` | 10,793 | 6 | `espf.schema.kdl`, `peripherals.kdl`, `peripheral.rs`, `driver.rs`, `syntax.rs`, `requirement.rs` |
+| `espforge-elements` | 16,325 | 35 | Pure IR: `Board`, `ResourceGraph`, `Resource`, `SlotSpec`, `BindingContract`, `linkme` registry — **~3.5k of it is `lower/tests/`** |
+| `espforge-core` | 3,927 | 9 | source discovery, substitutions, `drivers.rs`, `fetch.rs`, pipeline |
+| `espforge-emit` | 7,878 | 25 | Rust Cargo/TOML/KDL backends, `equiv.rs`, `overlay.rs` |
+| `espforge-runtime` | 5,890 | 20 | `no_std` HAL seam + services |
+| `espforge-drivers` | 942 | — | Bundled `no_std` glue |
+| `espforge` (CLI) | 2,162 | — | 10 subcommands + `mod.rs` |
+| `espforge-examples` | 2,059 | — | 34 embedded examples |
+
+Other facts the plan is built on:
+
+- **61 golden directories, 823 files**, byte-compared, discovered from each
+  example's `example.toml` (`espforge/tests/golden_projects.rs`).
+- `espforge-elements` has **zero** `esp_hal` and **zero** `quote!` occurrences,
+  enforced *exactly* by `espforge/tests/boundaries.rs` (not a ceiling).
+- Panic-class sites outside `#[cfg(test)]` modules: `elements` **215**,
+  `core` **49**, `emit` **33**, `schema` **4**, `espf` **1**, CLI **1** — 303.
+- `--format json` does not exist anywhere in the CLI (grep: 0 hits).
+- Chips are served from `espforge-elements/src/chips.rs` (795 lines:
+  `PinCaps`, `RmtCaps`, `LedcCaps`, `ChipDef`, `SlotTable` readers) and read
+  by `doctor.rs`, `new.rs`, `espforge-core/src/spec.rs`, `emit/codegen/wokwi.rs`.
+- CI targets: `riscv32imc`, `riscv32imac`, `riscv32imafc` only. **No Xtensa.**
+  `esp32s3` compilation is already documented as out of scope in
+  `generated_projects_compile.rs`.
+
+### 1.1 What the greenfield doc proposed that is already true
+
+| Greenfield item | Reality |
+|---|---|
+| `espforge-elements` is pure IR, `espforge-ir` in all but name | Done; `quote!`/`esp_hal` ratchets are at 0/0 |
+| `linkme`-registered contracts | Done; `registry.rs` + 8 modules, with a two-doors coherence test |
+| `<reserve>` moves peripherals by value, no `unsafe` | Done; asserted at `emit/codegen/rust.rs:930` |
+| `Resource` + `SlotSpec` + capability `provides` replace a closed `Bus` enum | Done; `resource.rs`, `pool.rs`, `BindingContract` |
+| External building blocks are KDL `format_version 2` with `syn`-checked templates | Done for peripherals: `espforge-schema/src/peripheral.rs` (1,763 lines) parses `peripherals.kdl`; done for drivers in `driver.rs` (4,626) |
+| Runtime builders `I2cBus::build_in`, `SpiBus::build_in`, `LedcTimer::build_in`, `PwmChannel::build`, `PcntUnit`, `RmtBlock` | Done; `espforge-runtime/src/hw/*` |
+| Tournament-style archetype compile matrix | Prototype exists: `espforge/tests/generated_projects_compile.rs`, ~30 curated cases incl. multi-drop I2C, deferred factories, manifest-only drivers, const-generic slots |
+| Negative compile gate | Exists: `espforge/tests/compile_fail.rs`, deliberately no `trybuild` (host can't see `esp_hal`) |
+| `xtask layers` | Exists as `espforge/tests/boundaries.rs`, including a shrink-only class-literal ratchet |
+| Retire per-tag `E05xx` codes | Mostly moot: the catalogue already carries `diagnostics invalid_id="E0504" …` as **data** per class; only 3 code literals remain in Rust |
+
+Consequence: this is **not** a greenfield rewrite, and the plan must not behave
+like one. What remains is four real gaps (§2), one optional consolidation
+(§2.5), and one verification restructuring (§2.7).
+
+### 1.2 What the greenfield doc got wrong
+
+| Claim | Correction |
+|---|---|
+| "59 golden directories" | 61 directories, 823 files |
+| Phase 1 = make `espforge-elements` pure | Already pure; re-doing it would burn the phase budget on a no-op |
+| Built-ins should become Rust `#[derive(Deserialize)]` contract modules | Rejected — see §3.2. There is no serde deserializer for ESPF, `espf` is a winnow line parser, and it would recreate exactly the two-doors split (`build.rs::Attrs` vs `dynamic_attrs::coerce`) that `research/19` removed |
+| Replace goldens with semantic AST assertions, "stronger guarantees" | Half true. Compile gates are stronger; per-file AST assertions are strictly **weaker** than a byte diff (they only catch what you remembered to assert). Plan keeps goldens until a coverage-proved replacement exists (§5) |
+| `cargo xtask layers/coverage/target-matrix` from commit 1 | Rejected — `just` is the runner here, `boundaries.rs` already enforces layers, and new `xtask` targets could never be CI-enforced under constraint 2 |
+| Zero `unwrap/expect/panic` in L0–L4 as a phase bullet | A 303-site project; needs a ratchet and per-crate targets, §4 |
+| DST for `I2cBus`/`SpiBus`/`RmtBlock`/`PcntUnit` | Impossible as stated: `esp-hal` is `[target.'cfg(riscv32|xtensa)'.dependencies]`, invisible to host builds. Only services and trait-generic code are host-testable (§7.2) |
+| Phase 1 (runtime) then Phase 4 (emitter), each ending green | Breaks §6.3: the two must land in one atomic change or the repo is red for weeks |
+
+---
+
+## 2. The actual gap list
+
+### 2.1 Gap A — the HAL seam still leaks above the runtime
+
+`esp_hal` appears in exactly these places outside `espforge-runtime`:
+
+| Location | What it spells | Fix |
+|---|---|---|
+| `espforge-schema/src/peripherals.kdl` | `esp_hal::time::Rate::from_khz/from_hz`, `esp_hal::spi::Mode::_N`, `esp_hal::gpio::Output::new`, `gpio::Level`, `gpio::OutputConfig`, `esp_hal::ledc::timer::Number::TimerN`, `esp_hal::pcnt::Pcnt::new` | Runtime aliases; templates name only `espforge_runtime::*` |
+| `espforge-schema/src/driver.rs` ~3205–3217 | `esp_hal::gpio::Output::new(unsafe { …clone_unchecked() }, esp_hal::gpio::Level::{} , esp_hal::gpio::OutputConfig::default())` and the `Input`/`Bidirectional`/`OpenDrainPin` variants | Runtime constructors taking an owned pin |
+| `espforge-emit/src/codegen/emit/{bus.rs:40,46, templates.rs:83, pin.rs:24}` | `unsafe { registry.peripherals.X.clone_unchecked() }` | Phase B ownership change |
+| `espforge-emit/src/codegen/emit/{logger.rs, device.rs, rust.rs}` | `esp_hal::…` idioms for timer group, uart framing, rmt | Runtime aliases |
+
+The whole catalogue path funnels through **one function**, `templates.rs::registered()`:
+
+```rust
+/// `unsafe { registry.peripherals.GPIO6.clone_unchecked() }`.
+fn registered(name: &str) -> String {
+    format!("unsafe {{ registry.peripherals.{name}.clone_unchecked() }}")
+}
+```
+
+used for both `{peripheral}` and every `{pin:…}` hole. That is why Gap A and
+Gap B are one change with one choke point, not two projects.
+
+### 2.2 Gap B — ownership is still `unsafe` clone
+
+`main()` builds `PeripheralRegistry::new(peripherals)` (emitted at
+`codegen/rust.rs:176–180`, instantiated at `:522` and `:566`) and hands
+`&mut PeripheralRegistry` to `Devices::new` / `Services::new`. Every element
+then clones its peripheral out of that reference with `clone_unchecked`, and
+`ResourceGraph` is the only thing preventing a double clone.
+
+### 2.3 Gap C — 303 panic-class sites in `L0`–`L4`
+
+Concentrated in `espforge-elements` (215), then `core` (49), `emit` (33).
+The `Resource::require_pin` / `require_number` family is the paradigm case: it
+`debug_assert!`s and then `panic!`s under the comment "a missing one is an
+internal bug, not a user error". That is a true statement and still not a
+design: emission already has the vocabulary to say "this template is not
+available" (`render()` returns `Option`), so the panic can become a structured
+`EmitError::Internal` that `check` reports instead of aborting the process.
+
+### 2.4 Gap D — no machine-readable output
+
+`espforge check|gen|doctor|catalog` print terminal text. Editors, CI and agents
+must scrape. The CLI is 2,162 lines, so this is contained, but it touches every
+command module and should not be interleaved with the panic sweep.
+
+### 2.5 Gap E (optional) — chip facts have four readers, one writer
+
+`chips.rs` is the source; `wokwi.rs`, `doctor.rs`, `new.rs`,
+`espforge-core/src/spec.rs` read it. A `chips.kdl` catalogue would make "add a
+chip" one data block, cross-checked against `esp-metadata-generated` at test
+time (already a dependency of `elements` and `emit`). Real value, low risk,
+**gated** behind Phase E's entry criteria (§6.6) because it buys maintainability,
+not correctness.
+
+### 2.6 What is explicitly *not* a gap
+
+- `espf` parsing and spans: 1,509 lines, one panic site, `proptest` already in
+  dev-deps. Leave it alone.
+- `espforge-elements` architecture: leave the shape; only its panic sites and
+  its `require_*` accessors change.
+- Crate renames (`espforge-elements` → `espforge-ir`): rejected. It is a
+  published crate; renaming under constraint 1 leaves `espforge-elements 0.9.4`
+  orphaned on crates.io for a purely cosmetic win.
+- Legacy `E05xx` renumbering: rejected. The codes are catalogue data and the
+  diagnostics corpus pins the wording; a renumbering migration is user-visible
+  churn with no behavioural gain. New codes get family prefixes (§3.5).
+
+---
+
+## 3. Target architecture
+
+### 3.1 Layers, enforced by tests (no `xtask`)
+
+```text
+L0  espf · espforge-diagnostics · espforge-schema
+    syntax, spans, KDL loaders, syn-checked templates, SemVer
+L1  espforge-elements        pure IR + arbitration: no quote!, no esp_hal, no I/O
+L2  espforge-core            discovery, env: substitution, driver fetch, pipeline
+L3  espforge-emit            every TokenStream, every esp_hal construction
+L4  espforge                 clap CLI, cliclack, exit codes
+Target leaves                espforge-runtime · espforge-drivers (no_std, never
+                             depended on by L0–L4)
+```
+
+Rules stay where they already live — `espforge/tests/boundaries.rs`:
+
+1. Dependency-DAG assertions per member (already present).
+2. `esp_hal` / `quote!` counts in `espforge-elements/src` must stay **exactly 0**
+   (already present, exact not ceiling).
+3. Bus-class string comparison is shrink-only (already present, currently empty).
+4. **New**: `esp_hal` occurrences in `espforge-schema/src` and
+   `espforge-emit/src` become an exact declared table, driven down to the
+   Phase A target of `emit` = {the declared construction sites in
+   `codegen/rust.rs`}, `schema` = {}.
+5. **New**: network crates only in `espforge-core::fetch` (already asserted).
+
+### 3.2 One validation path, KDL as the single door
+
+Built-in peripherals stay **KDL catalogue entries** (`peripherals.kdl`), not Rust
+`Params` modules. Rationale, stated so it is not re-litigated:
+
+- `peripheral.rs` already parses `format_version 2`, `provides`, `kind`,
+  `slot`, `binding`, `codegen`, per-class `diagnostics`, and `syn`-validates
+  every template. A user package and a built-in entry go through the same
+  parser, resolver, arbiter and emitter — the "same door" property that
+  `research/19-rework-espforge-elements.md` §2.2 requires.
+- Rust `Params` modules would need `serde` over an ESPF value tree that has no
+  serde deserializer (`serde` is not a dependency of `espf` or
+  `espforge-schema`), i.e. a new crate to rebuild attribute coercion that
+  `dynamic_attrs::coerce` already does.
+- The hand-written survivors stay hand-written for the reasons already recorded
+  in `peripherals.kdl`'s header: `uart` (dual naming + `E0511`/`E0512` +
+  framing), `rmt` (two-text gate + caps-derived default + channel pool),
+  `gpio` (declaration, emits nothing), `wifi` (radio/heap/rtos startup),
+  `reserve` (raw escape hatch). Each is a super::Element in `elements::peripherals`.
+
+What changes is the **content** of the templates: `esp_hal::…` → `espforge_runtime::…`
+(Gap A), and `{hole}` values that name a registry field become plain locals
+(Gap B).
+
+### 3.3 Runtime as the only HAL seam
+
+Add to `espforge-runtime` (all `pub`, all `no_std`, no `esp_hal` in their
+signatures):
+
+```rust
+// src/hw/config.rs (new)
+pub struct Frequency(u32);                 // kHz/hz constructors, no Rate
+pub enum SpiMode { Mode0, Mode1, Mode2, Mode3 }
+pub enum Level { Low, High }
+pub enum Pull { None, Up, Down }
+pub struct OutputConfig { /* drive, pull, open-drain */ }
+pub struct I2cConfig { pub frequency_hz: u32 }
+pub struct SpiConfig  { pub frequency_hz: u32, pub mode: SpiMode }
+
+// src/hw/ledc.rs
+pub enum LedcTimerId { T0, T1, T2, T3 }
+
+// src/hw/pcnt.rs
+pub fn pcnt_block(count: esp_hal::peripherals::PCNT) -> …
+```
+
+`peripherals.kdl` then reads like:
+
+```kdl
+constructor #"let {handle}: espforge_runtime::I2cBus = espforge_runtime::I2cBus::build_in(&{storage}, {peripheral}, {pin:sda}, {pin:scl}, espforge_runtime::I2cConfig { frequency_hz: {param:frequency} * 1000 }).expect("…");"#
+```
+
+with `{peripheral}` = the moved local (`I2C0`), never a field expression.
+
+**Acceptance:** `grep -c esp_hal espforge-schema/src` = 0 for `.rs`, 0 in
+`*.kdl`; the two `Registered`-style helpers in `emit` no longer wrap clones.
+
+### 3.4 Ownership by value
+
+Target shape of the emitted `main()` + `generated.rs`:
+
+```rust
+// main.rs
+let config = esp_hal::Config::default();
+let peripherals = esp_hal::init(config);
+// … logger, timer group, rtos as today …
+let ctx = Context { /* … */ };
+let mut devices = Devices::new(&ctx, peripherals);   // by value
+```
+
+```rust
+// generated.rs
+impl Devices {
+    pub fn new(ctx: &Context, peripherals: esp_hal::peripherals::Peripherals) -> Self {
+        // one destructuring line, generated from ResourceGraph claims
+        let esp_hal::peripherals::Peripherals { GPIO18, GPIO7, I2C0, SPI2, .. } = peripherals;
+
+        static __I2C0_STORAGE: espforge_runtime::I2cBusStorage = …;
+        let i2c0_bus = espforge_runtime::I2cBus::build_in(&__I2C0_STORAGE, I2C0, GPIO6, GPIO7, cfg)
+            .expect("…");
+        let red_led = espforge_runtime::OutputPin::new(GPIO18, ctx, espforge_runtime::Level::High);
+        let tft = TftFactory { sclk: SPI2, mosi: GPIO7, cs: GPIO9, /* … */ };  // deferred: raw values
+        Self { red_led, tft, /* … */ }
+    }
+}
+```
+
+Design decisions, with their reasons:
+
+- **No `PeripheralRegistry`, no `take()` method.** Rust has no safe field
+  projection over a heterogeneous struct, so a `take()` would need a macro over
+  40 names or `unsafe`. Destructuring expresses "these values are moved here,
+  exactly once" in the language.
+- **No `Option<GPIO4>` wrappers.** They would change `esp-hal`'s own types and
+  infect every runtime constructor signature.
+- **Deferred factories hold `esp_hal::peripherals::GPIO4<'static>` directly** —
+  the same type the registry held, so `DeferredInit` impls keep their shape.
+- **`ResourceGraph` stays.** It is what produces good diagnostics ("<led> and
+  <i2c> both use GPIO6"), with spans. The compiler is the *second* line of
+  defence, not the first: check-time errors must stay check-time errors.
+- **What the compiler now catches**: any emitter bug that would move one
+  peripheral twice is `error[E0382]: use of moved value`, and `Devices::new`
+  cannot compile against a `Peripherals` that lacks a field it names.
+
+### 3.5 Diagnostics and machine output
+
+- Keep the existing per-tag codes and the diagnostics corpus.
+- New codes only in family-prefixed ranges, declared in
+  `espforge-diagnostics/src/codes.rs` (macro-generated `codes::ALL`):
+  `E01xx` syntax, `E02xx` project/core, `E03xx` options/attrs,
+  `E05xx` peripherals/chips, `E07xx` conflicts, `E08xx` services/TLS,
+  `E09xx` devices, `E12xx` substitutions, **`E13xx` internal (new)**.
+- `EmitError::Internal` becomes `E1301` ("espforge bug: <what>; please report"),
+  carrying the source span of the element that provoked it. This is how Gap C
+  removes panics without inventing user errors for internal bugs.
+- `--format json` on `check`, `gen`, `doctor`, `catalog`; schema versioned:
+
+```json
+{
+  "schema": 1,
+  "command": "check",
+  "ok": false,
+  "project": { "name": "blink", "chip": "esp32c3", "runtime": "blocking" },
+  "diagnostics": [
+    {
+      "code": "E0701",
+      "severity": "error",
+      "message": "pin conflict",
+      "labels": [
+        { "span": { "start": 84, "end": 86 }, "message": "<led id=\"red\"> and <i2c id=\"bus\"> both use GPIO6" }
+      ],
+      "suggestion": { "title": "move the LED", "edits": [] }
+    }
+  ],
+  "warnings": []
+}
+```
+
+Spans are byte offsets into the source text; `gen`/`check` also emit
+`"files": [{ "path": "src/generated.rs", "sha256": "…" }]` so an editor can
+diff without disk I/O.
+
+---
+
+## 4. Panic budget
+
+A ratchet, not a big-bang `deny`. `just`/`cargo test`-reachable, exact.
+
+New test `espforge/tests/panic_budget.rs`:
+
+1. For each of `espf`, `espforge-diagnostics`, `espforge-schema`,
+   `espforge-elements`, `espforge-core`, `espforge-emit`, `espforge/src`:
+   walk `*.rs`, truncate at the first standalone `#[cfg(test)]`, count lines
+   matching `unwrap()` / `.expect(` / `panic!(`, `unreachable!`, `todo!`,
+   `unimplemented!`.
+2. Compare against a checked-in table. A count **above** the table fails, and so
+   does a count **below** (stale entry → lower it in the same commit), exactly
+   like the existing `HAL_PATHS` ratchet.
+3. A companion assertion fails if any new `pub fn` in those crates returns a
+   `!`-bearing path or calls `expect` in its body (cheap AST-free heuristic:
+   the function's text slice).
+
+Baseline table at commit 1:
+
+| Crate | Sites at start | Target | Phase |
+|---|---:|---:|---|
+| `espf` | 1 | 0 | C |
+| `espforge-diagnostics` | 0 | 0 | — |
+| `espforge-schema` | 4 | 0 | C |
+| `espforge-emit` | 33 | 0 | C |
+| `espforge-core` | 49 | 0 | C |
+| `espforge/src` | 1 | 0 | C |
+| `espforge-elements` | 215 | 0 | D |
+
+Rules for the sweep:
+
+- Replace with `Result<_, Diagnostic>` + `E13xx` where the caller is a user path.
+- Replace with `Option` + "template unavailable" where emission already has that
+  vocabulary (`templates.rs::render`).
+- Where a panic is genuinely unreachable, keep it but *prove* it: prefer
+  `unreachable!`→`debug_assert!` + a typed default only when a test pins the
+  invariant; otherwise restructure so the state cannot exist (`Resource` accessors
+  return `Option`, and lowering validates presence at construction time).
+- No `#[allow]`, no `#![deny]` sneaking in as a substitute for either fix.
+
+`Resource::require_pin`/`require_number`/`require_peripheral` become
+`Option`-returning `pin()`/`number()`/`peripheral()`; the 15 production call
+sites (`emit/codegen/emit/bus.rs` 6, `emit/codegen/emit/raw.rs` 4,
+`emit/codegen/emit/templates.rs` 1, `elements/devices/recipe.rs` 3,
+`elements/peripherals/recipe.rs` 1) handle `None` as "this template does not
+apply", and the 24 test call sites are free to keep using helpers. This single
+change removes the largest block of sites without touching IR semantics.
+
+---
+
+## 5. Verification stack
+
+Six gates, mapped to what exists. Nothing here requires editing CI.
+
+| # | Gate | Command | Proves | Time | CI |
+|---|---|---|---|---|---|
+| 1 | Lint + host fast | `just check-fast` | fmt, clippy on `espf`/`schema`/`elements` | ~40 s | yes (via `cargo test` only; clippy is local) |
+| 2 | Target compile | `just check-target` | runtime + drivers on riscv32imc/imac | ~60 s | yes |
+| 3 | Host suite | `cargo test --workspace` | unit, corpus, CLI transcripts, goldens (byte only) | 2–4 min | **yes** |
+| 4 | Boundary + ratchets | `cargo test -p espforge --test boundaries` | layer DAG, `esp_hal`/`quote!` = 0, class literals | ~5 s | yes |
+| 5 | Generated compile | `cargo test -p espforge --test golden_projects -- --ignored` | the 61 generated projects build on riscv | 10–20 min | **yes** (dedicated job) |
+| 6 | Negative + archetypes | `cargo test -p espforge --test compile_fail -- --ignored` and `--test generated_projects_compile -- --ignored` | #![deny] illegal app shapes; ~30 capability archetypes | 4–12 min | no (add to `just gates-slow`) |
+| 7 | Panic budget | `cargo test -p espforge --test panic_budget` | ≤ baseline, and stale entries fail | ~2 s | yes |
+| 8 | Emit invariants | `cargo test -p espforge --test emit_invariants` | the properties goldens were really guarding (§5.2) | ~5 s | yes |
+| 9 | Xtensa | manual: `cargo check` a generated `esp32s3` project via the esp toolchain | the non-default-instance half of the matrix | ~5 min | **local-only, run at every phase close** |
+
+New `just` recipes (allowed; `justfile` is not CI):
+
+```make
+# Every gate CI can run, in the CI order.
+gates: check-fast check-target
+    cargo test --workspace
+    cargo test -p espforge --test panic_budget
+    cargo test -p espforge --test emit_invariants
+    cargo test -p espforge --test golden_projects -- --ignored
+
+# Gates CI cannot run: xtensa + negative/archetype compile.
+gates-slow: gates
+    cargo test -p espforge --test compile_fail -- --ignored
+    cargo test -p espforge --test generated_projects_compile -- --ignored
+    @echo "then: check one esp32s3 generated project by hand"
+```
+
+### 5.1 Golden lifecycle (this is the part the greenfield doc got backwards)
+
+Goldens are **the oracle until Phase F**. They are cheap (byte compare, no cargo),
+they catch everything, and they are auto-updatable:
+
+```sh
+UPDATE_GOLDENS=1 cargo test -p espforge --test golden_projects
+git diff --stat -- espforge/tests/golden   # review every line that moved
+```
+
+Every phase that changes emitted text **must** ship its golden diff in the same
+commit, and that diff must be explainable line by line. A phase that cannot
+explain its golden diff has changed more than it intended.
+
+### 5.2 `emit_invariants.rs` — the assertion suite, built alongside
+
+Parse emitted Rust with `syn::parse_file`, `Cargo.toml` with `toml_edit`,
+`diagram.json` with `serde_json`. Assert structure, not text:
+
+1. `unsafe` token count in `generated.rs` and `main.rs` is **0** (after Phase B).
+2. No `clone_unchecked`, no `registry.peripherals` anywhere in emitted text.
+3. Exactly one `static __<ID>_STORAGE` per bound resource; none duplicated.
+4. `Home` (station) is constructed before each `Client` that names it.
+5. Every deferred factory field appears in its `DeferredInit::init` body.
+6. Embassy devices are `AsyncMutex`; blocking devices are `RefCell`/CS-backed.
+7. `Cargo.extra.toml` merge preserves user keys and restores managed keys.
+8. Every `# devices` element has a corresponding `Self { … }` field.
+9. `diagram.json` part count equals claimed pin count for `wokwi` boards.
+10. `partitions.csv` present iff `<ota>`; offsets monotonic.
+11. `espforge-runtime` features in `Cargo.toml` = exactly the union lowering
+    recorded (`runtime_feature()` per resource/service).
+12. `device!` macro arity/types match the device's `Send`-ness.
+13. No `esp_hal` path outside `main()`'s `init`/`TimerGroup`/`esp_rtos::start`.
+14. Every `{hole}`-derived constructor call in the catalogue parsed cleanly
+    (`syn::parse_str::<Expr>` on each emitted call, not just the whole file).
+15. Diagnostics → exit code mapping is total (corpus test already exists; extend
+    to JSON).
+
+### 5.3 Golden retirement (Phase F) — coverage-proved, not vibes
+
+Delete `tests/golden/` only when **all** hold:
+
+1. `emit_invariants.rs` green: every invariant above.
+2. A new `golden_coverage.rs` (written in Phase E) proves each of the 61 slugs is
+   covered by at least one archetype case **and** at least one invariant, failing
+   otherwise. This is the mechanism that makes deletion safe: coverage is
+   asserted, not assumed.
+3. Gates 5 and 6 have been green on `dev` for one full release cycle *with the
+   invariants also running*.
+4. `equiv.rs` (behavioural compare, 216 lines) is extended to cover the four
+   device shapes (boot/deferred × blocking/embassy).
+
+If (2) cannot reach 61/61 without hand-written cases for each, that is the signal
+that the goldens were doing real work and the gate is not ready — keep them.
+
+---
+
+## 6. Phases
+
+Each phase is one atomic landing with a green gate, a golden diff, and a
+rollback (revert the commit; no phase depends on a half-applied predecessor).
+Estimates are agent sessions in this repo's own vocabulary (its history lands
+phases per session), not calendar weeks.
+
+### Phase 0 — Instrument, no product change (1 session)
+
+1. `just gates` / `just gates-slow` recipes.
+2. `espforge/tests/panic_budget.rs` with the §4 baseline table.
+3. `espforge/tests/emit_invariants.rs` skeleton with invariants 1–7 (they pass
+   today except where marked "after Phase B").
+4. `UPDATE_GOLDENS` procedure documented in `justfile` comment.
+5. Record the four counts (goldens, examples, `esp_hal` sites, panic sites) in
+   this file under "Baseline" so drift is visible.
+
+**Gates:** 1–5 all green, no diff except new test files and `justfile`.
+**Rollback:** revert.
+
+### Phase A — Close the HAL seam (2–3 sessions)
+
+1. `espforge-runtime/src/hw/config.rs` (+ `hw/mod.rs` export): `Frequency`,
+   `SpiMode`, `Level`, `Pull`, `OutputConfig`, `I2cConfig{frequency_hz}`,
+   `SpiConfig{frequency_hz, mode}`, `LedcTimerId`, `pcnt_block`.
+2. Runtime pin constructors take owned pins: `OutputPin::new(pin, level)`,
+   `InputPin::new(pin, pull)`, `Bidirectional::new(pin, pull)`,
+   `OpenDrainPin::new(pin, level, pull)`.
+3. Rewrite the four catalogue `codegen` blocks (`i2c`, `spi`, `ledc`, `pcnt`) and
+   `driver.rs`'s four pin templates to `espforge_runtime::*` only.
+4. `emit/codegen/emit/{bus.rs,logger.rs,device.rs,rust.rs}`: replace the
+   remaining `esp_hal::…` idioms with runtime aliases (UART framing, RMT,
+   TimerGroup entry stays — it is `main()`'s, explicitly allowed).
+5. `boundaries.rs`: add the `esp_hal` declared table for `schema` ({} after this
+   phase) and `emit` (the allowed `rust.rs` entry points only, with counts).
+
+**Gates:** 1–5; golden diff = every `generated.rs` where a constructor call
+changed spelling; target compile (gate 2) proves the runtime API actually exists.
+**Exit test:** `grep -rn esp_hal espforge-schema/src/*.kdl` → 0;
+`grep -rn esp_hal espforge-emit/src/...` → only the declared `rust.rs` sites.
+**Rollback:** revert; no data migrations.
+
+### Phase B — Ownership by value, one atomic change (3–4 sessions)
+
+Spike first (30 min, throwaway crate in `target/`):
+
+```rust
+// does esp-hal's Peripherals allow partial destructuring + field moves?
+let p = esp_hal::init(esp_hal::Config::default());
+let esp_hal::peripherals::Peripherals { GPIO4, I2C0, .. } = p;
+let bus = espforge_runtime::I2cBus::build_in(&S, I2C0, GPIO4, GPIO4, cfg);
+```
+
+If `Peripherals` is `#[non_exhaustive]` or field patterns are refused, stop and
+switch to plan B: `Devices::new(ctx, peripherals)` keeps the struct and moves
+fields individually (`peripherals.GPIO4`) at each construction site — same
+semantics, no destructuring. **Only the emitter's shape changes**, not the
+contract with `ResourceGraph`.
+
+Then, in one commit:
+
+1. `emit/codegen/emit/templates.rs`: delete `registered()`; `{peripheral}` and
+   `{pin:…}` resolve to the local's identifier.
+2. `emit/codegen/emit/{bus.rs,pin.rs}`: same substitution.
+3. `emit/codegen/rust.rs`: remove the `PeripheralRegistry` struct (`:176–180`),
+   `Devices::new(&mut registry)` (`:78`), and the `new(peripherals)` sites
+   (`:522`, `:566`); emit the destructuring line from `ResourceGraph` claims;
+   keep the `TIMG0`/`FROM_CPU_INTR0` moves for `esp_rtos::start` and the
+   `FLASH`/`USB_DEVICE`/`WIFI` special cases (`:423`, `:574–575`,
+   `service.rs:53`) as direct field moves.
+4. `espforge-schema/src/driver.rs` templates: owned pin, no clone.
+5. `espforge-runtime`: every constructor already takes `impl Peripheral`-style
+   owned values; audit signatures for `&mut` leftovers.
+6. Regenerate 61 goldens; the diff is mostly `registry.peripherals.` → `` and
+   `unsafe { … }` → value.
+
+**Gates:** 1–7. Invariants 1–2 now enforced. Gate 5 is the real proof: a
+double-move is a compile error, so a green 61-project build means the emitter's
+claim set is consistent with `esp_hal`'s ownership.
+**Rollback:** revert the single commit; goldens revert with it.
+**Watch:** `esp32s3` embassy + deferred `ili9341` (static-held pins) is the case
+most likely to surface a `Send`/`Sync` problem; run gate 9 on it first.
+
+### Phase C — Panic sweep, non-IR crates (3 sessions)
+
+`espf` (1), `schema` (4), `emit` (33), `core` (49), CLI (1) → 0, driven by the
+ratchet so each commit lowers the table. Order: `emit` before `core` (core calls
+into emit), CLI last (it owns `std::process::exit` legitimately — the rule
+applies to library crates, and the ratchet must not count a deliberate exit).
+
+**Gates:** 1–5, 7. Golden diff expected: none (no text change).
+**Rollback:** per-crate revert; ratchet table moves with it.
+
+### Phase D — Panic sweep, `espforge-elements` (4–6 sessions)
+
+1. `Resource::{require_*, missing}` → `Option` accessors (§4 last bullet).
+2. `lower/`, `devices/recipe.rs`, `peripherals/recipe.rs`, `services/recipe.rs`,
+   `attrs.rs`, `dynamic_attrs.rs`, `pool.rs`, `chips.rs`: every site either
+   becomes `Reported`/`Diagnostic` or is deleted by restructuring.
+3. `registry.rs` tests use `unwrap` legitimately → they are `#[cfg(test)]`, the
+   ratchet ignores them by construction.
+4. Keep the diagnostics corpus byte-identical: this phase must not change a
+   single label. Gate 3's corpus test is the referee.
+
+**Gates:** 1–5, 7. Golden diff: none. **This is the phase most likely to need
+follow-up diagnostics work; budget one extra session for corpus repairs.**
+**Rollback:** per-area revert.
+
+### Phase E — Invariants + coverage matrix, goldens still on (2–3 sessions)
+
+1. Finish `emit_invariants.rs` (15 invariants).
+2. `golden_coverage.rs`: 61/61 slugs mapped to archetype cases + invariants.
+3. Extend `generated_projects_compile.rs` only where coverage demands (the
+   matrix must be *derived* from coverage, not from convenience).
+4. Extend `equiv.rs` to the four device shapes.
+
+**Gates:** 1–8. No product diff.
+**Exit:** the coverage test reports 61/61 with all four artefact classes
+(rust, cargo, wokwi/diagram, partitions) asserted at least once.
+
+### Phase F — Retire the goldens (1 session, decision gate)
+
+Only if §5.3's four conditions hold. Otherwise stop and keep them; the plan is
+still successful without this phase.
+
+### Phase G — Machine output (2 sessions)
+
+`--format json` for `check`, `gen`, `doctor`, `catalog` per §3.5; a
+`espforge/tests/json_schema.rs` asserting shape stability against a checked-in
+snapshot of the schema (not of a project); docs updated.
+
+**Gates:** 1–5, plus a CLI transcript test per command with `--format json`.
+
+### Phase H — Chip catalogue as data (value-gated, 2–3 sessions)
+
+Entry criteria (all): Phases B–D landed, `chips.rs` unchanged since Phase B, and
+`esp-metadata-generated` cross-check test proves the current tables.
+
+1. `espforge-schema/src/chips.kdl`: `chip "esp32c6" { target; arch; wokwi_board;
+   usb_serial_jtag; pins { total, flash, strapping, input_only }; blocks { i2c
+   count, spi instances, uart count, ledc timers/channels/max_duty_bits, pcnt
+   units, rmt tx/rx, has(gpio, wifi, …) } }`.
+2. Loader + `ChipDef` projection so `chips.rs`'s public functions keep their
+   signatures (`caps`, `rmt_caps`, `slot_table`, `has_peripheral`, …) and every
+   existing caller compiles unchanged.
+3. Test: every `chips.kdl` entry agrees with `esp-metadata-generated` for
+   targets/instances that crate knows; disagreements fail.
+4. Delete the hand-written tables from `chips.rs` (795 → ~150 lines of
+   projection), keep `NOT_YET_SUPPORTED`.
+
+**Gates:** 1–5. **Skip criterion:** if the cross-check disagrees on more than
+two chips, keep `chips.rs` and record why — data that is wrong is worse than
+data that is scattered.
+
+### Phase I — Deferred, entry-criteria-gated (2–4 sessions each, not required)
+
+| Item | Entry criteria | Why deferred |
+|---|---|---|
+| `peripheral "<tag>"` in **user** packages (`drivers/*.kdl`) | Phase B+C green; a local fixture package exists in `testing/fixtures/` | The parser exists; the trust boundary (`drivers.lock`, dependency SemVer) must be extended to peripherals, which is a security surface |
+| DST of services (`HttpClient`, `WsClient`, `NtpClient`, `Clock`, `Deferred`, `FilteredLogger`) over virtual clocks + `embedded-hal-mock` | Phase C green | Only services and trait-generic code are host-testable (§1.2); 7 files already have inline tests — start there, not with a new harness |
+| `espforge-ir` rename | never | Constraint 1 makes it a publish-surface problem for a cosmetic win |
+
+---
+
+## 7. Compat and migration
+
+The rewrite changes generated text, so it changes users' `src/generated.rs`,
+`main.rs` and `Cargo.toml`. Because the version cannot move (constraint 1):
+
+1. `espforge gen --out X` over an existing project must be safe: `Cargo.extra.toml`
+   and `src/app.rs` are user-owned and already preserved by the emitter.
+2. Add `espforge check --compat <dir>` (Phase G): regenerates in memory, reports
+   which managed files differ, never writes. This is the upgrade story: users run
+   it, read the diff, run `gen`.
+3. `CHANGELOG.md` gets one section per phase, marked "regenerate required" only
+   where emitted text changed (Phases A, B; not C, D, E).
+4. No public `.espf` syntax changes in this plan. If Phase I's external
+   peripherals land, syntax is additive only.
+5. `espforge-runtime` API changes (Phase A adds, Phase B widens pins to owned)
+   are additive or source-compatible for generated projects; hand-written app
+   code that calls `I2cConfig { frequency: Rate }` would break — so keep the old
+   field as a deprecated free function (`I2cConfig::from_rate`) for one release.
+
+---
+
+## 8. Risk register
+
+| Risk | Likelihood | Impact | Signal | Mitigation |
+|---|---|---|---|---|
+| `esp_hal::Peripherals` cannot be destructured | Low (reserve already moves a field) | High — reworks Phase B | 30-min spike fails | Plan B: field-by-field moves at construction sites |
+| Deferred factory pins are `!Send`/`!Sync` in a `static` on embassy | Medium | Medium | `esp32s3` deferred case fails gate 5/9 | Wrap in the runtime's existing `CriticalSectionRawMutex` wrapper; cover with invariant 5 |
+| Panic sweep changes a diagnostic label | Medium | Medium | corpus test in gate 3 | Phase D rule: no label edits; corpus is the referee |
+| Golden diff becomes unreviewable (823 files) | Medium | Medium | `git diff --stat` > ~400 files in the phase | Split by artefact class; review `main.rs`/`generated.rs` first, `Cargo.toml` last |
+| Invariant suite cannot cover 61/61 → goldens can't be retired | Medium | Low | `golden_coverage.rs` output | Keep goldens; Phase F is optional by design |
+| Phase A runtime API churn breaks hand-written app code | Medium | Medium | user reports; `--compat` output | Deprecated compat fns (§7.5) |
+| Xtensa never verified because it is local-only | High | Medium | an `esp32s3` user hits it | Gate 9 at every phase close, recorded as a line in the phase commit message |
+| Chip catalogue (Phase H) disagrees with `esp-metadata-generated` | Medium | Low | cross-check test | Skip criterion; keep `chips.rs` |
+| Scope creep back into "rewrite `espf`/`schema`/`elements`" | Medium | High | a phase diff touching >50% of a crate it did not target | Phase diffs are auditable by crate; §2.6 lists what is out of bounds |
+
+---
+
+## 9. Definition of done
+
+- [ ] `just gates` green; `just gates-slow` green; one `esp32s3` project checked
+      by hand (gate 9).
+- [ ] `grep -rn esp_hal espforge-schema/src` → 0 (`.rs` and `.kdl`).
+- [ ] `grep -rn clone_unchecked espforge-emit espforge-schema` → 0; emitted
+      `generated.rs`/`main.rs` contain zero `unsafe`.
+- [ ] `panic_budget` table all zeros for `L0`–`L4` (except the CLI's deliberate
+      exit, documented in the table's comment).
+- [ ] `boundaries.rs` enforces the new `esp_hal` tables in `schema`/`emit`.
+- [ ] `emit_invariants.rs` 15/15; `golden_coverage.rs` 61/61 (if Phase F
+      executed, the golden directory is gone and the coverage test stands alone).
+- [ ] `check`, `gen`, `doctor`, `catalog` accept `--format json` with a stable,
+      snapshot-tested schema (§3.5).
+- [ ] `espforge check --compat` exists and the CHANGELOG documents per-phase
+      regeneration.
+- [ ] `AGENTS.md` constraints intact: no version bump, no workflow edit.
+- [ ] This file's Baseline table updated with the post-rewrite counts, and every
+      phase's golden diff summarised in `CHANGELOG.md`.
+
+---
+
+## 10. Effort model
+
+| Phase | Sessions | Cumulative | Long pole |
+|---|---:|---:|---|
+| 0 | 1 | 1 | — |
+| A | 2–3 | 4 | runtime config surface |
+| B | 3–4 | 8 | one atomic 61-golden change |
+| C | 3 | 11 | `core` 49 sites |
+| D | 4–6 | 17 | `elements` 215 sites + corpus |
+| E | 2–3 | 20 | coverage proof |
+| F | 1 | 21 | decision |
+| G | 2 | 23 | JSON schema |
+| H | 2–3 | 26 | data cross-check |
+| I | — | — | gated, not scheduled |
+
+The concerns that are *not* in the estimate, and were the greenfield doc's blind
+spot: gate 5 (compiling 61 projects) is on the critical path for every phase that
+changes emitted text — roughly 15 minutes per iteration, 5–10 iterations per
+phase. Budget the wall-clock, not the diff size.
+
+---
+
+## 11. Open questions (decide before the phase that owns them)
+
+1. **Phase A:** should `espforge_runtime::I2cConfig` carry Hz (`u32`) or a
+   `Frequency` newtype? Recommendation: newtype, so kHz/Hz mistakes are a type
+   error rather than a factor of 1000.
+2. **Phase B:** does `{pin:…}` ever need a *second* move of one pin (SPI `cs`
+   bound to both a raw device and a configured device)? If yes, that is a real
+   double-use the graph currently allows and the compiler will now reject —
+   check the `spi_example` and `ili9341` cases first; the answer may require
+   `ConfiguredSpiDevice` to own the CS pin outright.
+3. **Phase C:** does `espforge-core` returning `anyhow::Error` count as panic
+   freedom? Recommendation: yes for `fetch`/`pipeline`, no for lowering paths,
+   which must return `Diagnostic` (§3.5).
+4. **Phase G:** `--format json` global flag or per-command? Recommendation:
+   per-command with a shared `Output` type, so `espforge --help` stays readable.
+5. **Phase H:** does `doctor` need facts `chips.kdl` cannot express (reset
+   reasons, flash size)? If so, keep those in `chips.rs` and let the catalogue own
+   only the silicon tables it can cross-check.
