@@ -58,15 +58,6 @@ impl espforge_runtime::AsyncDeferredInit for KnobFactory {
         }
     }
 }
-/// Raw ESP32 peripherals, moved out of `esp_hal::peripherals::Peripherals` once at init.
-pub struct PeripheralRegistry {
-    pub peripherals: esp_hal::peripherals::Peripherals,
-}
-impl PeripheralRegistry {
-    pub fn new(peripherals: esp_hal::peripherals::Peripherals) -> Self {
-        Self { peripherals }
-    }
-}
 /// Constructed devices.
 pub struct Devices {
     pub flow: espforge_runtime::AsyncMutex<espforge_runtime::AsyncDeferred<FlowFactory>>,
@@ -78,24 +69,26 @@ impl Devices {
     /// Fallible: a part that does not answer is a named
     /// `DeviceError`, not a panic. The boot site decides whether
     /// to stop there.
+    #[allow(non_snake_case)]
     pub fn new(
-        registry: &mut PeripheralRegistry,
+        GPIO4: esp_hal::peripherals::GPIO4<'static>,
+        GPIO5: esp_hal::peripherals::GPIO5<'static>,
+        GPIO6: esp_hal::peripherals::GPIO6<'static>,
+        PCNT: esp_hal::peripherals::PCNT<'static>,
     ) -> Result<Self, espforge_runtime::DeviceError> {
-        let pcnt0_bus = espforge_runtime::pcnt_block(unsafe {
-            registry.peripherals.PCNT.clone_unchecked()
-        });
+        let pcnt0_bus = espforge_runtime::pcnt_block(PCNT);
         Ok(Self {
             flow: espforge_runtime::AsyncMutex::new(
                 espforge_runtime::AsyncDeferred::new(FlowFactory {
                     endpoint: espforge_runtime::PcntUnit::U0(pcnt0_bus.unit0),
-                    pin_pin: unsafe { registry.peripherals.GPIO4.clone_unchecked() },
+                    pin_pin: GPIO4,
                 }),
             ),
             knob: espforge_runtime::AsyncMutex::new(
                 espforge_runtime::AsyncDeferred::new(KnobFactory {
                     endpoint: espforge_runtime::PcntUnit::U1(pcnt0_bus.unit1),
-                    pin_pin_a: unsafe { registry.peripherals.GPIO5.clone_unchecked() },
-                    pin_pin_b: unsafe { registry.peripherals.GPIO6.clone_unchecked() },
+                    pin_pin_a: GPIO5,
+                    pin_pin_b: GPIO6,
                 }),
             ),
         })

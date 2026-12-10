@@ -61,7 +61,7 @@ pub(super) fn emit_pins(device: &PinsDevice, board: &Board, cx: &mut EmitCx) {
                         .find(|(pin_name, _)| pin_name == name)
                         .map(|(_, claim)| claim.pin().0)
                         .unwrap_or_else(|| panic!("deferred device `<{tag}>` has no pin `{name}`"));
-                    let raw = super::bus::gpio(pin);
+                    let raw = super::bus::gpio(cx, pin);
                     let gpio = format_ident!("GPIO{}", pin);
                     let peripheral_ty = quote! { esp_hal::peripherals::#gpio<'static> };
                     let field_ty = if *optional {
@@ -163,6 +163,7 @@ pub(super) fn emit_pins(device: &PinsDevice, board: &Board, cx: &mut EmitCx) {
         return;
     }
 
+    claim_pins(cx, driver);
     let steps = driver.steps.as_slice();
     let constructed = quote! { #new(#(#args),*) #check };
     let value = if steps.is_empty() {
@@ -193,6 +194,17 @@ pub(super) fn emit_pins(device: &PinsDevice, board: &Board, cx: &mut EmitCx) {
         cx.device_init(quote! {
             #name: #value,
         });
+    }
+}
+
+/// Record the `Peripherals` fields a boot-time driver's arguments name.
+///
+/// A recipe's pin slots render as bare `GPIO<n>` locals (the schema's
+/// `pin_template`), so every pin the recipe declares is a `Peripherals` field
+/// moved into `Devices::new`, exactly like a bus's.
+fn claim_pins(cx: &mut EmitCx, driver: &Driver) {
+    for (_, claim) in &driver.pins {
+        cx.claim(&format!("GPIO{}", claim.pin().0));
     }
 }
 
@@ -303,7 +315,7 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, cx: &mut EmitCx) {
                         .find(|(pin_name, _)| pin_name == name)
                         .map(|(_, claim)| claim.pin().0)
                         .unwrap_or_else(|| panic!("deferred device `<{tag}>` has no pin `{name}`"));
-                    let raw = super::bus::gpio(pin);
+                    let raw = super::bus::gpio(cx, pin);
                     let gpio = format_ident!("GPIO{}", pin);
                     let peripheral_ty = quote! { esp_hal::peripherals::#gpio<'static> };
                     let field_ty = if *optional {
@@ -458,6 +470,9 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, cx: &mut EmitCx) {
         }
         return;
     }
+
+    // A boot-time bus device names its control lines as bare `GPIO<n>` locals.
+    claim_pins(cx, driver);
 
     // A `then` step runs on the value the constructor returned, so the
     // device becomes a local in the prelude. A recipe with no steps keeps

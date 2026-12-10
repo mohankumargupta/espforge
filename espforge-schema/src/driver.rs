@@ -3196,25 +3196,25 @@ fn resolve_pin<'a>(pins: &'a [PinDecl], placeholder: &str) -> Option<&'a str> {
 /// A line the app only writes is an `Output`; a line it reads — an interrupt,
 /// a data-ready flag, an e-paper BUSY — is an `Input` with its pull; a line it
 /// does both on — a one-wire data pin — is a `Bidirectional` (a `Flex` the
-/// runtime type switches). The pin is moved out of the registry the same way in
-/// every case: the resource graph has already claimed it, which is what makes
-/// the `clone_unchecked` sound.
+/// runtime type switches). The pin is a `GPIO<n>` local `Devices::new` took
+/// from `Peripherals` by value: the resource graph has already claimed it, and
+/// the move is what keeps a second owner from existing.
 fn pin_template(direction: PinDirection, level: Level, pull: Pull) -> String {
     match direction {
         PinDirection::Output => format!(
-            "espforge_runtime::output_pin(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, espforge_runtime::Level::{})",
+            "espforge_runtime::output_pin(GPIO{{n}}, espforge_runtime::Level::{})",
             level.word()
         ),
         PinDirection::Input => format!(
-            "espforge_runtime::input_pin(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, espforge_runtime::Pull::{})",
+            "espforge_runtime::input_pin(GPIO{{n}}, espforge_runtime::Pull::{})",
             pull.word()
         ),
         PinDirection::Bidirectional => format!(
-            "espforge_runtime::Bidirectional::new(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, espforge_runtime::Pull::{})",
+            "espforge_runtime::Bidirectional::new(GPIO{{n}}, espforge_runtime::Pull::{})",
             pull.word()
         ),
         PinDirection::OpenDrain => format!(
-            "espforge_runtime::OpenDrainPin::new(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, espforge_runtime::Level::{}, espforge_runtime::Pull::{})",
+            "espforge_runtime::OpenDrainPin::new(GPIO{{n}}, espforge_runtime::Level::{}, espforge_runtime::Pull::{})",
             level.word(),
             pull.word()
         ),

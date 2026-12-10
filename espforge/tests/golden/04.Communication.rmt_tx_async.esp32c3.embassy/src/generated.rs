@@ -1,13 +1,4 @@
 #![allow(dead_code, unused_variables)]
-/// Raw ESP32 peripherals, moved out of `esp_hal::peripherals::Peripherals` once at init.
-pub struct PeripheralRegistry {
-    pub peripherals: esp_hal::peripherals::Peripherals,
-}
-impl PeripheralRegistry {
-    pub fn new(peripherals: esp_hal::peripherals::Peripherals) -> Self {
-        Self { peripherals }
-    }
-}
 /// Constructed devices.
 pub struct Devices {
     pub uart1: espforge_runtime::UartDevice<espforge_runtime::Async>,
@@ -19,20 +10,25 @@ impl Devices {
     /// Fallible: a part that does not answer is a named
     /// `DeviceError`, not a panic. The boot site decides whether
     /// to stop there.
+    #[allow(non_snake_case)]
     pub fn new(
-        registry: &mut PeripheralRegistry,
+        GPIO4: esp_hal::peripherals::GPIO4<'static>,
+        GPIO5: esp_hal::peripherals::GPIO5<'static>,
+        GPIO6: esp_hal::peripherals::GPIO6<'static>,
+        RMT: esp_hal::peripherals::RMT<'static>,
+        UART1: esp_hal::peripherals::UART1<'static>,
     ) -> Result<Self, espforge_runtime::DeviceError> {
         let rmt0_bus = espforge_runtime::Rmt::new(
-                unsafe { registry.peripherals.RMT.clone_unchecked() },
+                RMT,
                 espforge_runtime::Frequency::from_khz(80000),
             )
             .expect("RMT configuration failed")
             .into_async();
         Ok(Self {
             uart1: espforge_runtime::UartDevice::build(
-                    unsafe { registry.peripherals.UART1.clone_unchecked() },
-                    unsafe { registry.peripherals.GPIO6.clone_unchecked() },
-                    unsafe { registry.peripherals.GPIO5.clone_unchecked() },
+                    UART1,
+                    GPIO6,
+                    GPIO5,
                     espforge_runtime::UartConfig {
                         baudrate: 115200,
                         data_bits: espforge_runtime::DataBits::_8,
@@ -51,9 +47,7 @@ impl Devices {
                                 .with_idle_output_level(espforge_runtime::Level::High),
                         )
                         .expect("RMT TX channel configuration failed")
-                        .with_pin(unsafe {
-                            registry.peripherals.GPIO4.clone_unchecked()
-                        }),
+                        .with_pin(GPIO4),
                     80000,
                     1,
                 ),

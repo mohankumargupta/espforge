@@ -62,6 +62,18 @@ fn generated(parts: &EmitParts, meta: &Meta) -> Result<String> {
             pub struct Devices {}
         }
     } else {
+        // The handles are parameters, not a registry: `main()` destructures
+        // `Peripherals` once and passes each claimed field by value, so a
+        // second build (or a double claim) is `error[E0382]`, not a runtime
+        // hazard.
+        let params: Vec<TokenStream> = parts
+            .claims
+            .iter()
+            .map(|name| {
+                let handle = format_ident!("{name}");
+                quote::quote! { #handle: esp_hal::peripherals::#handle<'static>, }
+            })
+            .collect();
         quote::quote! {
             #[doc = " Constructed devices."]
             pub struct Devices {
@@ -74,8 +86,9 @@ fn generated(parts: &EmitParts, meta: &Meta) -> Result<String> {
                 /// Fallible: a part that does not answer is a named
                 /// `DeviceError`, not a panic. The boot site decides whether
                 /// to stop there.
+                #[allow(non_snake_case)]
                 pub fn new(
-                    registry: &mut PeripheralRegistry,
+                    #(#params)*
                 ) -> Result<Self, espforge_runtime::DeviceError> {
                     #(#device_prelude)*
                     Ok(Self {
@@ -171,17 +184,6 @@ fn generated(parts: &EmitParts, meta: &Meta) -> Result<String> {
         #ota_storage
 
         #logger
-
-        #[doc = " Raw ESP32 peripherals, moved out of `esp_hal::peripherals::Peripherals` once at init."]
-        pub struct PeripheralRegistry {
-            pub peripherals: esp_hal::peripherals::Peripherals,
-        }
-
-        impl PeripheralRegistry {
-            pub fn new(peripherals: esp_hal::peripherals::Peripherals) -> Self {
-                Self { peripherals }
-            }
-        }
 
         #(#reserved_types)*
 
@@ -340,7 +342,7 @@ fn lib(meta: &Meta, has_devices: bool, reserves: &[ReserveDecl]) -> Result<Strin
 
         pub mod app;
 
-        pub use generated::{Devices, PeripheralRegistry, Services};
+        pub use generated::{Devices, Services};
 
         #[doc = " The whole context the app receives."]
         pub struct Context {
@@ -420,7 +422,7 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
                 quote::quote! {
                     let ota = match espforge_runtime::Ota::new_in(
                         &__OTA_STORAGE,
-                        registry.peripherals.FLASH,
+                        FLASH,
                         #rollback,
                     ) {
                         Ok(ota) => ota,
@@ -440,11 +442,16 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
 
     // The empty `Devices {}` keeps the helloworld golden byte-identical; a
     // declared device gets the constructor, which builds its buses itself.
+    let handles: Vec<proc_macro2::Ident> = parts
+        .claims
+        .iter()
+        .map(|name| format_ident!("{name}"))
+        .collect();
     let devices = if parts.device_fields.is_empty() {
         quote::quote! { let devices = Devices {}; }
     } else {
         quote::quote! {
-            let devices = match Devices::new(&mut registry) {
+            let devices = match Devices::new(#(#handles),*) {
                 Ok(devices) => devices,
                 Err(error) => {
                     logger.error(format_args!("{}", error));
@@ -456,10 +463,9 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
         }
     };
 
-    // `<reserve>` moves its handles out of the registry after `Devices::new`
-    // has finished borrowing it, and before the embassy scheduler takes its
-    // own timer. Each is a partial move of `registry.peripherals`; the boot
-    // code still reads the remaining fields one by one.
+    // `<reserve>` moves its handles out of `Peripherals` in `main()`, before
+    // the embassy scheduler takes its own timer: each is one destructured
+    // local, moved exactly once into the app's `Reserved*` struct.
     let reserve_inits: Vec<TokenStream> = parts
         .reserves
         .iter()
@@ -469,7 +475,7 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
             let fields: Vec<TokenStream> = reserved_fields(reserve)
                 .into_iter()
                 .map(|(field, handle)| {
-                    quote::quote! { #field: registry.peripherals.#handle, }
+                    quote::quote! { #field: #handle, }
                 })
                 .collect();
             quote::quote! {
@@ -502,13 +508,51 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
         quote::quote! { let services = Services::new(); }
     };
 
+    // `Peripherals` is consumed by value. `Devices::new` takes the handles it
+    // builds from as parameters; `main()` moves the radio, the OTA flash and
+    // the scheduler's timer itself. One destructuring line, generated from
+    // what the board actually names, is what makes a double move
+    // `error[E0382]` instead of an `unsafe` clone.
+    let mut moved: std::collections::BTreeSet<String> = parts.boot.iter().cloned().collect();
+    if !parts.device_fields.is_empty() {
+        moved.extend(parts.claims.iter().cloned());
+    }
+    if meta.runtime == Runtime::Embassy {
+        moved.insert("TIMG0".to_string());
+        moved.insert("FROM_CPU_INTR0".to_string());
+    }
+    if meta.ota.is_some() {
+        moved.insert("FLASH".to_string());
+    }
+    for reserve in &parts.reserves {
+        for (_, handle) in reserved_fields(reserve) {
+            moved.insert(handle.to_string());
+        }
+    }
+    let moved: Vec<proc_macro2::Ident> = moved.iter().map(|name| format_ident!("{name}")).collect();
+    // Nothing to move (a blocking project with no devices, services or
+    // reserves) still calls `init` for its side effects.
+    let (init, split) = if moved.is_empty() {
+        (
+            quote::quote! { let _peripherals = esp_hal::init(esp_hal::Config::default()); },
+            quote::quote! {},
+        )
+    } else {
+        (
+            quote::quote! { let peripherals = esp_hal::init(esp_hal::Config::default()); },
+            quote::quote! {
+                let esp_hal::peripherals::Peripherals { #(#moved,)* .. } = peripherals;
+            },
+        )
+    };
+
     let tokens = match meta.runtime {
         Runtime::Blocking => quote::quote! {
             #![no_std]
             #![no_main]
 
             use esp_backtrace as _;
-            use #crate_name::{app, Context, Devices, PeripheralRegistry, CTX};
+            use #crate_name::{app, Context, Devices, CTX};
             use #crate_name::Services;
             #ota_import
 
@@ -517,9 +561,8 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
                 #logger_init
                 esp_println::print!("\x1b[20h");
                 esp_bootloader_esp_idf::esp_app_desc!();
-                let peripherals = esp_hal::init(esp_hal::Config::default());
-                #[allow(unused_mut)]
-                let mut registry = PeripheralRegistry::new(peripherals);
+                #init
+                #split
 
                 let logger = espforge_runtime::Logger::new();
                 let delay = espforge_runtime::Delay::new();
@@ -551,7 +594,7 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
             use embassy_executor::Spawner;
             use esp_backtrace as _;
             use esp_hal::timer::timg::TimerGroup;
-            use #crate_name::{app, Context, Devices, PeripheralRegistry, CTX};
+            use #crate_name::{app, Context, Devices, CTX};
             use #crate_name::Services;
             #ota_import
 
@@ -560,10 +603,9 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
                 #logger_init
                 esp_println::print!("\x1b[20h");
                 esp_bootloader_esp_idf::esp_app_desc!();
-                let peripherals = esp_hal::init(esp_hal::Config::default());
+                #init
                 #heap
-                #[allow(unused_mut)]
-                let mut registry = PeripheralRegistry::new(peripherals);
+                #split
 
                 let logger = espforge_runtime::Logger::new();
                 let delay = espforge_runtime::Delay::new();
@@ -571,8 +613,8 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
                 #devices
                 #(#reserve_inits)*
 
-                let timg0 = TimerGroup::new(registry.peripherals.TIMG0);
-                esp_rtos::start(timg0.timer0, registry.peripherals.FROM_CPU_INTR0);
+                let timg0 = TimerGroup::new(TIMG0);
+                esp_rtos::start(timg0.timer0, FROM_CPU_INTR0);
 
                 #services
 
@@ -889,11 +931,10 @@ mod tests {
             text.contains("pub red_led: espforge_runtime::Led,"),
             "{text}"
         );
-        assert!(
-            text.contains("unsafe { registry.peripherals.GPIO18.clone_unchecked() }"),
-            "{text}"
-        );
-        assert!(text.contains("false,"), "{text}");
+        // The pin is a `Peripherals` field taken by value, not a clone.
+        assert!(text.contains("GPIO18:"), "{text}");
+        assert!(text.contains("Led::new(GPIO18, false)"), "{text}");
+        assert!(!text.contains("clone_unchecked"), "{text}");
     }
 
     /// A `<reserve>` gives the app raw handles: one generated struct, one
@@ -927,7 +968,7 @@ mod tests {
 
         let boot = main(&board, &parts, &case.meta, &case.opts).unwrap();
         assert!(boot.contains("let audio = "), "{boot}");
-        assert!(boot.contains("i2s0: registry.peripherals.I2S0,"), "{boot}");
+        assert!(boot.contains("i2s0: I2S0,"), "{boot}");
         assert!(!boot.contains("clone_unchecked"), "{boot}");
 
         let root = lib(&case.meta, false, &parts.reserves).unwrap();
@@ -1418,7 +1459,7 @@ mod tests {
         assert!(!text.contains("components.oled_bus"), "{text}");
 
         let boot = main(&board, &parts, &case.meta, &case.opts).unwrap();
-        assert!(boot.contains("match Devices::new(&mut registry)"), "{boot}");
+        assert!(boot.contains("match Devices::new("), "{boot}");
         // There is no `Components` struct any more.
         assert!(!boot.contains("Components"), "{boot}");
         // Drawing needs `&mut`, so the accessor hands one out.
@@ -1616,7 +1657,7 @@ mod tests {
 
         // Every device is built inside `Devices::new`.
         let boot = main(&board, &parts, &case.meta, &case.opts).unwrap();
-        assert!(boot.contains("match Devices::new(&mut registry)"), "{boot}");
+        assert!(boot.contains("match Devices::new("), "{boot}");
         assert!(!boot.contains("Components"), "{boot}");
     }
 
@@ -1851,8 +1892,7 @@ mod tests {
 
     /// The heap line, spelled exactly as the legacy `wifi_station` golden has
     /// it, in the position it has there: the radio allocates, and the
-    /// allocator must exist before `PeripheralRegistry::new` takes the
-    /// peripherals apart.
+    /// allocator must exist before `main()` takes the peripherals apart.
     #[test]
     fn wifi_installs_the_heap_the_radio_needs() {
         let case = case("esp32c3", Runtime::Embassy, true, &[], &["wifi"]);
@@ -1864,8 +1904,8 @@ mod tests {
         );
         let init = text.find("esp_hal::init(").unwrap();
         let heap = text.find("heap_allocator!").unwrap();
-        let registry = text.find("PeripheralRegistry::new(").unwrap();
-        assert!(init < heap && heap < registry, "{text}");
+        let split = text.find("Peripherals {").unwrap();
+        assert!(init < heap && heap < split, "{text}");
     }
 
     #[test]

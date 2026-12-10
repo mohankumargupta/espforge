@@ -140,7 +140,9 @@ then clones its peripheral out of that reference with `clone_unchecked`, and
 Production sites only (`espforge/tests/panic_budget.rs` is the counter; test
 code and `test_support.rs` are excluded). Concentrated in `espforge-elements`
 (45), then `emit` (26), `schema` (5); `core` is already at 0 — its 49 grep hits
-were all inline unit tests.
+were all inline unit tests. Phase B added two `emit` sites (the `shared_*`
+template renders), so the table now reads 80 and `emit` 28; Phase C removes
+them with the rest.
 The `Resource::require_pin` / `require_number` family is the paradigm case: it
 `debug_assert!`s and then `panic!`s under the comment "a missing one is an
 internal bug, not a user error". That is a true statement and still not a
@@ -276,30 +278,32 @@ with `{peripheral}` = the moved local (`I2C0`), never a field expression.
 
 ### 3.4 Ownership by value
 
-Target shape of the emitted `main()` + `generated.rs`:
+Landed shape of the emitted `main()` + `generated.rs` (see Phase B for why
+`Devices::new` takes the claimed handles instead of the whole `Peripherals`):
 
 ```rust
 // main.rs
-let config = esp_hal::Config::default();
-let peripherals = esp_hal::init(config);
-// … logger, timer group, rtos as today …
-let ctx = Context { /* … */ };
-let mut devices = Devices::new(&ctx, peripherals);   // by value
+let peripherals = esp_hal::init(esp_hal::Config::default());
+let esp_hal::peripherals::Peripherals { GPIO7, GPIO8, GPIO9, LEDC, SPI2, TIMG0, FROM_CPU_INTR0, .. } = peripherals;
+// … logger, timer group, rtos …
+let devices = Devices::new(GPIO7, GPIO8, GPIO9, SPI2)?;
 ```
 
 ```rust
 // generated.rs
 impl Devices {
-    pub fn new(ctx: &Context, peripherals: esp_hal::peripherals::Peripherals) -> Self {
-        // one destructuring line, generated from ResourceGraph claims
-        let esp_hal::peripherals::Peripherals { GPIO18, GPIO7, I2C0, SPI2, .. } = peripherals;
-
-        static __I2C0_STORAGE: espforge_runtime::I2cBusStorage = …;
-        let i2c0_bus = espforge_runtime::I2cBus::build_in(&__I2C0_STORAGE, I2C0, GPIO6, GPIO7, cfg)
+    #[allow(non_snake_case)]
+    pub fn new(
+        GPIO7: esp_hal::peripherals::GPIO7<'static>,
+        GPIO8: esp_hal::peripherals::GPIO8<'static>,
+        GPIO9: esp_hal::peripherals::GPIO9<'static>,
+        SPI2: esp_hal::peripherals::SPI2<'static>,
+    ) -> Result<Self, espforge_runtime::DeviceError> {
+        static __SPI2_STORAGE: espforge_runtime::SpiBusStorage = …;
+        let spi2_bus = espforge_runtime::SpiBus::build_in(&__SPI2_STORAGE, SPI2, GPIO8, GPIO7, cfg)
             .expect("…");
-        let red_led = espforge_runtime::OutputPin::new(GPIO18, ctx, espforge_runtime::Level::High);
         let tft = TftFactory { sclk: SPI2, mosi: GPIO7, cs: GPIO9, /* … */ };  // deferred: raw values
-        Self { red_led, tft, /* … */ }
+        Self { tft, /* … */ }
     }
 }
 ```
@@ -309,7 +313,9 @@ Design decisions, with their reasons:
 - **No `PeripheralRegistry`, no `take()` method.** Rust has no safe field
   projection over a heterogeneous struct, so a `take()` would need a macro over
   40 names or `unsafe`. Destructuring expresses "these values are moved here,
-  exactly once" in the language.
+  exactly once" in the language. The claim set is collected **at render time**
+  (the same pass that emits `{peripheral}`/`{pin:…}`), so the destructuring
+  line and the bodies that name those locals cannot drift apart.
 - **No `Option<GPIO4>` wrappers.** They would change `esp-hal`'s own types and
   infect every runtime constructor signature.
 - **Deferred factories hold `esp_hal::peripherals::GPIO4<'static>` directly** —
@@ -570,50 +576,70 @@ value), so doing them now would mean regenerating every golden twice for no
 behavioural gain. The naming seam is what makes that move mechanical.
 **Rollback:** revert; no data migrations.
 
-### Phase B — Ownership by value, one atomic change (3–4 sessions)
+### Phase B — Ownership by value, one atomic change (landed)
 
-Spike first (30 min, throwaway crate in `target/`):
+The spike answered the first question: `esp-hal` 1.2.2's `Peripherals` is
+`#[non_exhaustive]` but its fields are `pub`, so `let Peripherals { GPIO4, .. } = p`
+compiles from another crate. Plan B (field-by-field moves) was not needed.
 
-```rust
-// does esp-hal's Peripherals allow partial destructuring + field moves?
-let p = esp_hal::init(esp_hal::Config::default());
-let esp_hal::peripherals::Peripherals { GPIO4, I2C0, .. } = p;
-let bus = espforge_runtime::I2cBus::build_in(&S, I2C0, GPIO4, GPIO4, cfg);
-```
+The landing differs from the first sketch in one place, forced by `esp-rtos`
+and the services: `main()` must keep `TIMG0`/`FROM_CPU_INTR0` (scheduler),
+`WIFI` (radio start), `FLASH` (OTA) and every `<reserve>` handle. A
+`Peripherals` moved wholesale into `Devices::new` would be gone before those
+moves. So:
 
-If `Peripherals` is `#[non_exhaustive]` or field patterns are refused, stop and
-switch to plan B: `Devices::new(ctx, peripherals)` keeps the struct and moves
-fields individually (`peripherals.GPIO4`) at each construction site — same
-semantics, no destructuring. **Only the emitter's shape changes**, not the
-contract with `ResourceGraph`.
+- `main()` destructures `Peripherals` **once**, into the union of the device
+  claims and the boot handles above.
+- `Devices::new` takes the device claims as **parameters** (one per claimed
+  field, `GPIO18: esp_hal::peripherals::GPIO18<'static>`), and `main()` passes
+  the destructured locals. Signature and call site are generated from the same
+  list, so they cannot disagree.
+- Claims are collected **at render time** — `{peripheral}`/`{pin:…}` holes and
+  the driver recipes' `GPIO<n>` slots — not re-derived from `ResourceGraph`.
+  That is what keeps the destructuring line and the emitted bodies in sync.
 
-Then, in one commit:
+What landed:
 
-1. `emit/codegen/emit/templates.rs`: delete `registered()`; `{peripheral}` and
-   `{pin:…}` resolve to the local's identifier.
-2. `emit/codegen/emit/{bus.rs,pin.rs}`: same substitution.
-3. `emit/codegen/rust.rs`: remove the `PeripheralRegistry` struct (`:176–180`),
-   `Devices::new(&mut registry)` (`:78`), and the `new(peripherals)` sites
-   (`:522`, `:566`); emit the destructuring line from `ResourceGraph` claims;
-   keep the `TIMG0`/`FROM_CPU_INTR0` moves for `esp_rtos::start` and the
-   `FLASH`/`USB_DEVICE`/`WIFI` special cases (`:423`, `:574–575`,
-   `service.rs:53`) as direct field moves.
-4. `espforge-schema/src/driver.rs` templates: owned pin, no clone.
-5. `espforge-runtime`: every constructor already takes `impl Peripheral`-style
-   owned values; audit signatures for `&mut` leftovers.
-6. Regenerate 61 goldens; the diff is mostly `registry.peripherals.` → `` and
-   `unsafe { … }` → value.
+1. `emit/templates.rs`: `registered()` deleted; the holes render the local's
+   identifier and record it in the claim set (`fill` now takes `FnMut`).
+2. `emit/{bus,pin,raw,device}.rs`: same substitution. `device.rs` also claims
+   the `driver.pins` a boot-time recipe names, because `pin_template` now emits
+   bare `GPIO<n>`.
+3. `emit/rust.rs`: `PeripheralRegistry` deleted; `Devices::new` takes the
+   claimed handles; `main()` emits the destructuring line (or
+   `let _peripherals = esp_hal::init(..)` for a project that moves nothing);
+   `FLASH`, `TIMG0`, `FROM_CPU_INTR0`, `WIFI` and reserve handles are bare
+   locals; `lib.rs` re-exports `{Devices, Services}` only.
+4. `espforge-schema/src/driver.rs`: `pin_template` moved to owned pins.
+5. **A soundness bug the gate found.** `pwm_fade`'s two `<ledc>` timers each
+   called `Ledc::new(LEDC)` on a clone: two controllers over one block, hidden
+   by `clone_unchecked`. By-value ownership turns it into `E0382`. Fixed with a
+   class-generic codegen seam: `shared_storage` and `shared_prelude` templates
+   (`peripheral.rs`), rendered once per project and deduplicated by rendered
+   text. LEDC now has one `LedcControllerStorage` and one
+   `ledc_controller(&storage, LEDC)`; each timer borrows the `&'static Ledc`,
+   and `LedcTimerStorage` holds only its timer.
+6. `espforge-runtime/src/hw/ledc.rs`: `LedcControllerStorage`,
+   `ledc_controller()`, `LedcTimer::build_in(storage, ledc, number, config)`.
+   This is the one non-additive runtime change in the phase; the only in-tree
+   consumers are generated projects, which are regenerated.
 
-**Gates:** 1–7. Invariants 1–2 now enforced. Gate 5 is the real proof: a
-double-move is a compile error, so a green 61-project build means the emitter's
-claim set is consistent with `esp_hal`'s ownership.
+**Diff:** 199 files, +1260/−1440 (183 of them golden files: 61 cells ×
+`generated.rs`, `main.rs`, `lib.rs`). Every `registry.peripherals.` and every
+`unsafe { … }` is gone from the goldens; invariants 1–2 now assert 0. LED, I2C,
+SPI, UART, RMT, PCNT, PWM and every deferred factory compile from their
+`Peripherals` parameters.
+**Gates:** 1–7 green, including the 61-project riscv compile gate (248 s).
+Gate 9 (`esp32s3`/xtensa) not run: no Xtensa toolchain installed.
+**Panic budget:** `espforge-emit` 26 → 28. The two new sites are the
+`shared_*` renders, which are internal-bug panics until Phase C's `E13xx`;
+they are recorded in `panic_budget.rs`, not silently absorbed.
 **Rollback:** revert the single commit; goldens revert with it.
-**Watch:** `esp32s3` embassy + deferred `ili9341` (static-held pins) is the case
-most likely to surface a `Send`/`Sync` problem; run gate 9 on it first.
 
 ### Phase C — Panic sweep, non-IR crates (3 sessions)
 
-`espf` (1), `schema` (5), `emit` (26), CLI (1) → 0, driven by the ratchet so
+`espf` (1), `schema` (5), `emit` (28, two of them Phase B's `shared_*`
+renders), CLI (1) → 0, driven by the ratchet so
 each commit lowers the table. `espforge-core` is already at 0 (its matches were
 all inline tests), so this phase is shorter than the greenfield doc assumed.
 Order: `schema` templates before `emit` (the emitter renders them), CLI last (it
@@ -710,10 +736,12 @@ The rewrite changes generated text, so it changes users' `src/generated.rs`,
    peripherals land, syntax is additive only.
 5. `espforge-runtime` API changes are additive in Phase A (re-exports and two
    free functions; no field changes), so a hand-written app keeps compiling.
-   Phase B widens pins to owned values and changes `I2cConfig`/`SpiConfig`
-   fields; if source compatibility there matters, keep a deprecated
-   `I2cConfig::from_rate` for one release. Measure interest first: the runtime's
-   only consumers in-tree are generated projects, which are regenerated.
+   Phase B changes one signature: `LedcTimer::build_in` now takes the shared
+   `&'static Ledc` instead of the raw `LEDC`, and `LedcTimerStorage` holds only
+   its timer. That is a breaking change for hand-written PWM code; the only
+   in-tree consumers are generated projects, which are regenerated. If it
+   matters outside, keep a deprecated `build_in` that takes `LEDC` and builds a
+   private controller for one release.
 
 ---
 
@@ -779,16 +807,16 @@ phase. Budget the wall-clock, not the diff size.
 
 ## 11. Open questions (decide before the phase that owns them)
 
-1. **Phase A (resolved, revisited for B):** `I2cConfig` keeps
-   `frequency: Frequency` (a `Rate` alias) for now. A `u32`-Hz newtype would
-   reject `from_khz`/`from_hz` mistakes at the type level but needs a fallible
-   or panicking conversion inside the runtime; in Phase B, decide it together
-   with the owned-pin shape so the golden churn happens once.
-2. **Phase B:** does `{pin:…}` ever need a *second* move of one pin (SPI `cs`
-   bound to both a raw device and a configured device)? If yes, that is a real
-   double-use the graph currently allows and the compiler will now reject —
-   check the `spi_example` and `ili9341` cases first; the answer may require
-   `ConfiguredSpiDevice` to own the CS pin outright.
+1. **Phase A/B (resolved):** `I2cConfig` keeps `frequency: Frequency` (a
+   `Rate` alias), and pins stay owned values passed to the free functions
+   `output_pin`/`input_pin`. A `u32`-Hz newtype and `OutputPin::new` would
+   change public value shapes for no behavioural gain, and Phase B's goldens
+   already prove the owned-pin shape works. Revisit only if a user-facing
+   mistake shows up that the type system could have caught.
+2. **Phase B (resolved):** no `{pin:…}` needs a second move. SPI `cs` is
+   claimed once per bus and rendered once, into `ConfiguredSpiDevice::new`;
+   `spi_example` and `ili9341` both compile from a single `GPIO9` parameter.
+   The 61-project gate is the evidence: a second move would be `E0382`.
 3. **Phase C:** does `espforge-core` returning `anyhow::Error` count as panic
    freedom? Recommendation: yes for `fetch`/`pipeline`, no for lowering paths,
    which must return `Diagnostic` (§3.5).

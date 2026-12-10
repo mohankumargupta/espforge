@@ -1,13 +1,4 @@
 #![allow(dead_code, unused_variables)]
-/// Raw ESP32 peripherals, moved out of `esp_hal::peripherals::Peripherals` once at init.
-pub struct PeripheralRegistry {
-    pub peripherals: esp_hal::peripherals::Peripherals,
-}
-impl PeripheralRegistry {
-    pub fn new(peripherals: esp_hal::peripherals::Peripherals) -> Self {
-        Self { peripherals }
-    }
-}
 /// Constructed devices.
 pub struct Devices {
     pub strip: espforge_drivers::Ws2812Rmt,
@@ -18,11 +9,13 @@ impl Devices {
     /// Fallible: a part that does not answer is a named
     /// `DeviceError`, not a panic. The boot site decides whether
     /// to stop there.
+    #[allow(non_snake_case)]
     pub fn new(
-        registry: &mut PeripheralRegistry,
+        GPIO8: esp_hal::peripherals::GPIO8<'static>,
+        RMT: esp_hal::peripherals::RMT<'static>,
     ) -> Result<Self, espforge_runtime::DeviceError> {
         let rmt0_bus = espforge_runtime::Rmt::new(
-                unsafe { registry.peripherals.RMT.clone_unchecked() },
+                RMT,
                 espforge_runtime::Frequency::from_khz(80000),
             )
             .expect("RMT configuration failed");
@@ -37,9 +30,7 @@ impl Devices {
                                     .with_idle_output_level(espforge_runtime::Level::Low),
                             )
                             .expect("RMT TX channel configuration failed")
-                            .with_pin(unsafe {
-                                registry.peripherals.GPIO8.clone_unchecked()
-                            }),
+                            .with_pin(GPIO8),
                         80000,
                         1,
                     ),

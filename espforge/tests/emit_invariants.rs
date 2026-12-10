@@ -91,40 +91,34 @@ fn count_all(needle: &str) -> usize {
         .sum()
 }
 
-// Invariant 1. Phase B closes the HAL seam; after that this is 0 and the
-// constant is deleted in favour of `assert_eq!(count_all("unsafe"), 0)`.
-const UNSAFE: usize = 154;
-
-// Invariant 2. The `PeripheralRegistry` funnel: raw `esp_hal` instances are
-// cloned out with `unsafe`. Phase B moves them into the runtime by value.
-const CLONE_UNCHECKED: usize = 154;
-const REGISTRY_PERIPHERALS: usize = 238;
-
+// Invariant 1. The HAL seam is closed: emitted code takes every peripheral by
+// value, so no `unsafe` token survives in what a project compiles.
 #[test]
 fn emitted_code_carries_no_unsafe_tokens() {
     let found = count_all("unsafe");
     assert_eq!(
-        found, UNSAFE,
-        "`unsafe` in emitted code moved: {found} vs {UNSAFE}. More is Phase B \
-         regressing; fewer must be banked here, and Phase B's target is 0."
+        found, 0,
+        "`unsafe` in emitted code: {found}. Peripherals move by value; a clone \
+         or a steal here is an ownership regression."
     );
 }
 
+// Invariant 2. There is no registry funnel left: no `PeripheralRegistry`, no
+// `registry.peripherals` field access, no `clone_unchecked`.
 #[test]
 fn emitted_code_does_not_clone_raw_peripherals() {
-    let cloned = count_all("clone_unchecked");
-    assert_eq!(
-        cloned, CLONE_UNCHECKED,
-        "`clone_unchecked` in emitted code moved: {cloned} vs \
-         {CLONE_UNCHECKED}. Phase B removes all of them."
-    );
-    let registry = count_all("registry.peripherals");
-    assert_eq!(
-        registry, REGISTRY_PERIPHERALS,
-        "`registry.peripherals` in emitted code moved: {registry} vs \
-         {REGISTRY_PERIPHERALS}. The boot site keeps a few; device \
-         construction must not grow any."
-    );
+    for needle in [
+        "clone_unchecked",
+        "registry.peripherals",
+        "PeripheralRegistry",
+    ] {
+        let found = count_all(needle);
+        assert_eq!(
+            found, 0,
+            "`{needle}` in emitted code: {found}. Device construction must take \
+             peripherals by value, not clone them out of a registry."
+        );
+    }
 }
 
 // Invariant 3.

@@ -284,7 +284,7 @@ const SCHEMA_HAL_PATHS: &[(&str, usize)] = &[];
 const EMIT_HAL_PATHS: &[(&str, usize)] = &[
     ("codegen/emit/device.rs", 2),
     ("codegen/emit/logger.rs", 6),
-    ("codegen/rust.rs", 17),
+    ("codegen/rust.rs", 16),
 ];
 
 #[test]

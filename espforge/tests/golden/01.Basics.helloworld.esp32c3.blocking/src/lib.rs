@@ -17,7 +17,7 @@ macro_rules! service {
     };
 }
 pub mod app;
-pub use generated::{Devices, PeripheralRegistry, Services};
+pub use generated::{Devices, Services};
 /// The whole context the app receives.
 pub struct Context {
     pub logger: espforge_runtime::Logger,

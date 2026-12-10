@@ -63,9 +63,9 @@ fn emit_handle(
 
 fn emit_uart(cx: &mut EmitCx, board: &Board, resource: &Resource) {
     let name = format_ident!("{}", resource.id().rust_name());
-    let peripheral = peripheral_access(resource.require_peripheral());
-    let tx = gpio(resource.require_pin("tx").pin().0);
-    let rx = gpio(resource.require_pin("rx").pin().0);
+    let peripheral = peripheral_access(cx, resource.require_peripheral());
+    let tx = gpio(cx, resource.require_pin("tx").pin().0);
+    let rx = gpio(cx, resource.require_pin("rx").pin().0);
     let baud = int(resource.require_number("baud"));
     let framing = resource
         .framing()

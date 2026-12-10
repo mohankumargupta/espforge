@@ -293,6 +293,14 @@ pub struct CodegenRuntime {
     pub constructors: Vec<String>,
     /// The `static` storage statement the constructor borrows, if any.
     pub storage: Option<String>,
+    /// A module-scope statement shared by every bus of this class, emitted
+    /// once per project: the controller block a pooled class's buses take
+    /// their slots from (`static __LEDC_STORAGE: …`).
+    pub shared_storage: Option<String>,
+    /// The statement `Devices::new` runs once per project before the first bus
+    /// of this class: it moves `{peripheral}` into the shared block and binds
+    /// the local the constructors name.
+    pub shared_prelude: Option<String>,
     /// The endpoint expression a bound device receives.
     pub endpoint: String,
     /// The raw handle's type, for a bus no device binds.
@@ -355,6 +363,8 @@ impl CodegenRuntime {
     pub fn templates(&self) -> Vec<&str> {
         let mut templates: Vec<&str> = self.constructors.iter().map(String::as_str).collect();
         templates.extend(self.storage.as_deref());
+        templates.extend(self.shared_storage.as_deref());
+        templates.extend(self.shared_prelude.as_deref());
         templates.push(&self.endpoint);
         templates.extend(self.raw_type.as_deref());
         templates.extend(self.raw.as_deref());
@@ -1203,6 +1213,8 @@ fn parse_codegen_runtime(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Optio
 
     let mut constructors: Vec<String> = Vec::new();
     let mut storage = None;
+    let mut shared_storage = None;
+    let mut shared_prelude = None;
     let mut endpoint = None;
     let mut raw_type = None;
     let mut raw = None;
@@ -1221,13 +1233,16 @@ fn parse_codegen_runtime(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Optio
             // all resolve is the one emitted.
             "constructor" => constructors.push(text),
             "storage" => set_once(&mut storage, text, key, text_span, errors),
+            "shared_storage" => set_once(&mut shared_storage, text, key, text_span, errors),
+            "shared_prelude" => set_once(&mut shared_prelude, text, key, text_span, errors),
             "endpoint" => set_once(&mut endpoint, text, key, text_span, errors),
             "raw_type" => set_once(&mut raw_type, text, key, text_span, errors),
             "raw" => set_once(&mut raw, text, key, text_span, errors),
             other => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in `runtime`"),
-                "expected constructor, storage, endpoint, raw_type or raw",
+                "expected constructor, storage, shared_storage, shared_prelude, endpoint, \
+                 raw_type or raw",
             )),
         }
     }
@@ -1260,6 +1275,8 @@ fn parse_codegen_runtime(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Optio
         mode,
         constructors,
         storage,
+        shared_storage,
+        shared_prelude,
         endpoint,
         raw_type,
         raw,

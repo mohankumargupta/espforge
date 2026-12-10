@@ -13,7 +13,7 @@ use super::EmitCx;
 /// Add one pin device's field and initialiser to `cx`.
 pub(super) fn emit(device: &PinDevice, board: &Board, cx: &mut EmitCx) {
     let name = format_ident!("{}", device.id.rust_name());
-    let gpio = format_ident!("GPIO{}", device.pin.pin().0);
+    let gpio = super::bus::gpio(cx, device.pin.pin().0);
     let runtime = &device.runtime;
     let flag = match device.kind {
         PinDeviceKind::Output { active_low } => active_low,
@@ -21,7 +21,7 @@ pub(super) fn emit(device: &PinDevice, board: &Board, cx: &mut EmitCx) {
     };
     let init = quote! {
         #runtime::new(
-            unsafe { registry.peripherals.#gpio.clone_unchecked() },
+            #gpio,
             #flag,
         )
     };

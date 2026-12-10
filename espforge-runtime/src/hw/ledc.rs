@@ -2,11 +2,11 @@
 //!
 //! `esp-hal`'s LEDC types borrow: a `Channel<'a, S>` names the `Timer<'a, S>` it
 //! takes its period from. A channel stored on `Devices` must therefore borrow a
-//! timer that lives for the whole program, so [`LedcTimer::build_in`] parks the
-//! controller and the timer in a [`LedcTimerStorage`] the *generated* code
-//! declares once per `<ledc>` element (`no_static_storage_in_runtime`). The
-//! storage owns both cells because `Ledc::timer` borrows the controller for the
-//! controller's own lifetime.
+//! timer that lives for the whole program, so the *generated* code declares two
+//! kinds of storage (`no_static_storage_in_runtime`): one
+//! [`LedcControllerStorage`] per project, because every `<ledc>` timer borrows
+//! the same controller block and the block is built exactly once; and one
+//! [`LedcTimerStorage`] per `<ledc>` element, for that element's timer.
 //!
 //! The timer number and the channel number are `esp-hal` enums whose variants
 //! are chip-specific (`Channel6` does not exist on `esp32c3`). The generated
@@ -68,22 +68,53 @@ impl embedded_hal::pwm::Error for LedcError {
     }
 }
 
-/// The `static` one `<ledc>` timer needs: the controller shared by every timer
-/// on the block, plus this timer.
+/// The `static` a project's LEDC controller needs.
 ///
-/// Declared once per element in the generated code, so two `<ledc>` timers can
-/// never initialise the same cell, and the controller is initialised exactly
-/// once per timer element. The first timer to be built installs the slow clock
-/// source; a later one reuses the same `Ledc` value.
-pub struct LedcTimerStorage {
+/// Declared **once per project** in the generated code, however many `<ledc>`
+/// timers exist: two controllers over one block would own the same silicon
+/// twice. The first timer to be built installs the slow clock source.
+pub struct LedcControllerStorage {
     ledc: static_cell::StaticCell<Ledc<'static>>,
+}
+
+impl LedcControllerStorage {
+    pub const fn new() -> Self {
+        Self {
+            ledc: static_cell::StaticCell::new(),
+        }
+    }
+}
+
+impl Default for LedcControllerStorage {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Build the project's LEDC block from the chip's `LEDC` peripheral.
+///
+/// The generated `Devices::new` calls this exactly once, before the first
+/// timer, and every timer borrows the `&'static Ledc` it returns.
+pub fn ledc_controller(
+    storage: &'static LedcControllerStorage,
+    peripheral: esp_hal::peripherals::LEDC<'static>,
+) -> &'static Ledc<'static> {
+    let ledc = storage.ledc.init(Ledc::new(peripheral));
+    ledc.set_global_slow_clock(LSGlobalClkSource::APBClk);
+    ledc
+}
+
+/// The `static` one `<ledc>` timer needs: that element's timer.
+///
+/// Declared once per element, so two `<ledc>` timers can never initialise the
+/// same cell.
+pub struct LedcTimerStorage {
     timer: static_cell::StaticCell<Timer<'static, LowSpeed>>,
 }
 
 impl LedcTimerStorage {
     pub const fn new() -> Self {
         Self {
-            ledc: static_cell::StaticCell::new(),
             timer: static_cell::StaticCell::new(),
         }
     }
@@ -115,18 +146,17 @@ pub struct LedcTimer {
 }
 
 impl LedcTimer {
-    /// Build and configure a timer from the chip's `LEDC` peripheral.
+    /// Build and configure a timer on the project's LEDC block.
     ///
-    /// The generated code passes `LedcTimerId::Timer0..3`; no arithmetic hides
-    /// in this module.
+    /// The generated code passes the `&'static Ledc` that
+    /// [`ledc_controller`] returned and `LedcTimerId::Timer0..3`; no arithmetic
+    /// hides in this module.
     pub fn build_in(
         storage: &'static LedcTimerStorage,
-        peripheral: esp_hal::peripherals::LEDC<'static>,
+        ledc: &'static Ledc<'static>,
         number: LedcTimerId,
         config: LedcTimerConfig,
     ) -> Result<Self, LedcError> {
-        let ledc = storage.ledc.init(Ledc::new(peripheral));
-        ledc.set_global_slow_clock(LSGlobalClkSource::APBClk);
         let timer = storage.timer.init(ledc.timer::<LowSpeed>(number));
         timer.configure(esp_hal::ledc::timer::config::Config {
             duty: duty(config.duty_bits)?,

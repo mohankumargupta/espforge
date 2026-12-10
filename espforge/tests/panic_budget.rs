@@ -33,7 +33,9 @@ const BUDGET: [(&str, usize); 7] = [
     ("espforge-schema", 5),
     ("espforge-elements", 45),
     ("espforge-core", 0),
-    ("espforge-emit", 26),
+    // 26 + the two `shared_*` template renders Phase B added (an internal bug
+    // there is a panic until Phase C turns it into `E13xx`).
+    ("espforge-emit", 28),
     ("espforge", 1),
 ];
 

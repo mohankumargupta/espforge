@@ -1,14 +1,5 @@
 #![allow(dead_code, unused_variables)]
 static __I2C0_STORAGE: espforge_runtime::I2cBusStorage = espforge_runtime::I2cBusStorage::new();
-/// Raw ESP32 peripherals, moved out of `esp_hal::peripherals::Peripherals` once at init.
-pub struct PeripheralRegistry {
-    pub peripherals: esp_hal::peripherals::Peripherals,
-}
-impl PeripheralRegistry {
-    pub fn new(peripherals: esp_hal::peripherals::Peripherals) -> Self {
-        Self { peripherals }
-    }
-}
 /// Constructed devices.
 pub struct Devices {
     pub i2c0: espforge_runtime::I2cBus,
@@ -19,14 +10,17 @@ impl Devices {
     /// Fallible: a part that does not answer is a named
     /// `DeviceError`, not a panic. The boot site decides whether
     /// to stop there.
+    #[allow(non_snake_case)]
     pub fn new(
-        registry: &mut PeripheralRegistry,
+        GPIO6: esp_hal::peripherals::GPIO6<'static>,
+        GPIO7: esp_hal::peripherals::GPIO7<'static>,
+        I2C0: esp_hal::peripherals::I2C0<'static>,
     ) -> Result<Self, espforge_runtime::DeviceError> {
         let i2c0_bus: espforge_runtime::I2cBus = espforge_runtime::I2cBus::build_in(
                 &__I2C0_STORAGE,
-                unsafe { registry.peripherals.I2C0.clone_unchecked() },
-                unsafe { registry.peripherals.GPIO6.clone_unchecked() },
-                unsafe { registry.peripherals.GPIO7.clone_unchecked() },
+                I2C0,
+                GPIO6,
+                GPIO7,
                 espforge_runtime::I2cConfig {
                     frequency: espforge_runtime::Frequency::from_khz(100),
                 },

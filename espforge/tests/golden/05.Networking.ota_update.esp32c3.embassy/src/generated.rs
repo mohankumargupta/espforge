@@ -3,15 +3,6 @@ static __HOME_STORAGE: espforge_runtime::WifiStorage = espforge_runtime::WifiSto
 static __HTTP_STORAGE: espforge_runtime::HttpClientStorage = espforge_runtime::HttpClientStorage::new();
 /// The OTA updater's storage, filled once by `main()`.
 pub static __OTA_STORAGE: espforge_runtime::OtaStorage = espforge_runtime::OtaStorage::new();
-/// Raw ESP32 peripherals, moved out of `esp_hal::peripherals::Peripherals` once at init.
-pub struct PeripheralRegistry {
-    pub peripherals: esp_hal::peripherals::Peripherals,
-}
-impl PeripheralRegistry {
-    pub fn new(peripherals: esp_hal::peripherals::Peripherals) -> Self {
-        Self { peripherals }
-    }
-}
 /// Constructed devices (none yet).
 pub struct Devices {}
 /// Constructed services.

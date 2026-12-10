@@ -10,6 +10,8 @@
 //! Nothing in this tree knows an element tag: a driver is emitted from its
 //! `Driver` recipe, and a catalogue bus from its `codegen` templates.
 
+use std::collections::BTreeSet;
+
 use espforge_elements::{Board, Device, Service};
 use proc_macro2::TokenStream;
 use quote::format_ident;
@@ -32,7 +34,6 @@ pub use logger::{esp_log, log_filters};
 /// to run.
 #[derive(Debug, Clone)]
 pub struct MainCtx {
-    pub registry: proc_macro2::Ident,
     pub spawner: proc_macro2::Ident,
     pub services: proc_macro2::Ident,
 }
@@ -43,19 +44,14 @@ impl MainCtx {
     /// The emitter's drift test checks each one against
     /// [`RESERVED_IDENTS`](espforge_elements::element::RESERVED_IDENTS): a new
     /// local that is not reserved there lets a user id collide with it.
-    pub fn names(&self) -> [String; 3] {
-        [
-            self.registry.to_string(),
-            self.spawner.to_string(),
-            self.services.to_string(),
-        ]
+    pub fn names(&self) -> [String; 2] {
+        [self.spawner.to_string(), self.services.to_string()]
     }
 }
 
 impl Default for MainCtx {
     fn default() -> Self {
         Self {
-            registry: format_ident!("registry"),
             spawner: format_ident!("spawner"),
             services: format_ident!("services"),
         }
@@ -78,6 +74,12 @@ pub struct EmitCx {
     startup: Vec<TokenStream>,
     /// Statements `Devices::new` runs before `Self { .. }`.
     device_prelude: Vec<TokenStream>,
+    /// The `Peripherals` fields `Devices::new` takes by value, by name
+    /// (`GPIO18`, `I2C0`): one destructured local each, exactly once.
+    claims: BTreeSet<String>,
+    /// The `Peripherals` fields `main()` moves for itself (the radio, the OTA
+    /// flash, the scheduler's timer).
+    boot: BTreeSet<String>,
     main: MainCtx,
 }
 
@@ -101,6 +103,11 @@ pub struct EmitParts {
     /// Statements `Devices::new` runs before `Self { .. }`, in board order:
     /// a device's bus is built here, inside `Devices::new`.
     pub device_prelude: Vec<TokenStream>,
+    /// The `Peripherals` fields `Devices::new` takes, in name order. They are
+    /// destructured in `main()` and passed to `Devices::new` by value.
+    pub claims: Vec<String>,
+    /// The `Peripherals` fields `main()` moves itself, in name order.
+    pub boot: Vec<String>,
     /// The board's `<reserve>` blocks: their handles become `Context` fields
     /// and their types are generated beside `Devices`.
     pub reserves: Vec<espforge_elements::ReserveDecl>,
@@ -141,6 +148,22 @@ impl EmitCx {
     /// The locals a startup statement names.
     pub fn main(&self) -> &MainCtx {
         &self.main
+    }
+
+    /// Record one `Peripherals` field `Devices::new` takes by value.
+    pub fn claim(&mut self, name: &str) {
+        self.claims.insert(name.to_string());
+    }
+
+    /// The claim set, for the template renderer that names `{peripheral}` and
+    /// `{pin:…}` holes.
+    pub(crate) fn claims(&mut self) -> &mut BTreeSet<String> {
+        &mut self.claims
+    }
+
+    /// Record one `Peripherals` field `main()` moves for itself.
+    pub fn boot_claim(&mut self, name: &str) {
+        self.boot.insert(name.to_string());
     }
 
     /// One field of the generated `Devices` struct.
@@ -218,6 +241,8 @@ impl EmitCx {
             service_prelude: self.service_prelude,
             startup: self.startup,
             device_prelude: self.device_prelude,
+            claims: self.claims.into_iter().collect(),
+            boot: self.boot.into_iter().collect(),
             reserves: Vec::new(),
         }
     }

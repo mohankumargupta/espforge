@@ -45,12 +45,13 @@ pub(super) fn emit_wifi(service: &WifiStationService, _board: &Board, cx: &mut E
     // The radio needs the scheduler and the heap, so it starts from main
     // after `esp_rtos::start` and after `Services::new` built it.
     let services = cx.main().services.clone();
-    let registry = cx.main().registry.clone();
     let spawner = cx.main().spawner.clone();
+    let wifi = format_ident!("WIFI");
+    cx.boot_claim(&wifi.to_string());
     cx.startup(quote! {
         #services
             .#name
-            .start(#registry.peripherals.WIFI, &#spawner)
+            .start(#wifi, &#spawner)
             .expect("wifi start failed");
     });
 }

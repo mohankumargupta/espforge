@@ -34,16 +34,18 @@ pub(crate) fn runtime_type(runtime: Runtime) -> TokenStream {
     }
 }
 
-/// `unsafe { registry.peripherals.GPIO<pin>.clone_unchecked() }`.
-pub(crate) fn gpio(pin: u8) -> TokenStream {
+/// The `GPIO<pin>` local `Devices::new` destructures out of `Peripherals`.
+pub(crate) fn gpio(cx: &mut EmitCx, pin: u8) -> TokenStream {
     let gpio = format_ident!("GPIO{}", pin);
-    quote! { unsafe { registry.peripherals.#gpio.clone_unchecked() } }
+    cx.claim(&gpio.to_string());
+    quote! { #gpio }
 }
 
-/// `unsafe { registry.peripherals.<name>.clone_unchecked() }`.
-pub(crate) fn peripheral_access(name: &str) -> TokenStream {
+/// The `<name>` local `Devices::new` destructures out of `Peripherals`.
+pub(crate) fn peripheral_access(cx: &mut EmitCx, name: &str) -> TokenStream {
     let peripheral = format_ident!("{}", name);
-    quote! { unsafe { registry.peripherals.#peripheral.clone_unchecked() } }
+    cx.claim(&peripheral.to_string());
+    quote! { #peripheral }
 }
 
 /// An integer literal spelled as the templates spell it: no type suffix.
@@ -114,10 +116,37 @@ fn codegen_runtime<'a>(
 fn build_catalogue_bus(cx: &mut EmitCx, board: &Board, bus: BusId, resource: &Resource) {
     let runtime = codegen_runtime(resource, board.bus_mode(bus));
     let handle = format_ident!("{}_bus", resource.id().rust_name());
+    // A pooled class (LEDC's timers) shares one controller block, so the
+    // `static` and the `let` that builds it are emitted on first use and
+    // deduplicated by their rendered text: the second `<ledc>` adds nothing.
+    if let Some(template) = &runtime.shared_storage {
+        let item =
+            super::templates::render(resource, None, template, cx.claims()).unwrap_or_else(|| {
+                panic!(
+                    "the `shared_storage` template for `<{}>` does not fit",
+                    resource.class()
+                )
+            });
+        if cx.first(&item.to_string()) {
+            cx.module_item(item);
+        }
+    }
+    if let Some(template) = &runtime.shared_prelude {
+        let statement = super::templates::render(resource, None, template, cx.claims())
+            .unwrap_or_else(|| {
+                panic!(
+                    "the `shared_prelude` template for `<{}>` does not fit",
+                    resource.class()
+                )
+            });
+        if cx.first(&statement.to_string()) {
+            cx.device_prelude(statement);
+        }
+    }
     let constructor = runtime
         .constructors
         .iter()
-        .find_map(|template| super::templates::render(resource, None, template))
+        .find_map(|template| super::templates::render(resource, None, template, cx.claims()))
         .unwrap_or_else(|| {
             panic!(
                 "no `constructor` template for `<{}>` fits its pins",
@@ -127,12 +156,13 @@ fn build_catalogue_bus(cx: &mut EmitCx, board: &Board, bus: BusId, resource: &Re
     if cx.device_once(&handle.to_string(), constructor)
         && let Some(storage) = &runtime.storage
     {
-        let item = super::templates::render(resource, None, storage).unwrap_or_else(|| {
-            panic!(
-                "the `storage` template for `<{}>` does not fit",
-                resource.class()
-            )
-        });
+        let item =
+            super::templates::render(resource, None, storage, cx.claims()).unwrap_or_else(|| {
+                panic!(
+                    "the `storage` template for `<{}>` does not fit",
+                    resource.class()
+                )
+            });
         cx.module_item(item);
     }
 }
@@ -150,14 +180,13 @@ pub(crate) fn catalogue_endpoint(
     build_catalogue_bus(cx, board, transport.bus(), resource);
     let runtime = codegen_runtime(resource, board.bus_mode(transport.bus()));
     Some(
-        super::templates::render(resource, Some(transport), &runtime.endpoint).unwrap_or_else(
-            || {
+        super::templates::render(resource, Some(transport), &runtime.endpoint, cx.claims())
+            .unwrap_or_else(|| {
                 panic!(
                     "the `endpoint` template for `<{}>` names a value its binding does not carry",
                     resource.class()
                 )
-            },
-        ),
+            }),
     )
 }
 
@@ -174,8 +203,8 @@ pub(crate) fn catalogue_raw(
 ) -> Option<(TokenStream, TokenStream)> {
     codegen_resource(board, bus)?;
     let runtime = codegen_runtime(resource, board.bus_mode(bus));
-    let value = super::templates::render(resource, None, runtime.raw.as_deref()?)?;
-    let ty = super::templates::render(resource, None, runtime.raw_type.as_deref()?)?;
+    let value = super::templates::render(resource, None, runtime.raw.as_deref()?, cx.claims())?;
+    let ty = super::templates::render(resource, None, runtime.raw_type.as_deref()?, cx.claims())?;
     build_catalogue_bus(cx, board, bus, resource);
     Some((ty, value))
 }
@@ -198,9 +227,9 @@ pub(crate) fn uart_device(cx: &mut EmitCx, board: &Board, bus: BusId) -> TokenSt
     let handle = format_ident!("{}_bus", resource.id().rust_name());
     let runtime = runtime_type(board.meta.runtime);
     let bus_ty = quote! { espforge_runtime::UartDevice<#runtime> };
-    let peripheral_tokens = peripheral_access(resource.require_peripheral());
-    let tx_tokens = gpio(resource.require_pin("tx").pin().0);
-    let rx_tokens = gpio(resource.require_pin("rx").pin().0);
+    let peripheral_tokens = peripheral_access(cx, resource.require_peripheral());
+    let tx_tokens = gpio(cx, resource.require_pin("tx").pin().0);
+    let rx_tokens = gpio(cx, resource.require_pin("rx").pin().0);
     let baud = int(resource.require_number("baud"));
     let framing = resource
         .framing()
@@ -264,7 +293,7 @@ fn rmt_endpoint(cx: &mut EmitCx, board: &Board, transport: &ResourceBinding) -> 
 
     let mode = board.bus_mode(bus);
     let handle = format_ident!("{}_bus", resource.id().rust_name());
-    let peripheral = peripheral_access(resource.require_peripheral());
+    let peripheral = peripheral_access(cx, resource.require_peripheral());
     let rate = rate(resource.khz());
     let clock = resource.khz();
     let clock = int(clock);
@@ -281,7 +310,7 @@ fn rmt_endpoint(cx: &mut EmitCx, board: &Board, transport: &ResourceBinding) -> 
     );
 
     let channel = format_ident!("channel{}", transport.channel());
-    let pin = gpio(transport.require_pin("pin").pin().0);
+    let pin = gpio(cx, transport.require_pin("pin").pin().0);
     let divider = Literal::u8_unsuffixed(transport.clk_divider());
     let direction = transport.direction();
     let config = match direction {

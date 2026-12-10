@@ -6,6 +6,8 @@
 //! template unavailable, which is how a class offers more than one spelling
 //! (SPI's full-duplex and write-only constructors) without branching in KDL.
 
+use std::collections::BTreeSet;
+
 use espforge_elements::{Resource, ResourceBinding, ResourceParam};
 use proc_macro2::TokenStream;
 
@@ -17,15 +19,25 @@ pub(crate) fn render(
     resource: &Resource,
     binding: Option<&ResourceBinding>,
     template: &str,
+    claims: &mut BTreeSet<String>,
 ) -> Option<TokenStream> {
-    let text = fill(template, &|hole| value(resource, binding, hole))?;
+    let text = fill(template, &mut |hole| value(resource, binding, hole, claims))?;
     Some(text.parse::<TokenStream>().unwrap_or_else(|error| {
         panic!("`{template}` does not parse as Rust after filling its holes: {error}")
     }))
 }
 
 /// The value one hole names.
-fn value(resource: &Resource, binding: Option<&ResourceBinding>, hole: &str) -> Option<String> {
+///
+/// A `{peripheral}` or `{pin:…}` hole is a `Peripherals` field moved into
+/// `Devices::new`, so it renders as the bare local name and is recorded in
+/// `claims` for the destructuring line.
+fn value(
+    resource: &Resource,
+    binding: Option<&ResourceBinding>,
+    hole: &str,
+    claims: &mut BTreeSet<String>,
+) -> Option<String> {
     match hole.split_once(':') {
         None => match hole {
             "handle" => Some(format!("{}_bus", resource.id().rust_name())),
@@ -34,23 +46,30 @@ fn value(resource: &Resource, binding: Option<&ResourceBinding>, hole: &str) -> 
                 resource.id().rust_name().to_uppercase()
             )),
             "name" => Some(resource.id().rust_name()),
-            "peripheral" => Some(registered(resource.require_peripheral())),
+            "peripheral" => Some(claimed(resource.require_peripheral(), claims)),
             _ => None,
         },
         Some(("pin", name)) => resource
             .pin(name)
-            .map(|pin| registered(&format!("GPIO{}", pin.pin().0))),
+            .map(|pin| claimed(&format!("GPIO{}", pin.pin().0), claims)),
         Some(("param", name)) => resource.params.get(name).and_then(param_value),
-        Some(("bind", name)) => binding.and_then(|binding| binding_value(resource, binding, name)),
+        Some(("bind", name)) => {
+            binding.and_then(|binding| binding_value(resource, binding, name, claims))
+        }
         Some(_) => None,
     }
 }
 
 /// A binding value: its pin, its own parameter, or the resource value its
 /// `device` declaration falls back to (`spi_khz` -> `frequency`).
-fn binding_value(resource: &Resource, binding: &ResourceBinding, name: &str) -> Option<String> {
+fn binding_value(
+    resource: &Resource,
+    binding: &ResourceBinding,
+    name: &str,
+    claims: &mut BTreeSet<String>,
+) -> Option<String> {
     if let Some(pin) = binding.pin(name) {
-        return Some(registered(&format!("GPIO{}", pin.pin().0)));
+        return Some(claimed(&format!("GPIO{}", pin.pin().0), claims));
     }
     if let Some(slot) = binding.slot(name) {
         return Some(slot.to_string());
@@ -78,13 +97,17 @@ fn param_value(value: &ResourceParam) -> Option<String> {
     }
 }
 
-/// `unsafe { registry.peripherals.GPIO6.clone_unchecked() }`.
-fn registered(name: &str) -> String {
-    format!("unsafe {{ registry.peripherals.{name}.clone_unchecked() }}")
+/// A `Peripherals` field, recorded as moved into `Devices::new`.
+fn claimed(name: &str, claims: &mut BTreeSet<String>) -> String {
+    claims.insert(name.to_string());
+    name.to_string()
 }
 
 /// Substitute every hole; `None` when one of them cannot be filled.
-pub(crate) fn fill(template: &str, value: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+pub(crate) fn fill(
+    template: &str,
+    value: &mut dyn FnMut(&str) -> Option<String>,
+) -> Option<String> {
     let mut out = String::with_capacity(template.len());
     let mut chars = template.chars().peekable();
     while let Some(c) = chars.next() {
@@ -113,7 +136,7 @@ mod tests {
 
     #[test]
     fn doubled_braces_are_literal_rust_braces() {
-        let filled = fill("SpiConfig {{ mode: {param:mode} }}", &|hole| {
+        let filled = fill("SpiConfig {{ mode: {param:mode} }}", &mut |hole| {
             (hole == "param:mode").then(|| "0".to_string())
         });
         assert_eq!(
@@ -125,6 +148,6 @@ mod tests {
 
     #[test]
     fn a_hole_without_a_value_makes_the_template_unavailable() {
-        assert!(fill("let x = {pin:miso};", &|_| None).is_none());
+        assert!(fill("let x = {pin:miso};", &mut |_| None).is_none());
     }
 }

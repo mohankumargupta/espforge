@@ -114,7 +114,13 @@ peripheral "ledc" {
 
     codegen {
         runtime "blocking" {
-            constructor #"let {handle}: espforge_runtime::LedcTimer = espforge_runtime::LedcTimer::build_in(&{storage}, {peripheral}, espforge_runtime::LedcTimerId::Timer{param:timer}, espforge_runtime::LedcTimerConfig {{ frequency: espforge_runtime::Frequency::from_hz({param:frequency}), duty_bits: {param:resolution} }}).expect("LEDC timer configuration failed");"#
+            // Several `<ledc>` elements share one LEDC block, so the block is
+            // built exactly once for the project and every timer borrows it.
+            // `shared_storage` and `shared_prelude` are emitted on first use;
+            // the second `<ledc>` renders the same text and adds nothing.
+            shared_storage #"static __LEDC_STORAGE: espforge_runtime::LedcControllerStorage = espforge_runtime::LedcControllerStorage::new();"#
+            shared_prelude #"let __ledc = espforge_runtime::ledc_controller(&__LEDC_STORAGE, {peripheral});"#
+            constructor #"let {handle}: espforge_runtime::LedcTimer = espforge_runtime::LedcTimer::build_in(&{storage}, __ledc, espforge_runtime::LedcTimerId::Timer{param:timer}, espforge_runtime::LedcTimerConfig {{ frequency: espforge_runtime::Frequency::from_hz({param:frequency}), duty_bits: {param:resolution} }}).expect("LEDC timer configuration failed");"#
             storage #"static {storage}: espforge_runtime::LedcTimerStorage = espforge_runtime::LedcTimerStorage::new();"#
             endpoint #"espforge_runtime::PwmChannel::build({handle}, espforge_runtime::LedcChannelId::Channel{bind:channel}, {bind:pin}, {bind:duty}).expect("PWM channel configuration failed")"#
         }
