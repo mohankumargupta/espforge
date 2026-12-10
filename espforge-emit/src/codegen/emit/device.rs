@@ -667,13 +667,13 @@ fn line_from(
     pin: TokenStream,
 ) -> TokenStream {
     let level = match level {
-        Some("High") => quote! { esp_hal::gpio::Level::High },
-        _ => quote! { esp_hal::gpio::Level::Low },
+        Some("High") => quote! { espforge_runtime::Level::High },
+        _ => quote! { espforge_runtime::Level::Low },
     };
     let pull = match pull {
-        Some("Up") => quote! { esp_hal::gpio::Pull::Up },
-        Some("Down") => quote! { esp_hal::gpio::Pull::Down },
-        _ => quote! { esp_hal::gpio::Pull::None },
+        Some("Up") => quote! { espforge_runtime::Pull::Up },
+        Some("Down") => quote! { espforge_runtime::Pull::Down },
+        _ => quote! { espforge_runtime::Pull::None },
     };
     line_build(direction, open_drain, &level, &pull, pin)
 }
@@ -691,13 +691,10 @@ fn line_build(
 ) -> TokenStream {
     match direction {
         Direction::Output => quote! {
-            esp_hal::gpio::Output::new(#pin, #level, esp_hal::gpio::OutputConfig::default())
+            espforge_runtime::output_pin(#pin, #level)
         },
         Direction::Input => quote! {
-            esp_hal::gpio::Input::new(
-                #pin,
-                esp_hal::gpio::InputConfig::default().with_pull(#pull),
-            )
+            espforge_runtime::input_pin(#pin, #pull)
         },
         // An open-drain slot is a bidirectional claim, but the wrapper the
         // driver receives differs: one that releases for high, not drives.

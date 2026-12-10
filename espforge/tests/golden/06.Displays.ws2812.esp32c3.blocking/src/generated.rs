@@ -21,20 +21,20 @@ impl Devices {
     pub fn new(
         registry: &mut PeripheralRegistry,
     ) -> Result<Self, espforge_runtime::DeviceError> {
-        let rmt0_bus = esp_hal::rmt::Rmt::new(
+        let rmt0_bus = espforge_runtime::Rmt::new(
                 unsafe { registry.peripherals.RMT.clone_unchecked() },
-                esp_hal::time::Rate::from_khz(80000),
+                espforge_runtime::Frequency::from_khz(80000),
             )
             .expect("RMT configuration failed");
         Ok(Self {
             strip: espforge_drivers::Ws2812Rmt::new(
                     espforge_runtime::RmtTxChannel::with_clock(
-                        esp_hal::rmt::TxChannelCreator::configure_tx(
+                        espforge_runtime::TxChannelCreator::configure_tx(
                                 rmt0_bus.channel0,
                                 &espforge_runtime::TxChannelConfig::default()
                                     .with_clk_divider(1)
                                     .with_idle_output(true)
-                                    .with_idle_output_level(esp_hal::gpio::Level::Low),
+                                    .with_idle_output_level(espforge_runtime::Level::Low),
                             )
                             .expect("RMT TX channel configuration failed")
                             .with_pin(unsafe {

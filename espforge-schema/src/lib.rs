@@ -857,7 +857,7 @@ impl Direction {
 pub enum PinDirection {
     Input,
     Output,
-    /// A line the driver drives and reads (`esp_hal::gpio::Flex`).
+    /// A line the driver drives and reads (`espforge_runtime::Bidirectional`).
     Bidirectional,
     /// A line the driver only ever pulls low or releases, letting an external
     /// pull-up supply the high level (`tm1637`, `dht11`/`dht22`, 1-Wire).

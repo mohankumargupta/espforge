@@ -14,10 +14,9 @@ impl espforge_runtime::AsyncDeferredInit for FlowFactory {
         async move {
             espforge_drivers::PulseCounter::new(
                     self.endpoint,
-                    esp_hal::gpio::Input::new(
+                    espforge_runtime::input_pin(
                         self.pin_pin,
-                        esp_hal::gpio::InputConfig::default()
-                            .with_pull(esp_hal::gpio::Pull::None),
+                        espforge_runtime::Pull::None,
                     ),
                 )
                 .map_err(|kind| espforge_runtime::DeviceError {
@@ -43,15 +42,13 @@ impl espforge_runtime::AsyncDeferredInit for KnobFactory {
         async move {
             espforge_drivers::RotaryEncoder::new(
                     self.endpoint,
-                    esp_hal::gpio::Input::new(
+                    espforge_runtime::input_pin(
                         self.pin_pin_a,
-                        esp_hal::gpio::InputConfig::default()
-                            .with_pull(esp_hal::gpio::Pull::None),
+                        espforge_runtime::Pull::None,
                     ),
-                    esp_hal::gpio::Input::new(
+                    espforge_runtime::input_pin(
                         self.pin_pin_b,
-                        esp_hal::gpio::InputConfig::default()
-                            .with_pull(esp_hal::gpio::Pull::None),
+                        espforge_runtime::Pull::None,
                     ),
                 )
                 .map_err(|kind| espforge_runtime::DeviceError {
@@ -84,7 +81,7 @@ impl Devices {
     pub fn new(
         registry: &mut PeripheralRegistry,
     ) -> Result<Self, espforge_runtime::DeviceError> {
-        let pcnt0_bus = esp_hal::pcnt::Pcnt::new(unsafe {
+        let pcnt0_bus = espforge_runtime::pcnt_block(unsafe {
             registry.peripherals.PCNT.clone_unchecked()
         });
         Ok(Self {

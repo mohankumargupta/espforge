@@ -793,7 +793,7 @@ fn an_input_pin_reaches_the_constructor_as_an_input() {
         .args
         .iter()
         .map(|arg| arg.text())
-        .find(|text| text.contains("Input::new"))
+        .find(|text| text.contains("input_pin"))
         .expect("the input line is a constructor argument");
     assert!(ready.contains("Pull::Up"), "{ready}");
     assert!(

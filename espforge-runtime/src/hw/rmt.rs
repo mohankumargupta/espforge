@@ -56,7 +56,9 @@ use esp_hal::DriverMode;
 use esp_hal::rmt::{Channel, Rx, Tx};
 use esp_hal::time::Rate;
 
-pub use esp_hal::rmt::{PulseCode, RxChannelConfig, TxChannelConfig};
+pub use esp_hal::rmt::{
+    PulseCode, Rmt, RxChannelConfig, RxChannelCreator, TxChannelConfig, TxChannelCreator,
+};
 
 /// The RMT driver's error, named once so a manifest never spells
 /// `esp_hal::rmt::Error`.

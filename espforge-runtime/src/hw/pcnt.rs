@@ -44,6 +44,15 @@ macro_rules! unit {
     };
 }
 
+/// Build the chip's PCNT block.
+///
+/// The generated constructor names this instead of `esp_hal::pcnt::Pcnt::new`;
+/// the returned value is the block whose `unit0`..`unitN` fields the endpoint
+/// templates move out.
+pub fn pcnt_block(peripheral: esp_hal::peripherals::PCNT<'static>) -> esp_hal::pcnt::Pcnt<'static> {
+    esp_hal::pcnt::Pcnt::new(peripheral)
+}
+
 /// One PCNT unit with its hardware number erased.
 ///
 /// Every variant is a unit esp-hal can hand out: `esp32` exposes `U0`..`U7`,

@@ -3202,19 +3202,19 @@ fn resolve_pin<'a>(pins: &'a [PinDecl], placeholder: &str) -> Option<&'a str> {
 fn pin_template(direction: PinDirection, level: Level, pull: Pull) -> String {
     match direction {
         PinDirection::Output => format!(
-            "esp_hal::gpio::Output::new(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, esp_hal::gpio::Level::{}, esp_hal::gpio::OutputConfig::default())",
+            "espforge_runtime::output_pin(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, espforge_runtime::Level::{})",
             level.word()
         ),
         PinDirection::Input => format!(
-            "esp_hal::gpio::Input::new(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, esp_hal::gpio::InputConfig::default().with_pull(esp_hal::gpio::Pull::{}))",
+            "espforge_runtime::input_pin(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, espforge_runtime::Pull::{})",
             pull.word()
         ),
         PinDirection::Bidirectional => format!(
-            "espforge_runtime::Bidirectional::new(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, esp_hal::gpio::Pull::{})",
+            "espforge_runtime::Bidirectional::new(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, espforge_runtime::Pull::{})",
             pull.word()
         ),
         PinDirection::OpenDrain => format!(
-            "espforge_runtime::OpenDrainPin::new(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, esp_hal::gpio::Level::{}, esp_hal::gpio::Pull::{})",
+            "espforge_runtime::OpenDrainPin::new(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, espforge_runtime::Level::{}, espforge_runtime::Pull::{})",
             level.word(),
             pull.word()
         ),
@@ -4316,9 +4316,12 @@ driver "pinned" {
         let ready = arg(recipe, "ready");
         assert!(matches!(ready.direction, PinDirection::Input));
         let template = ready.pin.as_deref().expect("a pin slot");
-        assert!(template.contains("esp_hal::gpio::Input::new"), "{template}");
         assert!(
-            template.contains("InputConfig::default().with_pull(esp_hal::gpio::Pull::Up)"),
+            template.contains("espforge_runtime::input_pin"),
+            "{template}"
+        );
+        assert!(
+            template.contains("espforge_runtime::Pull::Up"),
             "{template}"
         );
 
@@ -4329,7 +4332,7 @@ driver "pinned" {
             dc.pin
                 .as_deref()
                 .unwrap()
-                .contains("esp_hal::gpio::Level::Low")
+                .contains("espforge_runtime::Level::Low")
         );
     }
 
@@ -4359,7 +4362,10 @@ driver "pinned" {
             template.contains("espforge_runtime::Bidirectional::new"),
             "{template}"
         );
-        assert!(template.contains("esp_hal::gpio::Pull::Up"), "{template}");
+        assert!(
+            template.contains("espforge_runtime::Pull::Up"),
+            "{template}"
+        );
         assert!(!template.contains("Level::"), "{template}");
     }
 

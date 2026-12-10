@@ -48,10 +48,12 @@
 // wired and the write-only spelling otherwise. Leaving a value out of a
 // template is the only branch there is.
 //
-// The templates spell `esp_hal::..` exactly where the hand-written emitter did:
-// the generated text is pinned byte for byte by the golden projects, so moving
-// to the runtime aliases is a separate, visible change to every golden rather
-// than a side effect of this move.
+// The templates name `espforge_runtime::..` only: `esp-hal` stays inside the
+// runtime crate, so a HAL upgrade changes one crate instead of every catalogue
+// entry, and a generated project's text never leaks the HAL's module layout.
+// The names are re-exports today (`Frequency`, `Level`, `SpiMode`, ...); a pin
+// is built by `espforge_runtime::output_pin`/`input_pin`, never by a HAL
+// constructor.
 
 peripheral "i2c" {
     format_version 2
@@ -72,14 +74,14 @@ peripheral "i2c" {
 
     codegen {
         runtime "blocking" {
-            constructor #"let {handle}: espforge_runtime::I2cBus = espforge_runtime::I2cBus::build_in(&{storage}, {peripheral}, {pin:sda}, {pin:scl}, espforge_runtime::I2cConfig {{ frequency: esp_hal::time::Rate::from_khz({param:frequency}) }}).expect("I2C bus configuration failed");"#
+            constructor #"let {handle}: espforge_runtime::I2cBus = espforge_runtime::I2cBus::build_in(&{storage}, {peripheral}, {pin:sda}, {pin:scl}, espforge_runtime::I2cConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}) }}).expect("I2C bus configuration failed");"#
             storage #"static {storage}: espforge_runtime::I2cBusStorage = espforge_runtime::I2cBusStorage::new();"#
             endpoint #"espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice::new({handle}.cs_cell())"#
             raw_type "espforge_runtime::I2cBus"
             raw "{handle}"
         }
         runtime "async" {
-            constructor #"let {handle}: espforge_runtime::AsyncI2cBus = espforge_runtime::AsyncI2cBus::build_in(&{storage}, {peripheral}, {pin:sda}, {pin:scl}, espforge_runtime::I2cConfig {{ frequency: esp_hal::time::Rate::from_khz({param:frequency}) }}).expect("I2C bus configuration failed");"#
+            constructor #"let {handle}: espforge_runtime::AsyncI2cBus = espforge_runtime::AsyncI2cBus::build_in(&{storage}, {peripheral}, {pin:sda}, {pin:scl}, espforge_runtime::I2cConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}) }}).expect("I2C bus configuration failed");"#
             storage #"static {storage}: espforge_runtime::AsyncI2cBusStorage = espforge_runtime::AsyncI2cBusStorage::new();"#
             endpoint "{handle}"
             raw_type "espforge_runtime::AsyncI2cBus"
@@ -112,9 +114,9 @@ peripheral "ledc" {
 
     codegen {
         runtime "blocking" {
-            constructor #"let {handle}: espforge_runtime::LedcTimer = espforge_runtime::LedcTimer::build_in(&{storage}, {peripheral}, esp_hal::ledc::timer::Number::Timer{param:timer}, espforge_runtime::LedcTimerConfig {{ frequency: esp_hal::time::Rate::from_hz({param:frequency}), duty_bits: {param:resolution} }}).expect("LEDC timer configuration failed");"#
+            constructor #"let {handle}: espforge_runtime::LedcTimer = espforge_runtime::LedcTimer::build_in(&{storage}, {peripheral}, espforge_runtime::LedcTimerId::Timer{param:timer}, espforge_runtime::LedcTimerConfig {{ frequency: espforge_runtime::Frequency::from_hz({param:frequency}), duty_bits: {param:resolution} }}).expect("LEDC timer configuration failed");"#
             storage #"static {storage}: espforge_runtime::LedcTimerStorage = espforge_runtime::LedcTimerStorage::new();"#
-            endpoint #"espforge_runtime::PwmChannel::build({handle}, esp_hal::ledc::channel::Number::Channel{bind:channel}, {bind:pin}, {bind:duty}).expect("PWM channel configuration failed")"#
+            endpoint #"espforge_runtime::PwmChannel::build({handle}, espforge_runtime::LedcChannelId::Channel{bind:channel}, {bind:pin}, {bind:duty}).expect("PWM channel configuration failed")"#
         }
         device {
             slot "channel"
@@ -153,11 +155,11 @@ peripheral "pcnt" {
 
     codegen {
         runtime "blocking" {
-            constructor #"let {handle} = esp_hal::pcnt::Pcnt::new({peripheral});"#
+            constructor #"let {handle} = espforge_runtime::pcnt_block({peripheral});"#
             endpoint #"espforge_runtime::PcntUnit::U{bind:unit}({handle}.unit{bind:unit})"#
         }
         runtime "async" {
-            constructor #"let {handle} = esp_hal::pcnt::Pcnt::new({peripheral});"#
+            constructor #"let {handle} = espforge_runtime::pcnt_block({peripheral});"#
             endpoint #"espforge_runtime::PcntUnit::U{bind:unit}({handle}.unit{bind:unit})"#
         }
         device {
@@ -190,20 +192,20 @@ peripheral "spi" {
 
     codegen {
         runtime "blocking" {
-            constructor #"let {handle}: espforge_runtime::SpiBus = espforge_runtime::SpiBus::build_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, {pin:miso}, espforge_runtime::SpiConfig {{ frequency: esp_hal::time::Rate::from_khz({param:frequency}), mode: esp_hal::spi::Mode::_{param:mode} }}).expect("SPI bus configuration failed");"#
-            constructor #"let {handle}: espforge_runtime::SpiBus = espforge_runtime::SpiBus::build_write_only_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, espforge_runtime::SpiConfig {{ frequency: esp_hal::time::Rate::from_khz({param:frequency}), mode: esp_hal::spi::Mode::_{param:mode} }}).expect("SPI bus configuration failed");"#
+            constructor #"let {handle}: espforge_runtime::SpiBus = espforge_runtime::SpiBus::build_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, {pin:miso}, espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}).expect("SPI bus configuration failed");"#
+            constructor #"let {handle}: espforge_runtime::SpiBus = espforge_runtime::SpiBus::build_write_only_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}).expect("SPI bus configuration failed");"#
             storage #"static {storage}: espforge_runtime::SpiBusStorage = espforge_runtime::SpiBusStorage::new();"#
-            endpoint #"espforge_runtime::ConfiguredSpiDevice::new({handle}, esp_hal::gpio::Output::new({bind:cs}, esp_hal::gpio::Level::{bind:cs_idle}, esp_hal::gpio::OutputConfig::default()), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: esp_hal::time::Rate::from_khz({bind:spi_khz}), mode: esp_hal::spi::Mode::_{bind:spi_mode} }}, espforge_runtime::CsPolarity::{bind:cs_polarity})"#
+            endpoint #"espforge_runtime::ConfiguredSpiDevice::new({handle}, espforge_runtime::output_pin({bind:cs}, espforge_runtime::Level::{bind:cs_idle}), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({bind:spi_khz}), mode: espforge_runtime::SpiMode::_{bind:spi_mode} }}, espforge_runtime::CsPolarity::{bind:cs_polarity})"#
             raw_type "espforge_runtime::ConfiguredSpiDevice"
-            raw #"espforge_runtime::ConfiguredSpiDevice::new({handle}, esp_hal::gpio::Output::new({pin:cs}, esp_hal::gpio::Level::High, esp_hal::gpio::OutputConfig::default()), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: esp_hal::time::Rate::from_khz({param:frequency}), mode: esp_hal::spi::Mode::_{param:mode} }}, espforge_runtime::CsPolarity::ActiveLow)"#
+            raw #"espforge_runtime::ConfiguredSpiDevice::new({handle}, espforge_runtime::output_pin({pin:cs}, espforge_runtime::Level::High), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}, espforge_runtime::CsPolarity::ActiveLow)"#
         }
         runtime "async" {
-            constructor #"let {handle}: espforge_runtime::AsyncSpiBus = espforge_runtime::AsyncSpiBus::build_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, {pin:miso}, espforge_runtime::SpiConfig {{ frequency: esp_hal::time::Rate::from_khz({param:frequency}), mode: esp_hal::spi::Mode::_{param:mode} }}).expect("SPI bus configuration failed");"#
-            constructor #"let {handle}: espforge_runtime::AsyncSpiBus = espforge_runtime::AsyncSpiBus::build_write_only_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, espforge_runtime::SpiConfig {{ frequency: esp_hal::time::Rate::from_khz({param:frequency}), mode: esp_hal::spi::Mode::_{param:mode} }}).expect("SPI bus configuration failed");"#
+            constructor #"let {handle}: espforge_runtime::AsyncSpiBus = espforge_runtime::AsyncSpiBus::build_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, {pin:miso}, espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}).expect("SPI bus configuration failed");"#
+            constructor #"let {handle}: espforge_runtime::AsyncSpiBus = espforge_runtime::AsyncSpiBus::build_write_only_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}).expect("SPI bus configuration failed");"#
             storage #"static {storage}: espforge_runtime::AsyncSpiBusStorage = espforge_runtime::AsyncSpiBusStorage::new();"#
-            endpoint #"espforge_runtime::ConfiguredAsyncSpiDevice::new({handle}, esp_hal::gpio::Output::new({bind:cs}, esp_hal::gpio::Level::{bind:cs_idle}, esp_hal::gpio::OutputConfig::default()), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: esp_hal::time::Rate::from_khz({bind:spi_khz}), mode: esp_hal::spi::Mode::_{bind:spi_mode} }}, espforge_runtime::CsPolarity::{bind:cs_polarity})"#
+            endpoint #"espforge_runtime::ConfiguredAsyncSpiDevice::new({handle}, espforge_runtime::output_pin({bind:cs}, espforge_runtime::Level::{bind:cs_idle}), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({bind:spi_khz}), mode: espforge_runtime::SpiMode::_{bind:spi_mode} }}, espforge_runtime::CsPolarity::{bind:cs_polarity})"#
             raw_type "espforge_runtime::ConfiguredAsyncSpiDevice"
-            raw #"espforge_runtime::ConfiguredAsyncSpiDevice::new({handle}, esp_hal::gpio::Output::new({pin:cs}, esp_hal::gpio::Level::High, esp_hal::gpio::OutputConfig::default()), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: esp_hal::time::Rate::from_khz({param:frequency}), mode: esp_hal::spi::Mode::_{param:mode} }}, espforge_runtime::CsPolarity::ActiveLow)"#
+            raw #"espforge_runtime::ConfiguredAsyncSpiDevice::new({handle}, espforge_runtime::output_pin({pin:cs}, espforge_runtime::Level::High), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}, espforge_runtime::CsPolarity::ActiveLow)"#
         }
         device {
             pin "cs"

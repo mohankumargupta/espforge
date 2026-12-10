@@ -10,7 +10,7 @@ impl PeripheralRegistry {
 }
 /// Constructed devices.
 pub struct Devices {
-    pub uart1: espforge_runtime::UartDevice<esp_hal::Blocking>,
+    pub uart1: espforge_runtime::UartDevice<espforge_runtime::Blocking>,
 }
 impl Devices {
     /// Build every declared device.
@@ -28,9 +28,9 @@ impl Devices {
                     unsafe { registry.peripherals.GPIO5.clone_unchecked() },
                     espforge_runtime::UartConfig {
                         baudrate: 9600,
-                        data_bits: esp_hal::uart::DataBits::_8,
-                        parity: esp_hal::uart::Parity::None,
-                        stop_bits: esp_hal::uart::StopBits::_1,
+                        data_bits: espforge_runtime::DataBits::_8,
+                        parity: espforge_runtime::Parity::None,
+                        stop_bits: espforge_runtime::StopBits::_1,
                     },
                 )
                 .expect("UART configuration failed"),

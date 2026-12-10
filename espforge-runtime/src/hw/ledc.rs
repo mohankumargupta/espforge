@@ -25,6 +25,18 @@ use esp_hal::ledc::timer::{Timer, TimerIFace};
 use esp_hal::ledc::{LSGlobalClkSource, Ledc, LowSpeed};
 use esp_hal::time::Rate;
 
+/// The timer number a generated `LedcTimer::build_in` call names
+/// (`espforge_runtime::LedcTimerId::Timer0`). A re-export rather than a runtime
+/// enum because `esp-hal` gates `Channel6`/`Channel7` on the chip's channel
+/// count, and a runtime match over them would not compile on a six-channel
+/// part.
+pub use esp_hal::ledc::timer::Number as LedcTimerId;
+
+/// The channel number a generated `PwmChannel::build` call names
+/// (`espforge_runtime::LedcChannelId::Channel0`). See [`LedcTimerId`] for why
+/// this is a re-export.
+pub use esp_hal::ledc::channel::Number as LedcChannelId;
+
 /// The LEDC driver's error, named once so a manifest never spells the
 /// `esp-hal` types.
 ///
@@ -105,12 +117,12 @@ pub struct LedcTimer {
 impl LedcTimer {
     /// Build and configure a timer from the chip's `LEDC` peripheral.
     ///
-    /// The generated code passes `timer::Number::Timer0..3`; no arithmetic
-    /// hides in this module.
+    /// The generated code passes `LedcTimerId::Timer0..3`; no arithmetic hides
+    /// in this module.
     pub fn build_in(
         storage: &'static LedcTimerStorage,
         peripheral: esp_hal::peripherals::LEDC<'static>,
-        number: esp_hal::ledc::timer::Number,
+        number: LedcTimerId,
         config: LedcTimerConfig,
     ) -> Result<Self, LedcError> {
         let ledc = storage.ledc.init(Ledc::new(peripheral));
@@ -157,11 +169,11 @@ pub struct PwmChannel {
 impl PwmChannel {
     /// Build and configure a channel on `timer`, driving `pin`.
     ///
-    /// `number` is the `channel::Number` variant the generated template
-    /// spells; `duty_pct` is the channel's initial brightness (0..=100).
+    /// `number` is the `LedcChannelId` variant the generated template spells;
+    /// `duty_pct` is the channel's initial brightness (0..=100).
     pub fn build(
         timer: LedcTimer,
-        number: esp_hal::ledc::channel::Number,
+        number: LedcChannelId,
         pin: impl esp_hal::gpio::interconnect::PeripheralOutput<'static>,
         duty_pct: u8,
     ) -> Result<Self, LedcError> {

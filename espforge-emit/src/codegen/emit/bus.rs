@@ -29,8 +29,8 @@ fn resource_of<'a>(board: &'a Board, bus: BusId, class: &str) -> Option<&'a Reso
 /// awaits) uses this; a bus's mode comes from [`Board::bus_mode`].
 pub(crate) fn runtime_type(runtime: Runtime) -> TokenStream {
     match runtime {
-        Runtime::Blocking => quote! { esp_hal::Blocking },
-        Runtime::Embassy => quote! { esp_hal::Async },
+        Runtime::Blocking => quote! { espforge_runtime::Blocking },
+        Runtime::Embassy => quote! { espforge_runtime::Async },
     }
 }
 
@@ -51,24 +51,24 @@ pub(crate) fn int(value: u32) -> Literal {
     Literal::u32_unsuffixed(value)
 }
 
-/// `esp_hal::time::Rate::from_khz(<khz>)`.
+/// `espforge_runtime::Frequency::from_khz(<khz>)`.
 pub(crate) fn rate(khz: u32) -> TokenStream {
     let khz = int(khz);
-    quote! { esp_hal::time::Rate::from_khz(#khz) }
+    quote! { espforge_runtime::Frequency::from_khz(#khz) }
 }
 
 pub(crate) fn parity(value: Parity) -> TokenStream {
     match value {
-        Parity::None => quote! { esp_hal::uart::Parity::None },
-        Parity::Even => quote! { esp_hal::uart::Parity::Even },
-        Parity::Odd => quote! { esp_hal::uart::Parity::Odd },
+        Parity::None => quote! { espforge_runtime::Parity::None },
+        Parity::Even => quote! { espforge_runtime::Parity::Even },
+        Parity::Odd => quote! { espforge_runtime::Parity::Odd },
     }
 }
 
 pub(crate) fn stop_bits(value: StopBits) -> TokenStream {
     match value {
-        StopBits::One => quote! { esp_hal::uart::StopBits::_1 },
-        StopBits::Two => quote! { esp_hal::uart::StopBits::_2 },
+        StopBits::One => quote! { espforge_runtime::StopBits::_1 },
+        StopBits::Two => quote! { espforge_runtime::StopBits::_2 },
     }
 }
 
@@ -217,7 +217,7 @@ pub(crate) fn uart_device(cx: &mut EmitCx, board: &Board, bus: BusId) -> TokenSt
                 #rx_tokens,
                 espforge_runtime::UartConfig {
                     baudrate: #baud,
-                    data_bits: esp_hal::uart::DataBits::_8,
+                    data_bits: espforge_runtime::DataBits::_8,
                     parity: #parity,
                     stop_bits: #stop_bits,
                 },
@@ -275,7 +275,7 @@ fn rmt_endpoint(cx: &mut EmitCx, board: &Board, transport: &ResourceBinding) -> 
     cx.device_once(
         &handle.to_string(),
         quote! {
-            let #handle = esp_hal::rmt::Rmt::new(#peripheral, #rate)
+            let #handle = espforge_runtime::Rmt::new(#peripheral, #rate)
                 .expect("RMT configuration failed") #into_async;
         },
     );
@@ -287,8 +287,8 @@ fn rmt_endpoint(cx: &mut EmitCx, board: &Board, transport: &ResourceBinding) -> 
     let config = match direction {
         RmtDirection::Tx => {
             let level = match transport.idle_level() {
-                RmtLevel::Low => quote! { esp_hal::gpio::Level::Low },
-                RmtLevel::High => quote! { esp_hal::gpio::Level::High },
+                RmtLevel::Low => quote! { espforge_runtime::Level::Low },
+                RmtLevel::High => quote! { espforge_runtime::Level::High },
             };
             let mut config = quote! {
                 espforge_runtime::TxChannelConfig::default()
@@ -311,17 +311,17 @@ fn rmt_endpoint(cx: &mut EmitCx, board: &Board, transport: &ResourceBinding) -> 
                         .with_carrier_modulation(true)
                         .with_carrier_high(#high)
                         .with_carrier_low(#low)
-                        .with_carrier_level(esp_hal::gpio::Level::Low)
+                        .with_carrier_level(espforge_runtime::Level::Low)
                 };
             }
             quote! {
-                esp_hal::rmt::TxChannelCreator::configure_tx(#handle.#channel, &#config)
+                espforge_runtime::TxChannelCreator::configure_tx(#handle.#channel, &#config)
                     .expect("RMT TX channel configuration failed")
                     .with_pin(#pin)
             }
         }
         RmtDirection::Rx => quote! {
-            esp_hal::rmt::RxChannelCreator::configure_rx(
+            espforge_runtime::RxChannelCreator::configure_rx(
                 #handle.#channel,
                 &espforge_runtime::RxChannelConfig::default().with_clk_divider(#divider),
             )

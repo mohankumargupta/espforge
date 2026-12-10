@@ -43,7 +43,7 @@ impl Devices {
                 unsafe { registry.peripherals.GPIO6.clone_unchecked() },
                 unsafe { registry.peripherals.GPIO7.clone_unchecked() },
                 espforge_runtime::I2cConfig {
-                    frequency: esp_hal::time::Rate::from_khz(400),
+                    frequency: espforge_runtime::Frequency::from_khz(400),
                 },
             )
             .expect("I2C bus configuration failed");

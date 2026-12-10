@@ -1097,12 +1097,12 @@ mod tests {
         let text = generated(&parts, &case.meta).unwrap();
         assert!(
             text.contains(
-                "let uart1_bus: espforge_runtime::UartDevice<esp_hal::Blocking> = \
+                "let uart1_bus: espforge_runtime::UartDevice<espforge_runtime::Blocking> = \
                  espforge_runtime::UartDevice::build("
             ),
             "{text}"
         );
-        assert!(text.contains("esp_hal::uart::Parity::None"), "{text}");
+        assert!(text.contains("espforge_runtime::Parity::None"), "{text}");
         assert!(text.contains("test::Gps::new(uart1_bus)"), "{text}");
         assert!(
             !text.contains("pub uart1:"),

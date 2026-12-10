@@ -236,25 +236,37 @@ signatures):
 
 ```rust
 // src/hw/config.rs (new)
-pub struct Frequency(u32);                 // kHz/hz constructors, no Rate
-pub enum SpiMode { Mode0, Mode1, Mode2, Mode3 }
-pub enum Level { Low, High }
-pub enum Pull { None, Up, Down }
-pub struct OutputConfig { /* drive, pull, open-drain */ }
-pub struct I2cConfig { pub frequency_hz: u32 }
-pub struct SpiConfig  { pub frequency_hz: u32, pub mode: SpiMode }
+pub use esp_hal::time::Rate as Frequency;   // `Frequency::from_khz(400)`
+pub use esp_hal::spi::Mode as SpiMode;      // `SpiMode::_0`..`SpiMode::_3`
+pub use esp_hal::gpio::{Level, Pull, OutputConfig};
+pub fn output_pin(pin: impl OutputPin, level: Level) -> Output<'static>;
+pub fn input_pin(pin: impl InputPin, pull: Pull) -> Input<'static>;
 
 // src/hw/ledc.rs
-pub enum LedcTimerId { T0, T1, T2, T3 }
+pub use esp_hal::ledc::timer::Number as LedcTimerId;
+pub use esp_hal::ledc::channel::Number as LedcChannelId;
 
 // src/hw/pcnt.rs
-pub fn pcnt_block(count: esp_hal::peripherals::PCNT) -> …
+pub fn pcnt_block(PCNT<'static>) -> esp_hal::pcnt::Pcnt<'static>;
 ```
+
+The names are **re-exports and free functions**, not new types: the goal of
+this phase is that no generated text and no `.kdl` entry spells `esp_hal`, not
+that the runtime grows a parallel model of the HAL. Two constraints forced the
+re-export shape:
+
+- `OutputPin`/`InputPin` are type aliases a manifest's `type` string already
+  names, and a type alias cannot carry an inherent `new`; the constructors are
+  therefore `espforge_runtime::output_pin`/`input_pin`.
+- `ledc::channel::Number`'s `Channel6`/`Channel7` are gated on the chip's
+  channel count (six-channel parts lack them), so a runtime `enum` mapping digits
+to variants cannot compile on every chip. The alias keeps the variant name and
+lets the existing slot tables decide which digits are emitted.
 
 `peripherals.kdl` then reads like:
 
 ```kdl
-constructor #"let {handle}: espforge_runtime::I2cBus = espforge_runtime::I2cBus::build_in(&{storage}, {peripheral}, {pin:sda}, {pin:scl}, espforge_runtime::I2cConfig { frequency_hz: {param:frequency} * 1000 }).expect("…");"#
+constructor #"let {handle}: espforge_runtime::I2cBus = espforge_runtime::I2cBus::build_in(&{storage}, {peripheral}, {pin:sda}, {pin:scl}, espforge_runtime::I2cConfig { frequency: espforge_runtime::Frequency::from_khz({param:frequency}) }).expect("…");"#
 ```
 
 with `{peripheral}` = the moved local (`I2C0`), never a field expression.
@@ -527,26 +539,35 @@ phases per session), not calendar weeks.
 **Gates:** 1–5 all green, no diff except new test files and `justfile`.
 **Rollback:** revert.
 
-### Phase A — Close the HAL seam (2–3 sessions)
+### Phase A — Close the HAL seam (landed: the naming half)
 
-1. `espforge-runtime/src/hw/config.rs` (+ `hw/mod.rs` export): `Frequency`,
-   `SpiMode`, `Level`, `Pull`, `OutputConfig`, `I2cConfig{frequency_hz}`,
-   `SpiConfig{frequency_hz, mode}`, `LedcTimerId`, `pcnt_block`.
-2. Runtime pin constructors take owned pins: `OutputPin::new(pin, level)`,
-   `InputPin::new(pin, pull)`, `Bidirectional::new(pin, pull)`,
-   `OpenDrainPin::new(pin, level, pull)`.
-3. Rewrite the four catalogue `codegen` blocks (`i2c`, `spi`, `ledc`, `pcnt`) and
-   `driver.rs`'s four pin templates to `espforge_runtime::*` only.
-4. `emit/codegen/emit/{bus.rs,logger.rs,device.rs,rust.rs}`: replace the
-   remaining `esp_hal::…` idioms with runtime aliases (UART framing, RMT,
-   TimerGroup entry stays — it is `main()`'s, explicitly allowed).
-5. `boundaries.rs`: add the `esp_hal` declared table for `schema` ({} after this
-   phase) and `emit` (the allowed `rust.rs` entry points only, with counts).
+1. `espforge-runtime/src/hw/config.rs` (+ glob export from `hw`): `Frequency`,
+   `SpiMode`, `Level`, `Pull`, `OutputConfig`, `output_pin`, `input_pin`;
+   `Blocking`/`Async` and the UART framing names are re-exported beside them.
+2. `LedcTimerId`, `LedcChannelId` aliases in `hw/ledc.rs`; `pcnt_block` in
+   `hw/pcnt.rs`; `Rmt`, `TxChannelCreator`, `RxChannelCreator` re-exported from
+   `hw/rmt.rs`.
+3. The four catalogue `codegen` blocks (`i2c`, `spi`, `ledc`, `pcnt`) and
+   `driver.rs`'s four pin templates now name `espforge_runtime::*` only.
+4. `emit/codegen/emit/{bus,device,raw}.rs` and one assertion in `rust.rs`
+   (`UartDevice<espforge_runtime::Blocking>`): UART framing, RMT setup and pin
+   construction moved to runtime names. `rust.rs`'s `init`/`TimerGroup` entry
+   stays — that is `main()`'s, explicitly allowed.
+5. `boundaries.rs::the_schema_names_no_hal_and_the_emitter_moves_toward_none`:
+   `schema` is an exact zero; `emit` is a shrink-only table
+   (`device.rs` 2 GPIO type spellings, `logger.rs` 6 log-target strings,
+   `rust.rs` 17 `main()` sites).
 
-**Gates:** 1–5; golden diff = every `generated.rs` where a constructor call
-changed spelling; target compile (gate 2) proves the runtime API actually exists.
-**Exit test:** `grep -rn esp_hal espforge-schema/src/*.kdl` → 0;
-`grep -rn esp_hal espforge-emit/src/...` → only the declared `rust.rs` sites.
+**Gates:** 1–5, with the golden diff at 35 `generated.rs` files and zero
+`main.rs`. Gate 5 (the 61-project compile) is what proves the new runtime names
+resolve on the target.
+**Exit test:** `grep -rn esp_hal espforge-schema/src` → 0, and the `emit` count
+never grows past the table above.
+**Deferred to Phase B:** owned-pin newtypes (`OutputPin::new(pin, level)`) and
+`I2cConfig{frequency_hz: u32}`. Both change public value shapes that generated
+code constructs; Phase B rewrites those call sites anyway (peripherals arrive by
+value), so doing them now would mean regenerating every golden twice for no
+behavioural gain. The naming seam is what makes that move mechanical.
 **Rollback:** revert; no data migrations.
 
 ### Phase B — Ownership by value, one atomic change (3–4 sessions)
@@ -687,10 +708,12 @@ The rewrite changes generated text, so it changes users' `src/generated.rs`,
    where emitted text changed (Phases A, B; not C, D, E).
 4. No public `.espf` syntax changes in this plan. If Phase I's external
    peripherals land, syntax is additive only.
-5. `espforge-runtime` API changes (Phase A adds, Phase B widens pins to owned)
-   are additive or source-compatible for generated projects; hand-written app
-   code that calls `I2cConfig { frequency: Rate }` would break — so keep the old
-   field as a deprecated free function (`I2cConfig::from_rate`) for one release.
+5. `espforge-runtime` API changes are additive in Phase A (re-exports and two
+   free functions; no field changes), so a hand-written app keeps compiling.
+   Phase B widens pins to owned values and changes `I2cConfig`/`SpiConfig`
+   fields; if source compatibility there matters, keep a deprecated
+   `I2cConfig::from_rate` for one release. Measure interest first: the runtime's
+   only consumers in-tree are generated projects, which are regenerated.
 
 ---
 
@@ -756,9 +779,11 @@ phase. Budget the wall-clock, not the diff size.
 
 ## 11. Open questions (decide before the phase that owns them)
 
-1. **Phase A:** should `espforge_runtime::I2cConfig` carry Hz (`u32`) or a
-   `Frequency` newtype? Recommendation: newtype, so kHz/Hz mistakes are a type
-   error rather than a factor of 1000.
+1. **Phase A (resolved, revisited for B):** `I2cConfig` keeps
+   `frequency: Frequency` (a `Rate` alias) for now. A `u32`-Hz newtype would
+   reject `from_khz`/`from_hz` mistakes at the type level but needs a fallible
+   or panicking conversion inside the runtime; in Phase B, decide it together
+   with the owned-pin shape so the golden churn happens once.
 2. **Phase B:** does `{pin:…}` ever need a *second* move of one pin (SPI `cs`
    bound to both a raw device and a configured device)? If yes, that is a real
    double-use the graph currently allows and the compiler will now reject —

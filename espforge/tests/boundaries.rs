@@ -223,7 +223,12 @@ fn counts_in(base: &Path, needle: &str) -> BTreeMap<String, usize> {
 }
 
 fn assert_ratchet(root: &Path, needle: &str, declared: &[(&str, usize)]) {
-    let found = counts(root, needle);
+    let base = root.join("espforge-elements").join("src");
+    assert_ratchet_in(&base, "espforge-elements", needle, declared);
+}
+
+fn assert_ratchet_in(base: &Path, krate: &str, needle: &str, declared: &[(&str, usize)]) {
+    let found = counts_in(base, needle);
     let declared: BTreeMap<String, usize> = declared
         .iter()
         .map(|(file, count)| ((*file).to_string(), *count))
@@ -242,8 +247,8 @@ fn assert_ratchet(root: &Path, needle: &str, declared: &[(&str, usize)]) {
 
     assert!(
         grown.is_empty() && stale.is_empty(),
-        "`{needle}` in `espforge-elements` drifted from the shrink-only list.\n\
-         New occurrences belong in `espforge-emit`, not here (G2.4):\n{}\n\
+        "`{needle}` in `{krate}` drifted from the shrink-only list.\n\
+         A new occurrence is a regression, not a plan:\n{}\n\
          Entries that no longer match (lower or delete them):\n{}",
         if grown.is_empty() {
             "  (none added)".to_string()
@@ -263,6 +268,40 @@ fn the_elements_crate_has_not_grown_a_new_hal_string() {
     let root = workspace_root();
     assert_ratchet(&root, "esp_hal", HAL_PATHS);
     assert_ratchet(&root, "quote!", QUOTE_MACROS);
+}
+
+/// `(file, occurrences)` of `esp_hal` under `espforge-schema/src`: empty since
+/// Phase A moved the catalogue and driver templates to runtime names.
+const SCHEMA_HAL_PATHS: &[(&str, usize)] = &[];
+
+/// The remaining `esp_hal` spellings in the emitter, shrink-only.
+///
+/// `rust.rs` owns `main()`'s `init`/`TimerGroup` (explicitly allowed: that is
+/// the one place the HAL is initialised), and `device.rs` still names
+/// `esp_hal::peripherals::GPIO<n>` as a deferred factory's stored type until
+/// Phase B moves ownership by value. `logger.rs` names `esp_hal` only as a log
+/// target prefix: a string the user may filter, not a path.
+const EMIT_HAL_PATHS: &[(&str, usize)] = &[
+    ("codegen/emit/device.rs", 2),
+    ("codegen/emit/logger.rs", 6),
+    ("codegen/rust.rs", 17),
+];
+
+#[test]
+fn the_schema_names_no_hal_and_the_emitter_moves_toward_none() {
+    let root = workspace_root();
+    assert_ratchet_in(
+        &root.join("espforge-schema").join("src"),
+        "espforge-schema",
+        "esp_hal",
+        SCHEMA_HAL_PATHS,
+    );
+    assert_ratchet_in(
+        &root.join("espforge-emit").join("src"),
+        "espforge-emit",
+        "esp_hal",
+        EMIT_HAL_PATHS,
+    );
 }
 
 /// The bus-class names a comparison may still write literally. `pwm` is the

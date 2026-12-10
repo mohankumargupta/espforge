@@ -81,7 +81,7 @@ fn emit_uart(cx: &mut EmitCx, board: &Board, resource: &Resource) {
             #rx,
             espforge_runtime::UartConfig {
                 baudrate: #baud,
-                data_bits: esp_hal::uart::DataBits::_8,
+                data_bits: espforge_runtime::DataBits::_8,
                 parity: #parity,
                 stop_bits: #stop_bits,
             },

@@ -29,8 +29,8 @@ impl Devices {
                 unsafe { registry.peripherals.GPIO7.clone_unchecked() },
                 unsafe { registry.peripherals.GPIO6.clone_unchecked() },
                 espforge_runtime::SpiConfig {
-                    frequency: esp_hal::time::Rate::from_khz(100),
-                    mode: esp_hal::spi::Mode::_0,
+                    frequency: espforge_runtime::Frequency::from_khz(100),
+                    mode: espforge_runtime::SpiMode::_0,
                 },
             )
             .expect("SPI bus configuration failed");
@@ -38,15 +38,14 @@ impl Devices {
             spi2: espforge_runtime::AsyncMutex::new(
                 espforge_runtime::ConfiguredAsyncSpiDevice::new(
                     spi2_bus,
-                    esp_hal::gpio::Output::new(
+                    espforge_runtime::output_pin(
                         unsafe { registry.peripherals.GPIO9.clone_unchecked() },
-                        esp_hal::gpio::Level::High,
-                        esp_hal::gpio::OutputConfig::default(),
+                        espforge_runtime::Level::High,
                     ),
                     espforge_runtime::Delay::new(),
                     espforge_runtime::SpiConfig {
-                        frequency: esp_hal::time::Rate::from_khz(100),
-                        mode: esp_hal::spi::Mode::_0,
+                        frequency: espforge_runtime::Frequency::from_khz(100),
+                        mode: espforge_runtime::SpiMode::_0,
                     },
                     espforge_runtime::CsPolarity::ActiveLow,
                 ),

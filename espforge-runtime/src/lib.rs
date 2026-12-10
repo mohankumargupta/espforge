@@ -108,14 +108,21 @@ impl core::fmt::Display for DeviceError {
 /// call site.
 #[cfg(any(target_arch = "riscv32", target_arch = "xtensa"))]
 mod hw {
+    mod config;
     mod i2c;
     mod ledc;
     mod spi;
     mod uart;
+    pub use config::*;
     pub use i2c::*;
     pub use ledc::*;
     pub use spi::*;
     pub use uart::*;
+
+    // The two driver modes, re-exported so a generated `Devices` field spells
+    // `espforge_runtime::UartDevice<espforge_runtime::Blocking>` rather than the
+    // `esp-hal` path.
+    pub use esp_hal::{Async, Blocking};
 
     /// Raw RMT pulse channels ([`PulseCode`], [`RmtError`], the channel
     /// endpoint aliases), behind the `rmt` feature: a project with no RMT
@@ -150,11 +157,10 @@ mod hw {
     #[cfg(feature = "ota")]
     pub use ota::*;
 
-    use esp_hal::gpio::Level;
     // `InputPin` names the esp-hal trait here; the public `InputPin`/`OutputPin`
     // names below are the concrete wrappers a manifest's type string spells.
     use esp_hal::gpio::InputPin as EspInputPin;
-    use esp_hal::gpio::{Flex, Input, InputConfig, Pin, Pull};
+    use esp_hal::gpio::{Flex, Input, InputConfig, Pin};
 
     /// The concrete output wrapper a manifest names in its `type` string.
     pub type OutputPin = esp_hal::gpio::Output<'static>;
@@ -256,10 +262,9 @@ mod hw {
         /// `pin` is the output pin moved in by value. The LED starts *off*:
         /// an active-low LED is off while the pin reads high.
         pub fn new(pin: impl esp_hal::gpio::OutputPin + 'static, active_low: bool) -> Self {
-            use esp_hal::gpio::{Output, OutputConfig};
             let off = if active_low { Level::High } else { Level::Low };
             Led {
-                pin: Output::new(pin, off, OutputConfig::default()),
+                pin: esp_hal::gpio::Output::new(pin, off, OutputConfig::default()),
                 active_low,
             }
         }

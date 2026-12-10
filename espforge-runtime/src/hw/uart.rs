@@ -25,7 +25,11 @@ use esp_hal::Async;
 use esp_hal::Blocking;
 use esp_hal::DriverMode;
 use esp_hal::gpio::{InputPin, OutputPin};
-use esp_hal::uart::{Config as EspConfig, DataBits, Instance, Parity, StopBits, Uart};
+use esp_hal::uart::{Config as EspConfig, Instance, Uart};
+
+/// The framing values a generated `UartConfig` spells. Re-exported so the
+/// emitted text names `espforge_runtime::Parity` rather than `esp_hal`.
+pub use esp_hal::uart::{DataBits, Parity, StopBits};
 
 /// Minimal UART configuration: baudrate plus the stable framing fields.
 #[derive(Debug, Clone, Copy)]

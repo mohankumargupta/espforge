@@ -27,9 +27,9 @@ impl Devices {
         let pwm_leds_bus: espforge_runtime::LedcTimer = espforge_runtime::LedcTimer::build_in(
                 &__PWM_LEDS_STORAGE,
                 unsafe { registry.peripherals.LEDC.clone_unchecked() },
-                esp_hal::ledc::timer::Number::Timer0,
+                espforge_runtime::LedcTimerId::Timer0,
                 espforge_runtime::LedcTimerConfig {
-                    frequency: esp_hal::time::Rate::from_hz(24000),
+                    frequency: espforge_runtime::Frequency::from_hz(24000),
                     duty_bits: 8,
                 },
             )
@@ -37,9 +37,9 @@ impl Devices {
         let pwm_servos_bus: espforge_runtime::LedcTimer = espforge_runtime::LedcTimer::build_in(
                 &__PWM_SERVOS_STORAGE,
                 unsafe { registry.peripherals.LEDC.clone_unchecked() },
-                esp_hal::ledc::timer::Number::Timer1,
+                espforge_runtime::LedcTimerId::Timer1,
                 espforge_runtime::LedcTimerConfig {
-                    frequency: esp_hal::time::Rate::from_hz(50),
+                    frequency: espforge_runtime::Frequency::from_hz(50),
                     duty_bits: 14,
                 },
             )
@@ -48,7 +48,7 @@ impl Devices {
             status: espforge_drivers::PwmChannel::from_endpoint(
                     espforge_runtime::PwmChannel::build(
                             pwm_leds_bus,
-                            esp_hal::ledc::channel::Number::Channel0,
+                            espforge_runtime::LedcChannelId::Channel0,
                             unsafe { registry.peripherals.GPIO4.clone_unchecked() },
                             25,
                         )
@@ -61,7 +61,7 @@ impl Devices {
             servo: espforge_drivers::PwmChannel::from_endpoint(
                     espforge_runtime::PwmChannel::build(
                             pwm_servos_bus,
-                            esp_hal::ledc::channel::Number::Channel1,
+                            espforge_runtime::LedcChannelId::Channel1,
                             unsafe { registry.peripherals.GPIO5.clone_unchecked() },
                             7,
                         )
