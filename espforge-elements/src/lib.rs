@@ -42,9 +42,9 @@ pub use model::{
     Board, BusDevice, BusId, BusMode, BusTransport, Carrier, Claim, ClaimedPin, Conflict,
     ConflictKind, Console, Device, Direction, Driver, FlashSize, GpioDecl, HeldClash, HeldResource,
     I2cTransport, Ident, LogLevel, LoggerConfig, Meta, OtaMeta, Owner, OwnerKind,
-    PeripheralRefusal, Pin, PinDevice, PinDeviceKind, PinUse, ProtocolService, ResourceGraph,
-    RmtChannelDevice, RmtDirection, RmtLevel, RmtTransport, Runtime, RuntimeSet, Service,
-    SpiTransport,
+    PeripheralRefusal, Pin, PinDevice, PinDeviceKind, PinUse, ProtocolService, ReserveDecl,
+    ResourceGraph, RmtChannelDevice, RmtDirection, RmtLevel, RmtTransport, Runtime, RuntimeSet,
+    Service, SpiTransport,
 };
 pub use options::{
     Answer, Answers, DerivedInputs, Origin, Resolved, ResolvedOptions, Why, resolve, resolve_with,

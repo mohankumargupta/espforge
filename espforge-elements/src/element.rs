@@ -20,7 +20,7 @@ use quote::format_ident;
 
 use crate::model::{
     Board, Bus, BusId, ClaimedPin, Conflict, ConflictKind, Device, GpioDecl, Ident, Meta, Owner,
-    PeripheralRefusal, Pin, PinUse, ResourceGraph, Service,
+    PeripheralRefusal, Pin, PinUse, ReserveDecl, ResourceGraph, Service,
 };
 
 /// The names the generated code already binds, so an id that matches one of
@@ -340,6 +340,16 @@ impl<'s> LowerCx<'s> {
 
     pub fn buses(&self) -> &[Bus] {
         self.resources.buses()
+    }
+
+    /// Record a lowered `<reserve>`.
+    pub fn add_reserve(&mut self, reserve: ReserveDecl) {
+        self.resources.add_reserve(reserve);
+    }
+
+    /// Every lowered `<reserve>`, in source order.
+    pub fn reserves(&self) -> &[ReserveDecl] {
+        self.resources.reserves()
     }
 
     /// Whether a physical peripheral name is already claimed.
@@ -717,6 +727,9 @@ pub struct EmitParts {
     /// Statements `Devices::new` runs before `Self { .. }`, in board order:
     /// a device's bus is built here, inside `Devices::new`.
     pub device_prelude: Vec<TokenStream>,
+    /// The board's `<reserve>` blocks: their handles become `Context` fields
+    /// and their types are generated beside `Devices`.
+    pub reserves: Vec<ReserveDecl>,
 }
 
 impl EmitCx {
@@ -831,6 +844,7 @@ impl EmitCx {
             service_prelude: self.service_prelude,
             startup: self.startup,
             device_prelude: self.device_prelude,
+            reserves: Vec::new(),
         }
     }
 }

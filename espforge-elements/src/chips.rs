@@ -354,6 +354,17 @@ pub fn has_rmt(name: &str) -> bool {
     chip_config(name).is_some_and(|chip| chip.contains("soc_has_rmt"))
 }
 
+/// Whether the chip has the named peripheral block (`I2S0`, `DMA_CH0`).
+///
+/// Read from `esp-metadata`'s `soc_has_<name>` symbol, like [`has_wifi`] and
+/// [`has_rmt`]: `<reserve>` uses it to refuse a name no element could build on
+/// this chip instead of letting it reach `generated.rs`. A name the catalog
+/// does not know has no peripheral rather than panicking.
+pub fn has_peripheral(chip: &str, name: &str) -> bool {
+    let symbol = format!("soc_has_{}", name.to_ascii_lowercase());
+    chip_config(chip).is_some_and(|chip| chip.contains(&symbol))
+}
+
 /// The RMT table for `chip`, or `None` when the chip has no verified RMT.
 ///
 /// Every chip the catalog knows is defined above, including the ones that
@@ -438,6 +449,21 @@ mod tests {
         assert_eq!(spi_instances("esp32s3"), 2);
         assert_eq!(spi_instances("esp32s2"), 2);
         assert_eq!(spi_instances("esp32"), 2);
+    }
+
+    /// `<reserve>` refuses a name no element could build on this chip.
+    #[test]
+    fn the_reservable_peripherals_follow_the_chip() {
+        assert!(has_peripheral("esp32c3", "I2S0"));
+        assert!(has_peripheral("esp32c3", "DMA_CH0"));
+        assert!(has_peripheral("esp32c3", "TWAI0"));
+        assert!(
+            has_peripheral("esp32c3", "i2s0"),
+            "the lookup is case-insensitive"
+        );
+        assert!(!has_peripheral("esp32c3", "I2S1"));
+        assert!(!has_peripheral("esp32h2", "WIFI"));
+        assert!(!has_peripheral("nonesuch", "I2S0"));
     }
 
     #[test]

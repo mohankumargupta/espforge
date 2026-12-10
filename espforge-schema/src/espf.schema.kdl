@@ -121,7 +121,7 @@ element "options" section="espforge" {
 // -------------------------------------------------------------- peripherals
 
 section "peripherals" {
-    summary "The chip's hardware blocks you use: gpio, i2c, spi, uart, rmt"
+    summary "The chip's hardware blocks you use: gpio, i2c, spi, uart, rmt, reserve"
     description "The chip's hardware blocks that your project uses. Each one gets an id that devices refer to with $id."
 }
 
@@ -217,6 +217,22 @@ element "rmt" section="peripherals" {
     }
     example "minimal" #"<rmt id="rmt0" />"#
     example "32MHz source" #"<rmt id="rmt0" frequency="32MHz" />"#
+}
+
+element "reserve" section="peripherals" {
+    summary "Raw silicon no bundled element covers"
+    description "Claims on-chip peripherals and pins for the app itself: I2S, DMA, ADC, TWAI, USB-OTG. The generated `Context` carries one field per `<reserve>` id holding the handles, so `src/app.rs` builds the hardware itself. Names are checked against the chip, and the pins against every other element: reserving `UART0` while the UART console is active, or a pin another device drives, is a `check` error."
+    attr "id" kind="ident" required=#true {
+        help "The `Context` field name: `<reserve id=\"audio\" />` is reached as `ctx.audio`."
+    }
+    attr "peripherals" kind="list" of="str" {
+        help "`peripherals+=\"I2S0\"`: a chip peripheral name, repeated once per handle. Case-insensitive; canonicalized to the esp-hal spelling."
+    }
+    attr "pins" kind="list" of="pin" {
+        help "`pins+=\"14\"`: a GPIO number, repeated once per pin. Reserved pins are the chip's `GPIO14` handle, not a configured line."
+    }
+    example "I2S with a DMA channel" #"<reserve id="audio" peripherals+="I2S0" peripherals+="DMA_CH0" pins+="14" pins+="15" />"#
+    example "TWAI controller" #"<reserve id="can" peripherals+="TWAI0" pins+="4" pins+="5" />"#
 }
 
 element "wifi" section="peripherals" {

@@ -376,6 +376,25 @@ impl Ident {
     pub fn rust_name(&self) -> String {
         self.raw.replace('-', "_")
     }
+
+    /// The id as an UpperCamelCase Rust type name (`audio` -> `Audio`,
+    /// `my-bus` -> `MyBus`): used for the generated `Reserved*` structs.
+    pub fn type_name(&self) -> String {
+        self.rust_name()
+            .split('_')
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => {
+                        first.to_ascii_uppercase().to_string()
+                            + &chars.as_str().to_ascii_lowercase()
+                    }
+                    None => String::new(),
+                }
+            })
+            .collect()
+    }
 }
 
 /// A GPIO number.
@@ -427,6 +446,8 @@ pub enum OwnerKind {
     Device(String),
     /// The on-chip Wi-Fi radio (`<wifi>`), which claims the `WIFI` block.
     Wifi,
+    /// A `<reserve>` block, which claims raw silicon for the app itself.
+    Reserve,
 }
 
 impl OwnerKind {
@@ -435,6 +456,7 @@ impl OwnerKind {
         match self {
             OwnerKind::Gpio => "gpio",
             OwnerKind::Pin(tag) => tag,
+            OwnerKind::Reserve => "reserve",
             OwnerKind::I2c => "i2c",
             OwnerKind::Spi => "spi",
             OwnerKind::Uart => "uart",
@@ -645,6 +667,8 @@ enum Undo {
     /// Buses are appended, so their ids are positional and the inverse of an
     /// append is a pop.
     Bus,
+    /// Reserves are appended too.
+    Reserve,
 }
 
 /// Pins, peripherals and buses: the resources a board owns.
@@ -656,6 +680,7 @@ pub struct ResourceGraph {
     /// element may claim. Not journaled: they are recorded before any element.
     held: BTreeMap<String, HeldResource>,
     buses: Vec<Bus>,
+    reserves: Vec<ReserveDecl>,
     /// Inverses of the claims made so far, oldest first.
     undo: Vec<Undo>,
 }
@@ -688,6 +713,9 @@ impl ResourceGraph {
                 }
                 Some(Undo::Bus) => {
                     self.buses.pop();
+                }
+                Some(Undo::Reserve) => {
+                    self.reserves.pop();
                 }
                 None => break,
             }
@@ -756,7 +784,7 @@ impl ResourceGraph {
         span: Range<usize>,
     ) -> Result<(), PeripheralRefusal> {
         let peripheral = peripheral.into();
-        if let Some(held) = self.held.get(&peripheral) {
+        if let Some(held) = self.held_for(&peripheral) {
             return Err(PeripheralRefusal::Held(HeldClash {
                 peripheral,
                 held: held.clone(),
@@ -796,6 +824,20 @@ impl ResourceGraph {
         );
     }
 
+    /// What holds `peripheral`, if anything: an exact hold, or a hold on one
+    /// of its parts (`TIMG0` is held by `TIMG0.timer0`).
+    ///
+    /// The prefix rule keeps `<reserve peripherals+="TIMG0">` from moving a
+    /// block the embassy scheduler has already taken a timer out of.
+    fn held_for(&self, peripheral: &str) -> Option<&HeldResource> {
+        self.held.get(peripheral).or_else(|| {
+            let prefix = format!("{peripheral}.");
+            self.held
+                .iter()
+                .find_map(|(name, held)| name.starts_with(&prefix).then_some(held))
+        })
+    }
+
     /// What holds `resource`, if the generated runtime does.
     pub fn held(&self, resource: &str) -> Option<&HeldResource> {
         self.held.get(resource)
@@ -827,6 +869,17 @@ impl ResourceGraph {
         &self.buses
     }
 
+    /// Append a lowered `<reserve>`; its id is its `Context` field name.
+    pub fn add_reserve(&mut self, reserve: ReserveDecl) {
+        self.reserves.push(reserve);
+        self.undo.push(Undo::Reserve);
+    }
+
+    /// Every lowered `<reserve>`, in source order.
+    pub fn reserves(&self) -> &[ReserveDecl] {
+        &self.reserves
+    }
+
     /// The bus whose id is `name`, in declaration order.
     pub fn bus_by_name(&self, name: &str) -> Option<BusId> {
         self.buses
@@ -853,6 +906,20 @@ pub enum Direction {
     Input,
     /// A line the driver switches between driving and reading.
     Bidirectional,
+}
+
+/// One lowered `<reserve>`: raw silicon the app takes directly.
+///
+/// Nothing emits a `Devices` field for it. The handles live on the generated
+/// `Context` (`ctx.audio`), because the app, not espforge, knows what the
+/// block is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReserveDecl {
+    pub id: Ident,
+    /// Canonical peripheral names (`I2S0`, `DMA_CH0`), in declaration order.
+    pub peripherals: Vec<String>,
+    /// The pin numbers, in declaration order.
+    pub pins: Vec<u8>,
 }
 
 /// A lowered `<gpio>`: an id, a pin, and the declared direction, if any.
@@ -2619,6 +2686,20 @@ mod tests {
         };
         assert_eq!(clash.peripheral, "UART0");
         assert_eq!(clash.held.holder, "the log console");
+    }
+
+    /// A block whose timer the runtime holds is itself unavailable: reserving
+    /// `TIMG0` on an embassy board would move a block in use.
+    #[test]
+    fn a_held_part_holds_the_whole_block() {
+        let mut g = ResourceGraph::new();
+        g.hold("TIMG0.timer0", "the embassy tick", "use another timer");
+        let refusal = g
+            .claim_peripheral("TIMG0", owner(OwnerKind::Reserve, "audio", 0), 0..0)
+            .expect_err("the scheduler holds one of its timers");
+        assert!(matches!(refusal, PeripheralRefusal::Held(_)));
+        g.claim_peripheral("TIMG1", owner(OwnerKind::Reserve, "audio", 0), 0..0)
+            .expect("another block is still free");
     }
 
     #[test]

@@ -2880,9 +2880,9 @@ options {
             assert!(schema.section_named(section).is_some(), "{section}");
         }
         // The `# devices` elements live beside the drivers that implement
-        // them (`espforge-drivers/drivers.schema.kdl`), so this file is the
-        // core vocabulary only: 23 elements.
-        assert_eq!(schema.elements.len(), 23);
+        // them (`espforge-schema/manifests/*.kdl`), so this file is the core
+        // vocabulary only: 24 elements.
+        assert_eq!(schema.elements.len(), 24);
         for tag in [
             "project",
             "chip",
@@ -2896,6 +2896,7 @@ options {
             "spi",
             "uart",
             "rmt",
+            "reserve",
             "wifi",
             "led",
             "button",
@@ -2910,7 +2911,7 @@ options {
         ] {
             assert!(schema.element(tag).is_some(), "{tag}");
         }
-        assert_eq!(schema.elements_in("peripherals").count(), 6);
+        assert_eq!(schema.elements_in("peripherals").count(), 7);
         assert_eq!(schema.elements_in("devices").count(), 4);
         assert_eq!(schema.elements_in("services").count(), 6);
 

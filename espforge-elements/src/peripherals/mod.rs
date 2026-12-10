@@ -2,6 +2,7 @@
 
 pub mod gpio;
 pub mod i2c;
+pub mod reserve;
 pub mod rmt;
 pub mod spi;
 pub mod uart;

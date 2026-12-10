@@ -558,6 +558,83 @@ mod tests {
         );
     }
 
+    /// `<reserve>` claims exactly what it names, and the board carries the
+    /// declaration so the emitter can put the handles on the `Context`.
+    #[test]
+    fn a_reserve_claims_the_silicon_it_names() {
+        let src = "# espforge\n\
+            \x20 <project name=\"audio\" />\n\
+            \x20 <chip type=\"esp32c3\" />\n\
+            \x20 <runtime type=\"blocking\" />\n\
+            # peripherals\n\
+            \x20 <reserve id=\"audio\" peripherals+=\"i2s0\" peripherals+=\"DMA_CH0\" pins+=\"4\" pins+=\"5\" />\n\
+            # devices\n\
+            # services\n";
+        let board = lower_src(src).expect("the reserve lowers");
+        let reserve = &board.resources.reserves()[0];
+        assert_eq!(reserve.id.raw, "audio");
+        assert_eq!(reserve.peripherals, ["I2S0", "DMA_CH0"]);
+        assert_eq!(reserve.pins, [4, 5]);
+        assert!(board.resources.claimed_peripheral("I2S0"));
+        for pin in [4, 5] {
+            assert_eq!(
+                board.resources.claim_of(Pin(pin)).unwrap().owner.kind,
+                OwnerKind::Reserve
+            );
+        }
+    }
+
+    /// A reserved pin another element already drives is a located conflict.
+    #[test]
+    fn a_reserved_pin_clashes_with_its_other_user() {
+        let src = BLINK.replace(
+            "# devices",
+            "  <reserve id=\"audio\" pins+=\"18\" />\n# devices",
+        );
+        let errors = lower_src(&src).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].code, codes::CONFLICT_PIN);
+        assert!(
+            errors[0].labels[0].text.contains("GPIO18"),
+            "{:?}",
+            errors[0].labels[0].text
+        );
+    }
+
+    /// The UART console owns `UART0`: reserving it says who has it, and how
+    /// to get it back.
+    #[test]
+    fn a_reserved_uart0_names_the_console() {
+        let src = BLINK.replace(
+            "# devices",
+            "  <reserve id=\"serial\" peripherals+=\"UART0\" />\n# devices",
+        );
+        let errors = lower_src(&src).unwrap_err();
+        assert_eq!(errors[0].code, codes::CONFLICT_RUNTIME_HELD);
+        assert_eq!(errors[0].message, "UART0 is held by the log console");
+        assert!(errors[0].labels[0].text.contains("jtag-serial"));
+    }
+
+    /// A name the chip does not have is refused at `check`, not inside the
+    /// generated Rust.
+    #[test]
+    fn a_reserve_of_missing_silicon_is_reported() {
+        let src = BLINK.replace(
+            "# devices",
+            "  <reserve id=\"audio\" peripherals+=\"I2S1\" />\n# devices",
+        );
+        let errors = lower_src(&src).unwrap_err();
+        assert_eq!(errors[0].code, codes::PERIPHERAL_NOT_SUPPORTED);
+        assert_eq!(errors[0].message, "peripheral not supported on this chip");
+        assert!(
+            errors[0].labels[0]
+                .text
+                .contains("I2S1 does not exist on esp32c3"),
+            "{:?}",
+            errors[0].labels[0].text
+        );
+    }
+
     #[test]
     fn a_gpio_without_a_direction_can_still_drive_an_led() {
         let src = BLINK.replace(" direction=\"output\"", "");
@@ -627,7 +704,7 @@ mod tests {
         assert_eq!(errors[0].code, codes::PERIPHERAL_UNSUPPORTED);
         assert_eq!(
             errors[0].message,
-            "`<pwm>` is not a known element in `# peripherals`; known: `<gpio>`, `<i2c>`, `<spi>`, `<uart>`, `<rmt>`, `<wifi>`"
+            "`<pwm>` is not a known element in `# peripherals`; known: `<gpio>`, `<i2c>`, `<spi>`, `<uart>`, `<rmt>`, `<reserve>`, `<wifi>`"
         );
     }
 
@@ -826,7 +903,7 @@ mod tests {
         assert_eq!(errors[0].code, codes::PERIPHERAL_UNSUPPORTED);
         assert_eq!(
             errors[0].message,
-            "`<button>` is not a known element in `# peripherals`; known: `<gpio>`, `<i2c>`, `<spi>`, `<uart>`, `<rmt>`, `<wifi>`"
+            "`<button>` is not a known element in `# peripherals`; known: `<gpio>`, `<i2c>`, `<spi>`, `<uart>`, `<rmt>`, `<reserve>`, `<wifi>`"
         );
     }
 

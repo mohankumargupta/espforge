@@ -148,16 +148,16 @@ For deferred pin construction in `FactoryArg`, replace stringified `line_from` t
 ### 3.3 Diagnostic Code Contract for Generic & User Peripherals
 
 To avoid adding per-class `DiagCode` constants for every new peripheral while preserving byte-identical diagnostics for migrated built-ins:
-1. Allocate **one generic peripheral diagnostic family** in `espforge-diagnostics/src/codes.rs`, registered in `ALL`, using the seven free numbers in the `501..=532` band so `the_slice_only_defines_the_codes_it_can_reach` needs no new range:
-   - `PERIPHERAL_NOT_SUPPORTED = "E0520"`
-   - `PERIPHERAL_INVALID_ID = "E0522"`
-   - `PERIPHERAL_INVALID_FREQUENCY = "E0523"`
-   - `PERIPHERAL_INVALID_PARAM = "E0524"`
-   - `PERIPHERAL_UNKNOWN_CAPABILITY = "E0525"`
-   - `PERIPHERAL_SLOT_UNAVAILABLE = "E0526"`
-   - `PERIPHERAL_SLOT_CONFLICT = "E0527"`
+1. Allocate **one generic peripheral diagnostic family** in `espforge-diagnostics/src/codes.rs`, registered in `ALL`, using free numbers in the `501..=532` band so `the_slice_only_defines_the_codes_it_can_reach` needs no new range:
+   - `PERIPHERAL_NOT_SUPPORTED = "E0522"`
+   - `PERIPHERAL_INVALID_ID = "E0523"`
+   - `PERIPHERAL_INVALID_FREQUENCY = "E0524"`
+   - `PERIPHERAL_INVALID_PARAM = "E0525"`
+   - `PERIPHERAL_UNKNOWN_CAPABILITY = "E0526"`
+   - `PERIPHERAL_SLOT_UNAVAILABLE = "E0527"`
+   - `PERIPHERAL_SLOT_CONFLICT = "E0528"`
 
-   That is 520 and 522–527; 528 and 529 stay free. Do not allocate outside the declared bands: the range test is a hardcoded allowlist, so a new band is a test edit rather than a code edit, and the band is large enough as it stands.
+   That is 522–528; 529 stays free. `E0520` is **not** usable: `GPIO_STRAPPING` already owns the number as `W0520`, and one number per message is the crate's rule. `E0521` is `UART_INVALID_BAUD`. Do not allocate outside the declared bands: the range test is a hardcoded allowlist, so a new band is a test edit rather than a code edit, and the band is large enough as it stands.
 2. Allow bundled `peripheral` declarations to attach optional legacy code overrides (matching `<led invalid="E0601" />` / `<button invalid="E0602" />` defaulting to `COMPONENT_INVALID = "E0615"`), so `<i2c>`, `<spi>`, `<uart>`, and `<rmt>` preserve `E0504`–`E0532` and `E0912`–`E0913` verbatim while every new or user-supplied peripheral uses the generic family with `{class}` / `{id}` interpolation.
 
 ### 3.4 Capability Matching (`provides`) Rules & Failure Modes
@@ -205,9 +205,10 @@ A user-supplied `peripheral` manifest’s `codegen` block names `espforge_runtim
    - Claims every named peripheral in `ResourceGraph::claim_peripheral` (respecting `hold_runtime_resources` so reserving `UART0` with `console="uart"` or `FLASH` with `<ota />` fails at `check`) and every pin in `ResourceGraph::claim_pin`.
    - **Validate every name before claiming it.** `claim_peripheral` takes any string and refuses only a clash or a runtime-held name, so `peripherals+="I2S1"` on a C3 would pass `check` and die inside `generated.rs`. Lowering resolves each name against the chip's peripheral table (`esp-metadata-generated`, the same source `chips.rs` reads) and reports `PERIPHERAL_NOT_SUPPORTED` with the element's span when it is unknown or absent on this chip. `pins+=` goes through the existing pin-capability check, so `GPIO99` is already a located error.
 2. **Define the generated `Reserved` type and its owner (decided, not optional):**
-   - `Context` owns the handles, one field per `<reserve>`: `pub audio: ReservedAudio`. `Devices::new` moves them out of `registry.peripherals` when it builds the context, so `app.rs` reaches `ctx.audio.i2s0` with no `steal()`.
+   - `Context` owns the handles, one field per `<reserve>`: `pub audio: ReservedAudio`. `main()` builds the `Reserved*` value by moving each handle out of `registry.peripherals` **after** `Devices::new` has finished borrowing the registry and before the embassy scheduler takes `TIMG0`, so `app.rs` reaches `ctx.audio.i2s0` with no `steal()`.
    - `pub struct ReservedAudio { pub i2s0: esp_hal::peripherals::I2S0<'static>, pub dma_ch0: esp_hal::peripherals::DMA_CH0<'static>, pub gpio14: esp_hal::peripherals::GPIO14<'static>, ... }` in `generated.rs`.
-   - Ownership shape: an owned field on Blocking and inside the project's `AsyncMutex` on Embassy, matching how every other context handle is handed out. An unused field is not an error: the struct is `pub` inside a generated `pub` context, so `dead_code` does not fire, and reserving silicon an app does not use yet is the point of the escape hatch.
+   - Ownership shape: an owned field on Blocking and inside the project's `AsyncMutex` on Embassy, matching how every other context handle is handed out; embassy apps reach the handles with `ctx.audio.lock().await`. An unused field is not an error: the struct is `pub` inside a generated `pub` context, so `dead_code` does not fire, and reserving silicon an app does not use yet is the point of the escape hatch.
+   - A held **part** holds the block: the embassy scheduler's `TIMG0.timer0` hold refuses `<reserve peripherals+="TIMG0" />` through a prefix rule, because moving the block would take the scheduler's timer with it.
    - Document clearly that `src/app.rs` *may* name `esp_hal` types on reserved handles (unlike `.kdl` manifests), and add a compile test exercising `<reserve>` with `Cargo.extra.toml` + `app.rs`.
 3. **Gate:** `just check-full` + new lowering conflict tests (reserved pin clash, reserved `UART0` clash, unknown peripheral name) + RISC-V compile test.
 

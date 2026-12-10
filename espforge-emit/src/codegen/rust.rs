@@ -12,7 +12,8 @@
 use anyhow::{Context, Result};
 use espforge_elements::element::EmitParts;
 use espforge_elements::{
-    Board, Device, EmitCx, LogLevel, Lowered, MainCtx, Meta, ResolvedOptions, Runtime, Service,
+    Board, Device, EmitCx, LogLevel, Lowered, MainCtx, Meta, ReserveDecl, ResolvedOptions, Runtime,
+    Service,
 };
 use proc_macro2::{Literal, TokenStream};
 use quote::format_ident;
@@ -30,7 +31,10 @@ pub fn generate(board: &Board, meta: &Meta, opts: &ResolvedOptions) -> Result<Ve
         Artifact::new("build.rs", build_rs(meta)?),
         Artifact::new("src/bin/main.rs", main(board, &parts, meta, opts)?),
         Artifact::new("src/generated.rs", generated(&parts, meta)?),
-        Artifact::new("src/lib.rs", lib(meta, !parts.device_fields.is_empty())?),
+        Artifact::new(
+            "src/lib.rs",
+            lib(meta, !parts.device_fields.is_empty(), &parts.reserves)?,
+        ),
     ])
 }
 
@@ -50,6 +54,7 @@ fn generated(parts: &EmitParts, meta: &Meta) -> Result<String> {
     let service_prelude = &parts.service_prelude;
     let module_items = &parts.module_items;
     let device_prelude = &parts.device_prelude;
+    let reserved_types = reserved_types(&parts.reserves);
 
     // `Devices` is byte-identical to the styles that predate devices (the
     // helloworld `Devices {}` with no `new`) when nothing is declared.
@@ -181,6 +186,8 @@ fn generated(parts: &EmitParts, meta: &Meta) -> Result<String> {
             }
         }
 
+        #(#reserved_types)*
+
         #devices
 
         #services
@@ -239,10 +246,56 @@ fn collect(board: &Board) -> EmitParts {
             service.emit(board, &mut cx);
         }
     }
-    cx.into_parts()
+    let mut parts = cx.into_parts();
+    parts.reserves = board.resources.reserves().to_vec();
+    parts
 }
 
-fn lib(meta: &Meta, has_devices: bool) -> Result<String> {
+/// One generated `Reserved*` struct per `<reserve>`: the raw handles, moved
+/// out of `Peripherals` by `main()` and owned by the `Context`.
+fn reserved_types(reserves: &[ReserveDecl]) -> Vec<TokenStream> {
+    reserves
+        .iter()
+        .map(|reserve| {
+            let name = format_ident!("Reserved{}", reserve.id.type_name());
+            let fields: Vec<TokenStream> = reserved_fields(reserve)
+                .into_iter()
+                .map(|(field, ty)| {
+                    quote::quote! { pub #field: esp_hal::peripherals::#ty<'static>, }
+                })
+                .collect();
+            quote::quote! {
+                #[doc = " Raw peripherals a `<reserve>` handed to the app."]
+                pub struct #name {
+                    #(#fields)*
+                }
+            }
+        })
+        .collect()
+}
+
+/// `(field name, esp-hal type name)` for one reserve's handles, in declaration
+/// order: peripherals first, then the reserved pins.
+fn reserved_fields(reserve: &ReserveDecl) -> Vec<(proc_macro2::Ident, proc_macro2::Ident)> {
+    reserve
+        .peripherals
+        .iter()
+        .map(|peripheral| {
+            (
+                format_ident!("{}", peripheral.to_ascii_lowercase()),
+                format_ident!("{}", peripheral),
+            )
+        })
+        .chain(
+            reserve
+                .pins
+                .iter()
+                .map(|pin| (format_ident!("gpio{}", pin), format_ident!("GPIO{}", pin))),
+        )
+        .collect()
+}
+
+fn lib(meta: &Meta, has_devices: bool, reserves: &[ReserveDecl]) -> Result<String> {
     // One universal accessor: the container decides the spelling. A blocking
     // board hands out `&mut`; an embassy board awaits the device's
     // `AsyncMutex`. A board with no devices keeps the shared-reference
@@ -286,6 +339,26 @@ fn lib(meta: &Meta, has_devices: bool) -> Result<String> {
     } else {
         quote::quote! {}
     };
+    // `<reserve>` hands the app raw silicon: one owned field per block on the
+    // blocking runtime, and inside the same `AsyncMutex` every other context
+    // handle uses on embassy.
+    let reserve_fields: Vec<TokenStream> = reserves
+        .iter()
+        .map(|reserve| {
+            let field = format_ident!("{}", reserve.id.rust_name());
+            let ty = format_ident!("Reserved{}", reserve.id.type_name());
+            match meta.runtime {
+                Runtime::Embassy => quote::quote! {
+                    #[doc = " Raw peripherals reserved for the app (lock to reach them)."]
+                    pub #field: espforge_runtime::AsyncMutex<generated::#ty>,
+                },
+                Runtime::Blocking => quote::quote! {
+                    #[doc = " Raw peripherals reserved for the app."]
+                    pub #field: generated::#ty,
+                },
+            }
+        })
+        .collect();
     let signal = if meta.runtime == Runtime::Embassy {
         quote::quote! {
             #[doc = " Define a cross-task signal. Usage: `crate::signal!(BUTTON_PRESSED)`"]
@@ -334,6 +407,7 @@ fn lib(meta: &Meta, has_devices: bool) -> Result<String> {
             pub devices: Devices,
             pub services: Services,
             #ota_field
+            #(#reserve_fields)*
         }
 
         #[doc = " Set by the entry point once wiring is complete."]
@@ -440,6 +514,43 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
         }
     };
 
+    // `<reserve>` moves its handles out of the registry after `Devices::new`
+    // has finished borrowing it, and before the embassy scheduler takes its
+    // own timer. Each is a partial move of `registry.peripherals`; the boot
+    // code still reads the remaining fields one by one.
+    let reserve_inits: Vec<TokenStream> = parts
+        .reserves
+        .iter()
+        .map(|reserve| {
+            let local = format_ident!("{}", reserve.id.rust_name());
+            let ty = format_ident!("Reserved{}", reserve.id.type_name());
+            let fields: Vec<TokenStream> = reserved_fields(reserve)
+                .into_iter()
+                .map(|(field, handle)| {
+                    quote::quote! { #field: registry.peripherals.#handle, }
+                })
+                .collect();
+            quote::quote! {
+                let #local = #crate_name::generated::#ty {
+                    #(#fields)*
+                };
+            }
+        })
+        .collect();
+    let reserve_context: Vec<TokenStream> = parts
+        .reserves
+        .iter()
+        .map(|reserve| {
+            let local = format_ident!("{}", reserve.id.rust_name());
+            match meta.runtime {
+                Runtime::Embassy => quote::quote! {
+                    #local: espforge_runtime::AsyncMutex::new(#local),
+                },
+                Runtime::Blocking => quote::quote! { #local, },
+            }
+        })
+        .collect();
+
     // `Services {}` without a `new` when nothing is declared keeps the
     // helloworld golden byte-identical; a declared service gets the
     // `Services::new()` constructor instead.
@@ -472,10 +583,18 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
                 let delay = espforge_runtime::Delay::new();
 
                 #devices
+                #(#reserve_inits)*
                 #services
                 #ota_init
 
-                let ctx = Context { logger, delay, devices, services, #ota_field };
+                let ctx = Context {
+                    logger,
+                    delay,
+                    devices,
+                    services,
+                    #ota_field
+                    #(#reserve_context)*
+                };
                 let ctx = CTX.init(ctx);
                 app::setup(ctx);
                 loop {
@@ -508,6 +627,7 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
                 let delay = espforge_runtime::Delay::new();
 
                 #devices
+                #(#reserve_inits)*
 
                 let timg0 = TimerGroup::new(registry.peripherals.TIMG0);
                 esp_rtos::start(timg0.timer0, registry.peripherals.FROM_CPU_INTR0);
@@ -517,7 +637,14 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
                 #(#startup)*
                 #ota_init
 
-                let ctx = Context { logger, delay, devices, services, #ota_field };
+                let ctx = Context {
+                    logger,
+                    delay,
+                    devices,
+                    services,
+                    #ota_field
+                    #(#reserve_context)*
+                };
                 let ctx = CTX.init(ctx);
                 app::setup(ctx, spawner).await;
                 loop {
@@ -708,7 +835,7 @@ mod tests {
             );
         }
 
-        let text = lib(&case.meta, true).unwrap();
+        let text = lib(&case.meta, true, &[]).unwrap();
         let context = text
             .split("pub struct Context {")
             .nth(1)
@@ -825,6 +952,61 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("false,"), "{text}");
+    }
+
+    /// A `<reserve>` gives the app raw handles: one generated struct, one
+    /// `Context` field, and a constructor that moves each handle out of the
+    /// registry (`steal()` would let two owners exist at once).
+    #[test]
+    fn a_reserve_moves_its_handles_onto_the_context() {
+        let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
+        let mut board = empty_board(&case);
+        board.resources.add_reserve(ReserveDecl {
+            id: Ident::new("audio", 0..0),
+            peripherals: vec!["I2S0".into(), "DMA_CH0".into()],
+            pins: vec![14],
+        });
+
+        let parts = collect(&board);
+        let text = generated(&parts, &case.meta).unwrap();
+        assert!(text.contains("pub struct ReservedAudio {"), "{text}");
+        assert!(
+            text.contains("pub i2s0: esp_hal::peripherals::I2S0<'static>,"),
+            "{text}"
+        );
+        assert!(
+            text.contains("pub dma_ch0: esp_hal::peripherals::DMA_CH0<'static>,"),
+            "{text}"
+        );
+        assert!(
+            text.contains("pub gpio14: esp_hal::peripherals::GPIO14<'static>,"),
+            "{text}"
+        );
+
+        let boot = main(&board, &parts, &case.meta, &case.opts).unwrap();
+        assert!(boot.contains("let audio = "), "{boot}");
+        assert!(boot.contains("i2s0: registry.peripherals.I2S0,"), "{boot}");
+        assert!(!boot.contains("clone_unchecked"), "{boot}");
+
+        let root = lib(&case.meta, false, &parts.reserves).unwrap();
+        assert!(
+            root.contains("pub audio: generated::ReservedAudio,"),
+            "{root}"
+        );
+
+        // Embassy hands out every context handle through the same mutex.
+        let embassy =
+            crate::codegen::test_support::case("esp32c3", Runtime::Embassy, true, &[], &[]);
+        let root = lib(&embassy.meta, false, &parts.reserves).unwrap();
+        assert!(
+            root.contains("pub audio: espforge_runtime::AsyncMutex<generated::ReservedAudio>,"),
+            "{root}"
+        );
+        let boot = main(&board, &parts, &embassy.meta, &embassy.opts).unwrap();
+        assert!(
+            boot.contains("audio: espforge_runtime::AsyncMutex::new(audio),"),
+            "{boot}"
+        );
     }
 
     /// A service that owns mutable state gets one module-scope `static`, and
@@ -1309,7 +1491,7 @@ mod tests {
         // There is no `Components` struct any more.
         assert!(!boot.contains("Components"), "{boot}");
         // Drawing needs `&mut`, so the accessor hands one out.
-        let lib = lib(&case.meta, true).unwrap();
+        let lib = lib(&case.meta, true, &[]).unwrap();
         assert!(lib.contains("& mut $ctx .devices"), "{lib}");
     }
 
@@ -1555,7 +1737,7 @@ mod tests {
         );
         assert!(!text.contains("core::cell::RefCell"), "{text}");
 
-        let lib = lib(&case.meta, true).unwrap();
+        let lib = lib(&case.meta, true, &[]).unwrap();
         assert!(lib.contains("lock()"), "{lib}");
         assert!(lib.contains("await"), "{lib}");
         assert!(!lib.contains("macro_rules! async_device"), "{lib}");
