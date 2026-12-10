@@ -29,7 +29,6 @@ const HAND_WRITTEN: &[&str] = &[
     "rmt",
     "rmt_rx",
     "rmt_tx",
-    "spi",
     "uart",
     "wifi",
     "wifi_station",

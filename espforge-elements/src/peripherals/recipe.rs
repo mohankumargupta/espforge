@@ -16,7 +16,8 @@ use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espforge_diagnostics::codes;
 use espforge_schema::{
-    Element as SchemaElement, ParamKind, PeripheralDecl, PeripheralName, PinUsage,
+    AttrKind, Element as SchemaElement, IdLimit, ParamKind, PeripheralDecl, PeripheralName,
+    PinUsage,
 };
 
 use crate::attrs::{Issue, key_span_of, unknown_attr};
@@ -78,19 +79,11 @@ impl Element for PeripheralElement {
         }
 
         for param in &decl.params {
-            let value =
-                match param.kind {
-                    ParamKind::Khz => {
-                        let Some(text) = attrs.text(&param.attr) else {
-                            let label =
-                                frequency_problem(&decl, resource.id().raw.as_str(), &param.attr);
-                            return Err(cx.report(
-                                decl.invalid_frequency,
-                                span,
-                                format!("invalid {} frequency", decl.tag),
-                                label,
-                            ));
-                        };
+            let value = match param.kind {
+                // An omitted frequency falls back to the class's own default
+                // (`<spi>` takes the runtime's 1MHz) before it is an error.
+                ParamKind::Khz => match attrs.text(&param.attr) {
+                    Some(text) => {
                         parse_khz(text, &decl.tag, resource.id().raw.as_str()).map_err(|label| {
                             cx.report(
                                 decl.invalid_frequency,
@@ -100,7 +93,22 @@ impl Element for PeripheralElement {
                             )
                         })?
                     }
-                    ParamKind::Number => attrs
+                    None => match param.default {
+                        Some(default) => default,
+                        None => {
+                            let label =
+                                frequency_problem(&decl, resource.id().raw.as_str(), &param.attr);
+                            return Err(cx.report(
+                                decl.invalid_frequency,
+                                span,
+                                format!("invalid {} frequency", decl.tag),
+                                label,
+                            ));
+                        }
+                    },
+                },
+                ParamKind::Number => {
+                    attrs
                         .number(&param.attr)
                         .or(param.default)
                         .unwrap_or_else(|| {
@@ -108,8 +116,9 @@ impl Element for PeripheralElement {
                                 "`{}` declares the `{}` parameter but no value to record",
                                 decl.tag, param.name
                             )
-                        }),
-                };
+                        })
+                }
+            };
             resource
                 .params
                 .insert(param.name.clone(), ResourceParam::Number(value));
@@ -200,14 +209,43 @@ fn resolve_peripheral(
         .strip_prefix(&decl.ids.prefix)
         .and_then(|rest| rest.parse::<u8>().ok())
         .filter(|instance| (first..=last).contains(instance));
+    let available = decl
+        .ids
+        .instances
+        .as_deref()
+        .map(|table| chip_instances(cx.chip(), table).max(1));
+
+    if decl.ids.limit == IdLimit::Offered {
+        // The chip's own table is the whole answer: an id it does not offer is
+        // reported by listing the ids it does (`the id must be spi2`).
+        let fits = instance.is_some_and(|instance| match available {
+            Some(available) => usize::from(instance - first) < available,
+            None => true,
+        });
+        if !fits {
+            let offered: Vec<String> = match available {
+                Some(available) => (0..available)
+                    .map(|offset| format!("{}{}", decl.ids.prefix, first + offset as u8))
+                    .collect(),
+                None => decl.ids.family_ids(),
+            };
+            let label = format!(
+                "<{} id=\"{raw}\">: the id must be {}",
+                decl.tag,
+                or_list(&offered)
+            );
+            return Err(invalid_id(cx, decl, span, label));
+        }
+        return Ok(peripheral_name(decl, raw));
+    }
+
     let Some(instance) = instance else {
         let expected = or_list(&decl.ids.family_ids());
         let label = format!("<{} id=\"{raw}\">: the id must be {expected}", decl.tag);
         return Err(invalid_id(cx, decl, span, label));
     };
 
-    if let Some(table) = &decl.ids.instances {
-        let available = chip_instances(cx.chip(), table);
+    if let Some(available) = available {
         if usize::from(instance - first) >= available {
             let first_id = format!("{}{first}", decl.ids.prefix);
             let more = if available > 1 {
@@ -308,12 +346,58 @@ fn describe(
                 format!("<{} id=\"{id}\"> {}", decl.tag, unknown_attr(attr, &known)),
             )
         }
-        Issue::Missing { attr } | Issue::Invalid { attr, .. } | Issue::Duplicate { attr } => cx
-            .report(
-                decl.invalid_pin,
+        // A parameter with its own code (`mode`) keeps its own title and its
+        // own list of accepted values; everything else is a pin problem.
+        Issue::Invalid { attr, value } => {
+            let Some(param) = decl
+                .params
+                .iter()
+                .find(|param| param.attr == attr && param.code.is_some())
+            else {
+                return cx.report(
+                    decl.invalid_pin,
+                    node_span(node),
+                    format!("invalid {} pin", decl.tag),
+                    pin_problem(decl, id, attr),
+                );
+            };
+            cx.report(
+                param.code.expect("the parameter has a code"),
                 node_span(node),
-                format!("invalid {} pin", decl.tag),
-                pin_problem(decl, id, attr),
-            ),
+                format!("invalid {} {}", decl.tag, param.name),
+                format!(
+                    "<{} id=\"{id}\"> {attr}=\"{value}\" must be {}",
+                    decl.tag,
+                    accepted_values(element, attr)
+                ),
+            )
+        }
+        Issue::Missing { attr } | Issue::Duplicate { attr } => cx.report(
+            decl.invalid_pin,
+            node_span(node),
+            format!("invalid {} pin", decl.tag),
+            pin_problem(decl, id, attr),
+        ),
     }
+}
+
+/// The values a parameter accepts, as the element's own `range`/`choices`
+/// spell them (`0, 1, 2 or 3`).
+fn accepted_values(element: &SchemaElement, attr: &str) -> String {
+    let declared = element
+        .attrs
+        .iter()
+        .find(|declared| declared.name == attr)
+        .unwrap_or_else(|| panic!("`{}` has no `{attr}` attribute", element.tag));
+    if let Some((low, high)) = declared.range {
+        let values: Vec<String> = (low..=high).map(|value| value.to_string()).collect();
+        return or_list(&values);
+    }
+    if let AttrKind::Choice(choices) = &declared.kind {
+        return or_list(choices);
+    }
+    panic!(
+        "`{}` reports a code for `{attr}`, which declares neither a range nor choices",
+        element.tag
+    );
 }

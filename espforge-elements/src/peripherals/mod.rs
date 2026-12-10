@@ -1,10 +1,16 @@
 //! Elements that live in `# peripherals`: hardware the chip provides.
+//!
+//! `i2c` and `spi` are declared in `espforge-schema/src/peripherals.kdl` and
+//! lowered by `recipe`. `uart` and `rmt` stay hand-written: each needs
+//! single-class behaviour (a second naming route and framing for UART, a
+//! cap-derived clock and channel-slot pool for RMT) that the catalogue
+//! deliberately does not encode. The reasons are recorded at the end of
+//! Phase 3 in `revised-espforge-elements.md`.
 
 pub mod gpio;
 pub mod recipe;
 pub mod reserve;
 pub mod rmt;
-pub mod spi;
 pub mod uart;
 pub mod wifi;
 

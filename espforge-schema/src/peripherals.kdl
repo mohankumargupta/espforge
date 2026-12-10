@@ -8,6 +8,18 @@
 //
 // A `pin`/`param` names an attribute the element declares; the schema refuses
 // a block that reads an attribute its element does not have.
+//
+// Deliberately absent: `uart` and `rmt`.
+//
+// `uart` needs a second naming route (`uart="UART1"` alongside the id) plus
+// per-chip `E0511`/`E0512` messages, a non-zero `baud_rate` check, and typed
+// framing; `rmt` needs a two-text chip gate, a caps-derived default frequency,
+// and a channel-slot pool. Both are single-class concerns, so under the Phase 3
+// kill criterion they stay thin hand-written elements over `Resource`
+// (`espforge-elements/src/peripherals/{uart,rmt}.rs`) rather than growing
+// pseudo-generic vocabulary here. `gpio` and `wifi` are hand-written by design.
+// Pool/caps vocabulary should be designed with Phase 4's `LEDC`, which needs the
+// same channel slots. See "Phase 3 status" in `revised-espforge-elements.md`.
 
 peripheral "i2c" {
     format_version 2
@@ -19,4 +31,22 @@ peripheral "i2c" {
     pin "scl" attr="scl" usage="bidirectional"
     param "frequency" attr="frequency" kind="khz"
     diagnostics invalid_id="E0504" invalid_pin="E0505" invalid_frequency="E0506" noun="I2C controller"
+}
+
+// `SPI0`/`SPI1` are the flash bus, so the family starts at `SPI2`; the chip's
+// own table is the whole answer, and an id it lacks is reported by listing the
+// ids it offers. An omitted `frequency` is the runtime's 1MHz.
+peripheral "spi" {
+    format_version 2
+    provides "spi"
+    kind "singleton"
+    ids "spi" family="2..=3" instances="spi" limit="offered"
+    peripheral from="id"
+    pin "sclk" attr="sclk" usage="bidirectional"
+    pin "mosi" attr="mosi" usage="bidirectional"
+    pin "miso" attr="miso" usage="bidirectional" optional=#true
+    pin "cs" attr="cs" usage="unspecified" optional=#true
+    param "frequency" attr="frequency" kind="khz" default="1000"
+    param "mode" attr="mode" kind="number" code="E0509"
+    diagnostics invalid_id="E0507" invalid_pin="E0508" invalid_frequency="E0510" noun="SPI controller"
 }

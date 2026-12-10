@@ -84,6 +84,18 @@ pub struct IdRule {
     pub fixed: Option<String>,
     /// The chip capability that bounds the family (`i2c`, `spi`, `uart`).
     pub instances: Option<String>,
+    /// How an id the chip's instance table does not offer is reported.
+    pub limit: IdLimit,
+}
+
+/// How an id outside the chip's instance table is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdLimit {
+    /// Name the chip and how many blocks it has
+    /// (`esp32c3 has 1 I2C controller, so use i2c0`).
+    Chip,
+    /// List only the ids the chip offers (`the id must be spi2`).
+    Offered,
 }
 
 /// How the esp-hal peripheral name is derived.
@@ -130,6 +142,10 @@ pub struct PeripheralParam {
     pub kind: ParamKind,
     /// The value when the attribute is absent, in the class's own unit.
     pub default: Option<u32>,
+    /// The diagnostic an invalid value reports, when the class has its own
+    /// (`mode` is not a pin). The schema's `range`/`choices` name the values
+    /// the message lists.
+    pub code: Option<DiagCode>,
 }
 
 /// How a declared parameter is read.
@@ -387,6 +403,21 @@ fn parse_ids(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<IdRule> {
         });
     let fixed = prop(node, "fixed", errors).map(|(value, _)| value);
     let instances = prop(node, "instances", errors).map(|(value, _)| value);
+    let limit = match prop(node, "limit", errors) {
+        None => IdLimit::Chip,
+        Some((value, value_span)) => match value.as_str() {
+            "chip" => IdLimit::Chip,
+            "offered" => IdLimit::Offered,
+            other => {
+                errors.push(err(
+                    value_span,
+                    format!("`{other}` is not an id limit"),
+                    "write `limit=\"chip\"` or `limit=\"offered\"`",
+                ));
+                return None;
+            }
+        },
+    };
     let Some(prefix) = prefix else {
         errors.push(err(
             span,
@@ -418,6 +449,7 @@ fn parse_ids(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<IdRule> {
         family,
         fixed,
         instances,
+        limit,
     })
 }
 
@@ -558,6 +590,7 @@ fn parse_param(
             return None;
         }
     };
+    let code = code_prop(node, "code", errors);
     let default = match prop(node, "default", errors) {
         None => None,
         Some((text, text_span)) => match text.parse::<u32>() {
@@ -578,6 +611,7 @@ fn parse_param(
             attr,
             kind,
             default,
+            code,
         },
         span,
     ))
@@ -724,6 +758,34 @@ mod tests {
         assert_eq!(decl.pins[0].name, "sda");
         assert_eq!(decl.pins[0].usage, PinUsage::Bidirectional);
         assert_eq!(decl.params[0].kind, ParamKind::Khz);
+    }
+
+    #[test]
+    fn the_bundled_catalogue_attaches_spi() {
+        let schema = load_all(&[SCHEMA_KDL, PERIPHERALS_SCHEMA_KDL]).expect("the catalogue loads");
+        let decl = schema
+            .element("spi")
+            .expect("`<spi>` is a schema element")
+            .peripheral
+            .as_ref()
+            .expect("`<spi>` has a catalogue block");
+        assert_eq!(decl.ids.family_ids(), ["spi2", "spi3"]);
+        assert_eq!(decl.ids.limit, IdLimit::Offered);
+        assert_eq!(decl.invalid_id, codes::SPI_INVALID_ID);
+        let miso = decl.pins.iter().find(|pin| pin.name == "miso").unwrap();
+        assert!(miso.optional, "a display bus omits MISO");
+        let mode = decl
+            .params
+            .iter()
+            .find(|param| param.name == "mode")
+            .unwrap();
+        assert_eq!(mode.code, Some(codes::SPI_INVALID_MODE));
+        let frequency = decl
+            .params
+            .iter()
+            .find(|param| param.name == "frequency")
+            .unwrap();
+        assert_eq!(frequency.default, Some(1000), "the runtime's 1MHz");
     }
 
     #[test]

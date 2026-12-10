@@ -248,6 +248,15 @@ A user-supplied `peripheral` manifest’s `codegen` block names `espforge_runtim
 4. **Kill Criterion:**
    If migrating `spi` or `uart` forces peripheral-specific Rust branches or control flow into `peripherals.kdl`, stop the catalog migration for that class and keep it as a thin hand-written element over `Resource`.
 
+**Phase 3 status (as executed).** `i2c` and `spi` live in the catalogue; `uart` and `rmt` stay hand-written. All 58 goldens stayed byte-identical and the existing `DiagCode`s and messages were preserved throughout.
+
+- **`i2c`** — migrated with no new vocabulary: `singleton`, `peripheral from="id"`, two bidirectional pins, a required `khz` frequency.
+- **`spi`** — migrated with three additions, each deliberately general because the next class needs it too, not because SPI is special: `limit="offered"` (report the ids the chip offers, so `<spi>` keeps its old "the id must be spi2" wording instead of taking i2c's "esp32c3 has 1 I2C controller, so use i2c0" sentence), a per-param diagnostic `code` (so `mode="4"` keeps `E0509`, "invalid spi mode", and a label listing `0, 1, 2 or 3`), and a param `default` (an omitted `frequency` falls back to the runtime's 1MHz instead of being required).
+- **`uart`** — not migrated. It would need, all for one class: a second naming route (`uart="UART1"` alongside the id, with `E0511`/`E0512` and two different message shapes, one of them naming the accepted spelling), the chip sentence "`UART2` does not exist on esp32c3: it has UART0..UART1" (a per-chip range listing, not the catalogue's noun+count sentence), the `baud_rate=0` refusal, and typed `Framing` (parity and stop bits carried as a struct param). Encoding those would put single-class vocabulary into a pseudo-generic catalogue, which is precisely what the kill criterion forbids. Revisit only if a second class needs the same "peripheral named by an attribute" validation, a non-zero numeric check, or struct-valued params.
+- **`rmt`** — not migrated. It needs a chip gate with two different "why" texts under one code (`E0530`: "`<chip>` has no RMT peripheral" vs "espforge has no verified RMT channel table for `<chip>` yet"), a default frequency derived from chip caps (`base_mhz * 1000`), a `SlotSpec::rmt_channels` pool, whole-block mode, and the `<rmt_tx>`/`<rmt_rx>` sub-elements that consume it. Pool and capability vocabulary is Phase 4's subject — `LEDC` needs the same channel-slot pool — so it should be designed once against two real classes rather than forced now against `rmt` alone.
+
+Neither class was left out of the Phase 2 IR: both lower onto `Resource`/`ResourceBinding` like the migrated ones. The remaining Phase 3 debt is their class-specific emission, which still lives beside `i2c`/`spi` in the emit crate's `bus_emit.rs`/`raw_bus.rs` arms.
+
 ---
 
 ### Phase 4 — Acceptance Test: `LEDC` Through the Generic Engine

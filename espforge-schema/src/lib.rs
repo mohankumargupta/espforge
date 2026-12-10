@@ -42,7 +42,7 @@ pub mod syntax;
 
 pub use manifests::DRIVER_MANIFESTS;
 pub use peripheral::{
-    IdRule, ParamKind, PeripheralDecl, PeripheralKind, PeripheralName, PeripheralParam,
+    IdLimit, IdRule, ParamKind, PeripheralDecl, PeripheralKind, PeripheralName, PeripheralParam,
     PeripheralPin, PinUsage,
 };
 
