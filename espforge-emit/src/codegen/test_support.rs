@@ -5,9 +5,8 @@
 //! the runtime and the peripheral list, not an option flag for them.
 
 use espforge_elements::{
-    Answers, Board, BusDevice, BusId, BusTransport, Console, DerivedInputs, Device, Driver,
-    I2cTransport, Ident, Meta, ProtocolService, ResolvedOptions, ResourceGraph, Runtime, Service,
-    resolve,
+    Answers, Board, BusDevice, BusId, Console, DerivedInputs, Device, Driver, Ident, Meta,
+    ProtocolService, ResolvedOptions, ResourceBinding, ResourceGraph, Runtime, Service, resolve,
 };
 use espforge_schema::schema;
 
@@ -104,12 +103,7 @@ pub fn device(feature: &'static str, deps: &[&str]) -> Device {
             dependencies: Vec::new(),
             manifest: None,
         },
-        transport: BusTransport::I2c(I2cTransport {
-            bus: BusId(0),
-            address: 0x3C,
-            endpoint: None,
-            async_endpoint: None,
-        }),
+        transport: ResourceBinding::i2c(BusId(0), 0x3C, None, None),
     })
 }
 

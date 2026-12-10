@@ -19,8 +19,8 @@ use proc_macro2::TokenStream;
 use quote::format_ident;
 
 use crate::model::{
-    Board, Bus, BusId, ClaimedPin, Conflict, ConflictKind, Device, GpioDecl, Ident, Meta, Owner,
-    PeripheralRefusal, Pin, PinUse, ReserveDecl, ResourceGraph, Service,
+    Board, BusId, ClaimedPin, Conflict, ConflictKind, Device, GpioDecl, Ident, Meta, Owner,
+    PeripheralRefusal, Pin, PinUse, ReserveDecl, Resource, ResourceGraph, Service,
 };
 
 /// The names the generated code already binds, so an id that matches one of
@@ -322,15 +322,15 @@ impl<'s> LowerCx<'s> {
     }
 
     /// Append a bus and return its id.
-    pub fn add_bus(&mut self, bus: Bus) -> BusId {
-        self.resources.add_bus(bus)
+    pub fn add_bus(&mut self, resource: Resource) -> BusId {
+        self.resources.add_bus(resource)
     }
 
-    pub fn bus(&self, id: BusId) -> Option<&Bus> {
+    pub fn bus(&self, id: BusId) -> Option<&Resource> {
         self.resources.bus(id)
     }
 
-    pub fn bus_mut(&mut self, id: BusId) -> Option<&mut Bus> {
+    pub fn bus_mut(&mut self, id: BusId) -> Option<&mut Resource> {
         self.resources.bus_mut(id)
     }
 
@@ -338,7 +338,7 @@ impl<'s> LowerCx<'s> {
         self.resources.bus_by_name(name)
     }
 
-    pub fn buses(&self) -> &[Bus] {
+    pub fn buses(&self) -> &[Resource] {
         self.resources.buses()
     }
 

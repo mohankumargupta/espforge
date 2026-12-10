@@ -5,8 +5,17 @@ use quote::{format_ident, quote};
 
 use crate::element::EmitCx;
 use crate::model::{
-    Board, Bus, BusId, BusMode, Parity, RmtChannelDevice, RmtDirection, RmtLevel, Runtime, StopBits,
+    Board, BusId, BusMode, Parity, Resource, ResourceBinding, RmtChannelDevice, RmtDirection,
+    RmtLevel, Runtime, StopBits,
 };
+
+/// The resource `bus`, when it is a `class` peripheral.
+fn resource_of<'a>(board: &'a Board, bus: BusId, class: &str) -> Option<&'a Resource> {
+    board
+        .resources
+        .bus(bus)
+        .filter(|resource| resource.class() == class)
+}
 
 /// The esp-hal driver-mode type for the project's runtime.
 ///
@@ -102,24 +111,17 @@ pub(crate) fn spi_types(mode: BusMode) -> (TokenStream, TokenStream, TokenStream
 /// Sync`, and the driver receives its address as a constructor argument, so
 /// nothing rewrites the address a driver passes.
 pub(crate) fn i2c_device(cx: &mut EmitCx, board: &Board, bus: BusId) -> TokenStream {
-    let Some(Bus::I2c {
-        id,
-        peripheral,
-        sda,
-        scl,
-        khz,
-    }) = board.resources.bus(bus)
-    else {
+    let Some(resource) = resource_of(board, bus, "i2c") else {
         return quote! {};
     };
 
     let mode = board.bus_mode(bus);
-    let handle = format_ident!("{}_bus", id.rust_name());
-    let storage = format_ident!("__{}_STORAGE", id.rust_name().to_uppercase());
-    let peripheral_tokens = peripheral_access(peripheral);
-    let sda_tokens = gpio(sda.pin().0);
-    let scl_tokens = gpio(scl.pin().0);
-    let rate_tokens = rate(*khz);
+    let handle = format_ident!("{}_bus", resource.id().rust_name());
+    let storage = format_ident!("__{}_STORAGE", resource.id().rust_name().to_uppercase());
+    let peripheral_tokens = peripheral_access(resource.require_peripheral());
+    let sda_tokens = gpio(resource.require_pin("sda").pin().0);
+    let scl_tokens = gpio(resource.require_pin("scl").pin().0);
+    let rate_tokens = rate(resource.khz());
     let (storage_ty, bus_ty, _) = i2c_types(mode);
     let key = handle.to_string();
     let inserted = cx.device_once(
@@ -162,25 +164,21 @@ pub(crate) fn i2c_device(cx: &mut EmitCx, board: &Board, bus: BusId) -> TokenStr
 /// The port's driver mode follows the project runtime, exactly like the raw
 /// field: `espforge-runtime` compiles one `UartDevice` flavour per build.
 pub(crate) fn uart_device(cx: &mut EmitCx, board: &Board, bus: BusId) -> TokenStream {
-    let Some(Bus::Uart {
-        id,
-        peripheral,
-        tx,
-        rx,
-        baud,
-        framing,
-    }) = board.resources.bus(bus)
-    else {
+    let Some(resource) = resource_of(board, bus, "uart") else {
         return quote! {};
     };
 
-    let handle = format_ident!("{}_bus", id.rust_name());
+    let handle = format_ident!("{}_bus", resource.id().rust_name());
     let runtime = runtime_type(board.meta.runtime);
     let bus_ty = quote! { espforge_runtime::UartDevice<#runtime> };
-    let peripheral_tokens = peripheral_access(peripheral);
-    let tx_tokens = gpio(tx.pin().0);
-    let rx_tokens = gpio(rx.pin().0);
-    let baud = int(*baud);
+    let peripheral_tokens = peripheral_access(resource.require_peripheral());
+    let tx_tokens = gpio(resource.require_pin("tx").pin().0);
+    let rx_tokens = gpio(resource.require_pin("rx").pin().0);
+    let baud = int(resource.require_number("baud"));
+    let framing = resource
+        .framing()
+        .copied()
+        .expect("a uart resource records its framing");
     let parity = parity(framing.parity);
     let stop_bits = stop_bits(framing.stop_bits);
     cx.device_once(
@@ -226,30 +224,22 @@ pub(crate) fn rmt_channel(
 pub(crate) fn rmt_device(
     cx: &mut EmitCx,
     board: &Board,
-    transport: &crate::model::RmtTransport,
+    transport: &ResourceBinding,
 ) -> TokenStream {
     rmt_endpoint(cx, board, transport)
 }
 
-fn rmt_endpoint(
-    cx: &mut EmitCx,
-    board: &Board,
-    transport: &crate::model::RmtTransport,
-) -> TokenStream {
-    let Some(Bus::Rmt {
-        id: bus_id,
-        peripheral,
-        khz,
-    }) = board.resources.bus(transport.bus)
-    else {
+fn rmt_endpoint(cx: &mut EmitCx, board: &Board, transport: &ResourceBinding) -> TokenStream {
+    let bus = transport.bus();
+    let Some(resource) = resource_of(board, bus, "rmt") else {
         return quote! {};
     };
 
-    let mode = board.bus_mode(transport.bus);
-    let handle = format_ident!("{}_bus", bus_id.rust_name());
-    let peripheral = peripheral_access(peripheral);
-    let rate = rate(*khz);
-    let clock = int(*khz);
+    let mode = board.bus_mode(bus);
+    let handle = format_ident!("{}_bus", resource.id().rust_name());
+    let peripheral = peripheral_access(resource.require_peripheral());
+    let rate = rate(resource.khz());
+    let clock = int(resource.khz());
     let into_async = match mode {
         BusMode::Blocking => quote! {},
         BusMode::Async => quote! { .into_async() },
@@ -262,13 +252,13 @@ fn rmt_endpoint(
         },
     );
 
-    let channel = format_ident!("channel{}", transport.channel);
-    let pin = gpio(transport.pin.pin().0);
-    let divider = Literal::u8_unsuffixed(transport.clk_divider);
-    let direction = transport.direction;
+    let channel = format_ident!("channel{}", transport.channel());
+    let pin = gpio(transport.require_pin("pin").pin().0);
+    let divider = Literal::u8_unsuffixed(transport.clk_divider());
+    let direction = transport.direction();
     let config = match direction {
         RmtDirection::Tx => {
-            let level = match transport.idle_level {
+            let level = match transport.idle_level() {
                 RmtLevel::Low => quote! { esp_hal::gpio::Level::Low },
                 RmtLevel::High => quote! { esp_hal::gpio::Level::High },
             };
@@ -278,10 +268,10 @@ fn rmt_endpoint(
                     .with_idle_output(true)
                     .with_idle_output_level(#level)
             };
-            if let Some(carrier) = transport.carrier {
-                let (high, low) = crate::rmt::carrier_ticks(
-                    *khz,
-                    transport.clk_divider,
+            if let Some(carrier) = transport.carrier() {
+                let (high, low) = crate::pool::carrier_ticks(
+                    resource.khz(),
+                    transport.clk_divider(),
                     carrier.hz,
                     carrier.duty,
                 )
@@ -332,30 +322,20 @@ pub(crate) fn spi_device(
     config_mode: u8,
     polarity: crate::model::CsPolarity,
 ) -> TokenStream {
-    let Some(Bus::Spi {
-        id,
-        peripheral,
-        sclk,
-        mosi,
-        miso,
-        khz,
-        mode,
-        ..
-    }) = board.resources.bus(bus)
-    else {
+    let Some(resource) = resource_of(board, bus, "spi") else {
         return quote! {};
     };
 
     let bus_mode = board.bus_mode(bus);
-    let handle = format_ident!("{}_bus", id.rust_name());
-    let storage = format_ident!("__{}_STORAGE", id.rust_name().to_uppercase());
-    let peripheral_tokens = peripheral_access(peripheral);
-    let sclk_tokens = gpio(sclk.pin().0);
-    let mosi_tokens = gpio(mosi.pin().0);
-    let rate_tokens = rate(*khz);
-    let mode_tokens = spi_mode(*mode);
+    let handle = format_ident!("{}_bus", resource.id().rust_name());
+    let storage = format_ident!("__{}_STORAGE", resource.id().rust_name().to_uppercase());
+    let peripheral_tokens = peripheral_access(resource.require_peripheral());
+    let sclk_tokens = gpio(resource.require_pin("sclk").pin().0);
+    let mosi_tokens = gpio(resource.require_pin("mosi").pin().0);
+    let rate_tokens = rate(resource.khz());
+    let mode_tokens = spi_mode(resource.require_number("mode") as u8);
     let (storage_ty, bus_ty, _) = spi_types(bus_mode);
-    let build = match miso {
+    let build = match resource.pin("miso") {
         Some(miso) => {
             let miso_tokens = gpio(miso.pin().0);
             quote! {

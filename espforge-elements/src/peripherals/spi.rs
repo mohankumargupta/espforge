@@ -13,9 +13,10 @@ use linkme::distributed_slice;
 use crate::attrs::Issue;
 use crate::element::{Element, LowerCx, Reported, Section};
 use crate::generated::spi::Attrs;
-use crate::model::{Bus, Owner, OwnerKind, Pin, PinUse};
+use crate::model::{Owner, OwnerKind, Pin, PinUse};
 use crate::peripherals::parse_khz;
 use crate::registry::ELEMENTS;
+use crate::resource::Resource;
 
 /// The `<spi>` element.
 pub struct Spi;
@@ -86,16 +87,16 @@ impl Element for Spi {
             None => None,
         };
 
-        cx.add_bus(Bus::Spi {
+        cx.add_bus(Resource::spi(
             id,
             peripheral,
             sclk,
             mosi,
             miso,
             khz,
-            mode: attrs.mode.value as u8,
+            attrs.mode.value as u8,
             cs,
-        });
+        ));
         Ok(())
     }
 }

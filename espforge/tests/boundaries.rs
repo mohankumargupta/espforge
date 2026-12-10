@@ -193,7 +193,7 @@ const QUOTE_MACROS: &[(&str, usize)] = &[
     ("devices/rmt.rs", 8),
     ("element.rs", 3),
     ("model.rs", 105),
-    ("raw_bus.rs", 22),
+    ("raw_bus.rs", 20),
     ("services/mod.rs", 1),
     ("services/wifi_station.rs", 7),
 ];

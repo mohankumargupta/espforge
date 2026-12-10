@@ -14,9 +14,10 @@ use linkme::distributed_slice;
 use crate::attrs::Issue;
 use crate::element::{Element, LowerCx, Reported, Section};
 use crate::generated::rmt::Attrs;
-use crate::model::{Bus, Owner, OwnerKind};
+use crate::model::{Owner, OwnerKind};
 use crate::peripherals::parse_khz;
 use crate::registry::ELEMENTS;
+use crate::resource::{Resource, SlotSpec};
 
 /// The `<rmt>` element.
 pub struct Rmt;
@@ -80,11 +81,12 @@ impl Element for Rmt {
         // to the same silicon.
         cx.claim_peripheral("RMT", owner, span)?;
 
-        cx.add_bus(Bus::Rmt {
+        cx.add_bus(Resource::rmt(
             id,
-            peripheral: "RMT".to_string(),
+            "RMT".to_string(),
             khz,
-        });
+            SlotSpec::rmt_channels(&caps),
+        ));
         Ok(())
     }
 }

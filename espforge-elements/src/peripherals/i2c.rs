@@ -11,9 +11,10 @@ use linkme::distributed_slice;
 use crate::attrs::Issue;
 use crate::element::{Element, LowerCx, Reported, Section};
 use crate::generated::i2c::Attrs;
-use crate::model::{Bus, Owner, OwnerKind, Pin, PinUse};
+use crate::model::{Owner, OwnerKind, Pin, PinUse};
 use crate::peripherals::parse_khz;
 use crate::registry::ELEMENTS;
+use crate::resource::Resource;
 
 /// The `<i2c>` element.
 pub struct I2c;
@@ -84,13 +85,7 @@ impl Element for I2c {
         let sda = claim_bus_pin(cx, attrs.sda.value, owner.clone(), span.clone())?;
         let scl = claim_bus_pin(cx, attrs.scl.value, owner, span)?;
 
-        cx.add_bus(Bus::I2c {
-            id,
-            peripheral,
-            sda,
-            scl,
-            khz,
-        });
+        cx.add_bus(Resource::i2c(id, peripheral, sda, scl, khz));
         Ok(())
     }
 }

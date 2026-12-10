@@ -27,6 +27,8 @@ use std::ops::Range;
 
 pub use espforge_schema::{RustExpr, RustPath, RustType};
 
+pub use crate::resource::{Resource, ResourceBinding};
+
 /// Which async model the generated project uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Runtime {
@@ -543,71 +545,6 @@ pub struct Conflict {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BusId(pub usize);
 
-/// A bus and the pins it owns.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Bus {
-    I2c {
-        id: Ident,
-        /// Upper-cased esp-hal peripheral name (`I2C0`, `I2C1`).
-        peripheral: String,
-        sda: ClaimedPin,
-        scl: ClaimedPin,
-        /// Bus frequency in kHz.
-        khz: u32,
-    },
-    Spi {
-        id: Ident,
-        /// Upper-cased esp-hal peripheral name (`SPI2`).
-        peripheral: String,
-        sclk: ClaimedPin,
-        mosi: ClaimedPin,
-        /// `None` is a write-only bus (no MISO pin).
-        miso: Option<ClaimedPin>,
-        /// Bus frequency in kHz.
-        khz: u32,
-        mode: u8,
-        /// Optional chip select for direct raw-bus use. A device declares its
-        /// own `cs` instead, so this is only present on a bus with no driver.
-        cs: Option<ClaimedPin>,
-    },
-    Uart {
-        id: Ident,
-        /// Upper-cased esp-hal peripheral name (`UART0`, `UART1`), which may
-        /// differ from the id when `uart="UART1"` is written explicitly.
-        peripheral: String,
-        tx: ClaimedPin,
-        rx: ClaimedPin,
-        /// Line speed for direct raw-bus use.
-        baud: u32,
-        /// Framing for direct raw-bus use.
-        framing: Framing,
-    },
-    /// The chip's RMT block.
-    ///
-    /// It owns no pins: a channel claims the pin it needs, so `<rmt>` alone is
-    /// only the block and its source clock. It deliberately emits no raw
-    /// handle — see `raw_bus::emit_raw_buses`.
-    Rmt {
-        id: Ident,
-        /// The esp-hal peripheral name (`RMT`); there is one block per chip.
-        peripheral: String,
-        /// The RMT source clock in kHz (80MHz, or 32MHz on `esp32h2`).
-        khz: u32,
-    },
-}
-
-impl Bus {
-    /// The bus id as the user wrote it.
-    pub fn id(&self) -> &Ident {
-        match self {
-            Bus::I2c { id, .. }
-            | Bus::Spi { id, .. }
-            | Bus::Uart { id, .. }
-            | Bus::Rmt { id, .. } => id,
-        }
-    }
-}
-
 /// One claim on a named hardware peripheral (`UART1`, `I2C0`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeripheralClaim {
@@ -679,7 +616,7 @@ pub struct ResourceGraph {
     /// Names the generated runtime holds (`UART0`, `TIMG0.timer0`), which no
     /// element may claim. Not journaled: they are recorded before any element.
     held: BTreeMap<String, HeldResource>,
-    buses: Vec<Bus>,
+    buses: Vec<Resource>,
     reserves: Vec<ReserveDecl>,
     /// Inverses of the claims made so far, oldest first.
     undo: Vec<Undo>,
@@ -850,22 +787,22 @@ impl ResourceGraph {
 
     /// Append a bus and return its id. Bus ids are positional and assigned in
     /// construction order (source order).
-    pub fn add_bus(&mut self, bus: Bus) -> BusId {
+    pub fn add_bus(&mut self, resource: Resource) -> BusId {
         let id = BusId(self.buses.len());
-        self.buses.push(bus);
+        self.buses.push(resource);
         self.undo.push(Undo::Bus);
         id
     }
 
-    pub fn bus(&self, id: BusId) -> Option<&Bus> {
+    pub fn bus(&self, id: BusId) -> Option<&Resource> {
         self.buses.get(id.0)
     }
 
-    pub fn bus_mut(&mut self, id: BusId) -> Option<&mut Bus> {
+    pub fn bus_mut(&mut self, id: BusId) -> Option<&mut Resource> {
         self.buses.get_mut(id.0)
     }
 
-    pub fn buses(&self) -> &[Bus] {
+    pub fn buses(&self) -> &[Resource] {
         &self.buses
     }
 
@@ -1330,7 +1267,7 @@ pub struct BusDevice {
     /// Everything that is independent of the bus kind.
     pub driver: Driver,
     /// The bus and the part's connection to it.
-    pub transport: BusTransport,
+    pub transport: ResourceBinding,
 }
 
 /// The codegen and lifecycle data every bus device has.
@@ -1396,60 +1333,6 @@ pub struct Driver {
     pub manifest: Option<String>,
 }
 
-/// The transports a bus device can actually emit.
-///
-/// Each variant is one concrete connection: an I2C part has an address, an SPI
-/// part owns a chip select, and a UART part owns the whole port. A UART port
-/// has exactly one peer, so lowering refuses a second device on it rather than
-/// emitting two builders for one peripheral.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BusTransport {
-    I2c(I2cTransport),
-    Spi(SpiTransport),
-    Uart(UartTransport),
-    Rmt(RmtTransport),
-}
-
-impl BusTransport {
-    /// The bus this device binds to.
-    pub fn bus(&self) -> BusId {
-        match self {
-            BusTransport::I2c(transport) => transport.bus,
-            BusTransport::Spi(transport) => transport.bus,
-            BusTransport::Uart(transport) => transport.bus,
-            BusTransport::Rmt(transport) => transport.bus,
-        }
-    }
-
-    /// The endpoint type for the resolved bus mode. An async device falls back
-    /// to its blocking endpoint only when the driver declared no async one.
-    pub fn endpoint(&self, asynchronous: bool) -> Option<&RustType> {
-        let (blocking, async_endpoint) = match self {
-            BusTransport::I2c(transport) => (
-                transport.endpoint.as_ref(),
-                transport.async_endpoint.as_ref(),
-            ),
-            BusTransport::Spi(transport) => (
-                transport.endpoint.as_ref(),
-                transport.async_endpoint.as_ref(),
-            ),
-            BusTransport::Uart(transport) => (
-                transport.endpoint.as_ref(),
-                transport.async_endpoint.as_ref(),
-            ),
-            BusTransport::Rmt(transport) => (
-                transport.endpoint.as_ref(),
-                transport.async_endpoint.as_ref(),
-            ),
-        };
-        if asynchronous {
-            async_endpoint.or(blocking)
-        } else {
-            blocking
-        }
-    }
-}
-
 /// Which way a raw RMT channel moves pulses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RmtDirection {
@@ -1493,76 +1376,13 @@ pub struct Carrier {
     pub duty: u8,
 }
 
-/// A raw RMT channel: one channel number, one pin, one direction.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RmtTransport {
-    /// The `<rmt>` block this channel was allocated from.
-    pub bus: BusId,
-    pub channel: u8,
-    pub direction: RmtDirection,
-    pub pin: ClaimedPin,
-    pub clk_divider: u8,
-    /// TX only; RX has no idle output.
-    pub idle_level: RmtLevel,
-    /// TX only.
-    pub carrier: Option<Carrier>,
-    /// The blocking endpoint type, when a deferred factory would store it.
-    pub endpoint: Option<RustType>,
-    /// The async endpoint type.
-    pub async_endpoint: Option<RustType>,
-}
-
 /// A raw RMT channel device (`<rmt_tx>` / `<rmt_rx>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RmtChannelDevice {
     pub id: Ident,
     /// The schema tag that built this (`rmt_tx` or `rmt_rx`).
     pub tag: String,
-    pub transport: RmtTransport,
-}
-
-/// A device on an I2C bus: the address is part of the connection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct I2cTransport {
-    pub bus: BusId,
-    /// The I2C address the device declares (`address="0x3C"`).
-    pub address: u8,
-    /// The endpoint type a deferred factory stores (blocking half).
-    pub endpoint: Option<RustType>,
-    /// The endpoint type a deferred async factory stores.
-    pub async_endpoint: Option<RustType>,
-}
-
-/// A device on a UART port.
-///
-/// A UART is point to point, so there is no address and no chip select: the
-/// device owns the port the `<uart>` declared. The endpoint types are the ones
-/// the recipe names, so a deferred factory can store the port it was built
-/// with.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UartTransport {
-    pub bus: BusId,
-    /// The endpoint type a deferred factory stores (blocking half).
-    pub endpoint: Option<RustType>,
-    /// The endpoint type a deferred async factory stores.
-    pub async_endpoint: Option<RustType>,
-}
-
-/// A device on an SPI bus: it owns its chip select and its own transfer mode.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpiTransport {
-    pub bus: BusId,
-    /// The chip select the device owns (`cs="9"`).
-    pub cs: ClaimedPin,
-    /// The device's own SPI mode and clock, when its recipe declares
-    /// `spi_config`.
-    pub spi_config: Option<SpiConfig>,
-    /// The level that asserts this device's chip select.
-    pub cs_polarity: CsPolarity,
-    /// The endpoint type a deferred factory stores (blocking half).
-    pub endpoint: Option<RustType>,
-    /// The endpoint type a deferred async factory stores.
-    pub async_endpoint: Option<RustType>,
+    pub transport: ResourceBinding,
 }
 
 impl BusDevice {
@@ -1811,34 +1631,38 @@ impl crate::element::Lowered for BusDevice {
         // The panel address is a constructor argument, not something the
         // endpoint rewrites: the driver's own `I2c` calls reach the address it
         // asks for, so a second part on the same bus is addressable too.
-        let handle = match transport {
+        let handle = match transport.class() {
             // The address is one of `driver.args`, in the position the manifest
             // wrote it: the driver's own `I2c` calls reach it.
-            BusTransport::I2c(i2c) => crate::bus_emit::i2c_device(cx, board, i2c.bus),
-            BusTransport::Spi(spi) => {
+            "i2c" => crate::bus_emit::i2c_device(cx, board, transport.bus()),
+            "spi" => {
                 // A config-declaring recipe applies its own mode and clock;
                 // every other part inherits the bus boot values.
-                let (config_khz, config_mode) = spi
-                    .spi_config
+                let (config_khz, config_mode) = transport
+                    .spi_config()
                     .map(|config| (config.khz, config.mode))
-                    .unwrap_or_else(|| match board.resources.bus(spi.bus) {
-                        Some(Bus::Spi { khz, mode, .. }) => (*khz, *mode),
-                        _ => unreachable!("an SPI transport names an SPI bus"),
+                    .unwrap_or_else(|| match board.resources.bus(transport.bus()) {
+                        Some(resource) => (
+                            resource.require_number("frequency"),
+                            resource.require_number("mode") as u8,
+                        ),
+                        None => unreachable!("an SPI binding names an SPI bus"),
                     });
                 crate::bus_emit::spi_device(
                     cx,
                     board,
-                    spi.bus,
-                    spi.cs.pin().0,
+                    transport.bus(),
+                    transport.require_pin("cs").pin().0,
                     config_khz,
                     config_mode,
-                    spi.cs_polarity,
+                    transport.cs_polarity(),
                 )
             }
             // A UART port has one peer, so the device takes the whole port and
             // emission builds it once: lowering already refused a second bind.
-            BusTransport::Uart(uart) => crate::bus_emit::uart_device(cx, board, uart.bus),
-            BusTransport::Rmt(rmt) => crate::bus_emit::rmt_device(cx, board, rmt),
+            "uart" => crate::bus_emit::uart_device(cx, board, transport.bus()),
+            "rmt" => crate::bus_emit::rmt_device(cx, board, transport),
+            other => unreachable!("a device binds to a known resource class, not `{other}`"),
         };
 
         // The endpoint is the constructor's first argument, unless the manifest
@@ -2299,7 +2123,7 @@ impl Board {
         self.resources
             .buses()
             .iter()
-            .any(|bus| matches!(bus, Bus::Rmt { .. }))
+            .any(|resource| resource.class() == "rmt")
             || self
                 .devices
                 .iter()

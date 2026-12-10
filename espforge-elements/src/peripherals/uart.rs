@@ -13,8 +13,9 @@ use linkme::distributed_slice;
 use crate::attrs::Issue;
 use crate::element::{Element, LowerCx, Reported, Section};
 use crate::generated::uart::{Attrs, Parity as SchemaParity, StopBits as SchemaStopBits};
-use crate::model::{Bus, Framing, Owner, OwnerKind, Parity, Pin, PinUse, StopBits};
+use crate::model::{Framing, Owner, OwnerKind, Parity, Pin, PinUse, StopBits};
 use crate::registry::ELEMENTS;
+use crate::resource::Resource;
 
 /// The `<uart>` element.
 pub struct Uart;
@@ -107,13 +108,13 @@ impl Element for Uart {
         let tx = claim_bus_pin(cx, attrs.tx.value, owner.clone(), span.clone())?;
         let rx = claim_bus_pin(cx, attrs.rx.value, owner, span)?;
 
-        cx.add_bus(Bus::Uart {
+        cx.add_bus(Resource::uart(
             id,
             peripheral,
             tx,
             rx,
-            baud: attrs.baud_rate.value,
-            framing: Framing {
+            attrs.baud_rate.value,
+            Framing {
                 parity: match attrs.parity.value {
                     SchemaParity::None => Parity::None,
                     SchemaParity::Even => Parity::Even,
@@ -124,7 +125,7 @@ impl Element for Uart {
                     SchemaStopBits::N2 => StopBits::Two,
                 },
             },
-        });
+        ));
         Ok(())
     }
 }

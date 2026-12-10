@@ -15,9 +15,10 @@ pub mod dynamic_attrs;
 pub mod element;
 pub mod lower;
 pub mod peripherals;
+pub mod pool;
 pub mod raw_bus;
 pub mod registry;
-pub mod rmt;
+pub mod resource;
 pub mod schema;
 
 /// One `Attrs` struct per hand-written element, written by `build.rs`.
@@ -39,17 +40,17 @@ pub use element::{Element, EmitCx, LowerCx, Lowered, MainCtx, PinRefusal, Report
 pub use espforge_schema::{Compat, Kind, OptValue, OptionDef, Requires, Schema};
 pub use lower::lower;
 pub use model::{
-    Board, BusDevice, BusId, BusMode, BusTransport, Carrier, Claim, ClaimedPin, Conflict,
-    ConflictKind, Console, Device, Direction, Driver, FlashSize, GpioDecl, HeldClash, HeldResource,
-    I2cTransport, Ident, LogLevel, LoggerConfig, Meta, OtaMeta, Owner, OwnerKind,
-    PeripheralRefusal, Pin, PinDevice, PinDeviceKind, PinUse, ProtocolService, ReserveDecl,
-    ResourceGraph, RmtChannelDevice, RmtDirection, RmtLevel, RmtTransport, Runtime, RuntimeSet,
-    Service, SpiTransport,
+    Board, BusDevice, BusId, BusMode, Carrier, Claim, ClaimedPin, Conflict, ConflictKind, Console,
+    Device, Direction, Driver, FlashSize, GpioDecl, HeldClash, HeldResource, Ident, LogLevel,
+    LoggerConfig, Meta, OtaMeta, Owner, OwnerKind, PeripheralRefusal, Pin, PinDevice,
+    PinDeviceKind, PinUse, ProtocolService, ReserveDecl, Resource, ResourceBinding, ResourceGraph,
+    RmtChannelDevice, RmtDirection, RmtLevel, Runtime, RuntimeSet, Service,
 };
 pub use options::{
     Answer, Answers, DerivedInputs, Origin, Resolved, ResolvedOptions, Why, resolve, resolve_with,
 };
 pub use registry::elements;
+pub use resource::{ResourceParam, SlotSpec};
 pub use schema::Session;
 
 #[cfg(test)]

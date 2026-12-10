@@ -27,12 +27,11 @@ use crate::devices::{invalid_element, invalid_id, span_of, unknown_gpio, wrong_d
 use crate::dynamic_attrs::ValidatedAttrs;
 use crate::element::{Element, LowerCx, Reported, Section, is_rust_ident};
 use crate::model::{
-    Bus, BusDevice, BusId, BusTransport, Carrier, ClaimedPin, CsPolarity, Device, Direction,
-    Driver, FactoryArg, I2cTransport, Ident, Init, Owner, OwnerKind, Pin, PinUse, PinsDevice,
-    RmtDirection, RmtLevel, RmtTransport, Runtime, SpiConfig as DeviceSpiConfig, SpiTransport,
-    Step, UartTransport,
+    BusDevice, BusId, Carrier, ClaimedPin, CsPolarity, Device, Direction, Driver, FactoryArg,
+    Ident, Init, Owner, OwnerKind, Pin, PinUse, PinsDevice, ResourceBinding, RmtDirection,
+    RmtLevel, Runtime, SpiConfig as DeviceSpiConfig, Step,
 };
-use crate::rmt::{allocate_rmt_channel, carrier_ticks};
+use crate::pool::{allocate_rmt_channel, carrier_ticks};
 
 /// The interpreter for one schema element that declares a driver recipe.
 ///
@@ -174,7 +173,7 @@ fn lower_recipe<'s>(
     let multi = !element_recipe.transports.is_empty();
     // Kept outside the branch: the UART single-peer diagnostic names it.
     let mut bus_name = "";
-    let (bus, kind): (Option<BusId>, &str) = if multi {
+    let (bus, kind): (Option<BusId>, String) = if multi {
         match values.reference(bus_attr) {
             Some(reference) => {
                 bus_name = reference.name;
@@ -191,10 +190,7 @@ fn lower_recipe<'s>(
                     ));
                 };
                 let kind = match cx.bus(found) {
-                    Some(Bus::I2c { .. }) => "i2c",
-                    Some(Bus::Spi { .. }) => "spi",
-                    Some(Bus::Uart { .. }) => "uart",
-                    Some(Bus::Rmt { .. }) => "rmt",
+                    Some(resource) => resource.class().to_string(),
                     None => {
                         return Err(cx.report(
                             codes::DEVICE_INVALID,
@@ -210,10 +206,10 @@ fn lower_recipe<'s>(
                 (Some(found), kind)
             }
             // No reference: the manifest's own busless variant, if it has one.
-            None => (None, "none"),
+            None => (None, "none".to_string()),
         }
     } else if element_recipe.bus == "none" {
-        (None, "none")
+        (None, "none".to_string())
     } else {
         let Some(reference) = values.reference(bus_attr) else {
             return Err(invalid_element(
@@ -237,10 +233,7 @@ fn lower_recipe<'s>(
             ));
         };
         let kind = match cx.bus(found) {
-            Some(Bus::I2c { .. }) => "i2c",
-            Some(Bus::Spi { .. }) => "spi",
-            Some(Bus::Uart { .. }) => "uart",
-            Some(Bus::Rmt { .. }) => "rmt",
+            Some(resource) => resource.class().to_string(),
             None => {
                 return Err(cx.report(
                     codes::DEVICE_INVALID,
@@ -704,7 +697,7 @@ fn lower_recipe<'s>(
 
     // 10b. one concrete bus kind, so emission never has to rediscover the bus
     // from independent optional fields.
-    let transport = match kind {
+    let transport = match kind.as_str() {
         "i2c" => {
             let Some(address) = address else {
                 return Err(cx.report(
@@ -717,12 +710,7 @@ fn lower_recipe<'s>(
                     ),
                 ));
             };
-            BusTransport::I2c(I2cTransport {
-                bus,
-                address,
-                endpoint: endpoint.clone(),
-                async_endpoint: async_endpoint.clone(),
-            })
+            ResourceBinding::i2c(bus, address, endpoint.clone(), async_endpoint.clone())
         }
         "spi" => {
             let Some(cs) = cs else {
@@ -736,14 +724,14 @@ fn lower_recipe<'s>(
                     ),
                 ));
             };
-            BusTransport::Spi(SpiTransport {
+            ResourceBinding::spi(
                 bus,
                 cs,
                 spi_config,
                 cs_polarity,
-                endpoint: endpoint.clone(),
-                async_endpoint: async_endpoint.clone(),
-            })
+                endpoint.clone(),
+                async_endpoint.clone(),
+            )
         }
         // A UART port has one peer: the device owns it. A second device on
         // the same port would build the peripheral twice, so it is refused
@@ -792,11 +780,7 @@ fn lower_recipe<'s>(
                     message,
                 ));
             }
-            BusTransport::Uart(UartTransport {
-                bus,
-                endpoint: endpoint.clone(),
-                async_endpoint: async_endpoint.clone(),
-            })
+            ResourceBinding::uart(bus, endpoint.clone(), async_endpoint.clone())
         }
         "rmt" => {
             if init == Init::Deferred {
@@ -841,10 +825,10 @@ fn lower_recipe<'s>(
                     format!("<{tag} id=\"{}\">: {why}", id.raw),
                 ));
             };
-            let khz = match cx.bus(bus) {
-                Some(Bus::Rmt { khz, .. }) => *khz,
-                _ => unreachable!("the bus was checked to be an RMT block"),
-            };
+            let khz = cx
+                .bus(bus)
+                .map(|resource| resource.khz())
+                .expect("the bus was checked to be an RMT block");
 
             let requested = match values.number("channel") {
                 Some(channel) if channel <= u32::from(u8::MAX) => Some(channel as u8),
@@ -929,17 +913,17 @@ fn lower_recipe<'s>(
                 None => None,
             };
 
-            BusTransport::Rmt(RmtTransport {
+            ResourceBinding::rmt(
                 bus,
                 channel,
-                direction: rmt_direction,
+                rmt_direction,
                 pin,
-                clk_divider: config.clk_divider,
+                config.clk_divider,
                 idle_level,
                 carrier,
-                endpoint: endpoint.clone(),
-                async_endpoint: async_endpoint.clone(),
-            })
+                endpoint.clone(),
+                async_endpoint.clone(),
+            )
         }
         _ => unreachable!("the bus kind was checked against the recipe"),
     };

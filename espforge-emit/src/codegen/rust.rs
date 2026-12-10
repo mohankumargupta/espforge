@@ -814,8 +814,8 @@ mod tests {
     use super::*;
     use crate::codegen::test_support::{case, device, service};
     use espforge_elements::{
-        BusDevice, BusTransport, Device, Driver, I2cTransport, Ident, Owner, OwnerKind, Pin,
-        PinDevice, PinUse, ResourceGraph, Service, SpiTransport,
+        BusDevice, Device, Driver, Ident, Owner, OwnerKind, Pin, PinDevice, PinUse, ResourceGraph,
+        Service,
     };
 
     /// Every name the generated `lib.rs`/`main.rs` binds must be reserved for
@@ -1092,7 +1092,8 @@ mod tests {
     #[test]
     fn a_uart_device_builds_its_port_inside_devices() {
         use espforge_elements::model::{
-            Bus, ClaimedPin, Framing, Init, Parity, RustPath, RustType, StopBits, UartTransport,
+            ClaimedPin, Framing, Init, Parity, Resource, ResourceBinding, RustPath, RustType,
+            StopBits,
         };
 
         fn claim(board: &mut Board, pin: u8) -> ClaimedPin {
@@ -1111,17 +1112,17 @@ mod tests {
         let mut board = empty_board(&case);
         let tx = claim(&mut board, 6);
         let rx = claim(&mut board, 5);
-        let bus = board.resources.add_bus(Bus::Uart {
-            id: Ident::new("uart1", 0..0),
-            peripheral: "UART1".into(),
+        let bus = board.resources.add_bus(Resource::uart(
+            Ident::new("uart1", 0..0),
+            "UART1".into(),
             tx,
             rx,
-            baud: 9600,
-            framing: Framing {
+            9600,
+            Framing {
                 parity: Parity::None,
                 stop_bits: StopBits::One,
             },
-        });
+        ));
         board.devices.push(Device::Bus(BusDevice {
             id: Ident::new("gps", 0..0),
             tag: "uart_probe".into(),
@@ -1147,11 +1148,7 @@ mod tests {
                 dependencies: Vec::new(),
                 manifest: None,
             },
-            transport: BusTransport::Uart(UartTransport {
-                bus,
-                endpoint: None,
-                async_endpoint: None,
-            }),
+            transport: ResourceBinding::uart(bus, None, None),
         }));
 
         let parts = collect(&board);
@@ -1176,7 +1173,7 @@ mod tests {
     /// returns a `Result` for the runtime to store.
     #[test]
     fn an_infallible_constructor_needs_no_error_mapping() {
-        use espforge_elements::model::{Bus, Init, RustPath, RustType};
+        use espforge_elements::model::{Init, Resource, ResourceBinding, RustPath, RustType};
 
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = empty_board(&case);
@@ -1189,13 +1186,13 @@ mod tests {
             .resources
             .claim(Pin(7), owner, 0..0, PinUse::Bidirectional)
             .expect("scl is free");
-        let bus = board.resources.add_bus(Bus::I2c {
-            id: Ident::new("i2c0", 0..0),
-            peripheral: "I2C0".into(),
+        let bus = board.resources.add_bus(Resource::i2c(
+            Ident::new("i2c0", 0..0),
+            "I2C0".into(),
             sda,
             scl,
-            khz: 400,
-        });
+            400,
+        ));
         board.devices.push(Device::Bus(BusDevice {
             id: Ident::new("air", 0..0),
             tag: "sht4x".into(),
@@ -1223,12 +1220,12 @@ mod tests {
                 dependencies: Vec::new(),
                 manifest: None,
             },
-            transport: BusTransport::I2c(I2cTransport {
+            transport: ResourceBinding::i2c(
                 bus,
-                address: 0x44,
-                endpoint: Some(RustType::parse("test::Endpoint").expect("an endpoint")),
-                async_endpoint: None,
-            }),
+                0x44,
+                Some(RustType::parse("test::Endpoint").expect("an endpoint")),
+                None,
+            ),
         }));
 
         let text = generated(&collect(&board), &case.meta).unwrap();
@@ -1260,7 +1257,9 @@ mod tests {
     /// fills the hole where the manifest put it, and no sentinel reaches Rust.
     #[test]
     fn a_wrapper_constructor_splices_the_bus_into_its_argument() {
-        use espforge_elements::model::{Bus, Init, RustExpr, RustPath, RustType};
+        use espforge_elements::model::{
+            Init, Resource, ResourceBinding, RustExpr, RustPath, RustType,
+        };
 
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = empty_board(&case);
@@ -1273,13 +1272,13 @@ mod tests {
             .resources
             .claim(Pin(7), owner, 0..0, PinUse::Bidirectional)
             .expect("scl is free");
-        let bus = board.resources.add_bus(Bus::I2c {
-            id: Ident::new("i2c0", 0..0),
-            peripheral: "I2C0".into(),
+        let bus = board.resources.add_bus(Resource::i2c(
+            Ident::new("i2c0", 0..0),
+            "I2C0".into(),
             sda,
             scl,
-            khz: 400,
-        });
+            400,
+        ));
         board.devices.push(Device::Bus(BusDevice {
             id: Ident::new("lcd", 0..0),
             tag: "hd44780".into(),
@@ -1309,12 +1308,7 @@ mod tests {
                 dependencies: Vec::new(),
                 manifest: None,
             },
-            transport: BusTransport::I2c(I2cTransport {
-                bus,
-                address: 0x27,
-                endpoint: None,
-                async_endpoint: None,
-            }),
+            transport: ResourceBinding::i2c(bus, 0x27, None, None),
         }));
 
         let text = generated(&collect(&board), &case.meta).unwrap();
@@ -1343,7 +1337,7 @@ mod tests {
     /// `Device` per part, named `<id>_<part>`.
     #[test]
     fn a_composite_emits_a_field_per_part() {
-        use espforge_elements::model::Bus;
+        use espforge_elements::model::Resource;
 
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = empty_board(&case);
@@ -1356,13 +1350,13 @@ mod tests {
             .resources
             .claim(Pin(7), owner, 0..0, PinUse::Bidirectional)
             .expect("scl is free");
-        board.resources.add_bus(Bus::I2c {
-            id: Ident::new("i2c0", 0..0),
-            peripheral: "I2C0".into(),
+        board.resources.add_bus(Resource::i2c(
+            Ident::new("i2c0", 0..0),
+            "I2C0".into(),
             sda,
             scl,
-            khz: 400,
-        });
+            400,
+        ));
 
         // The composite and its part, named as lowering names them.
         board
@@ -1399,7 +1393,7 @@ mod tests {
     /// addressed handle inside `Devices::new`.
     #[test]
     fn a_display_builds_its_bus_inside_devices() {
-        use espforge_elements::model::{Bus, RustExpr, RustPath, RustType};
+        use espforge_elements::model::{Resource, ResourceBinding, RustExpr, RustPath, RustType};
 
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = empty_board(&case);
@@ -1412,13 +1406,13 @@ mod tests {
             .resources
             .claim(Pin(7), owner, 0..0, PinUse::Bidirectional)
             .expect("scl is free");
-        let bus = board.resources.add_bus(Bus::I2c {
-            id: Ident::new("i2c0", 0..0),
-            peripheral: "I2C0".into(),
+        let bus = board.resources.add_bus(Resource::i2c(
+            Ident::new("i2c0", 0..0),
+            "I2C0".into(),
             sda,
             scl,
-            khz: 400,
-        });
+            400,
+        ));
         board.devices.push(Device::Bus(BusDevice {
             id: Ident::new("oled", 0..0),
             tag: "ssd1306".into(),
@@ -1453,12 +1447,7 @@ mod tests {
                 dependencies: Vec::new(),
                 manifest: None,
             },
-            transport: BusTransport::I2c(I2cTransport {
-                bus,
-                address: 0x3C,
-                endpoint: None,
-                async_endpoint: None,
-            }),
+            transport: ResourceBinding::i2c(bus, 0x3C, None, None),
         }));
         let parts = collect(&board);
         let text = generated(&parts, &case.meta).unwrap();
@@ -1564,10 +1553,8 @@ mod tests {
         if let Device::Bus(bus) = &mut dev {
             bus.driver.init = Init::Deferred;
             bus.driver.factory_args = vec![FactoryArg::Constant(RustExpr::number(0x3C))];
-            if let BusTransport::I2c(transport) = &mut bus.transport {
-                transport.endpoint =
-                    Some(RustType::parse("espforge_runtime::I2cEndpoint").expect("an endpoint"));
-            }
+            bus.transport.endpoint =
+                Some(RustType::parse("espforge_runtime::I2cEndpoint").expect("an endpoint"));
             bus.driver.steps = vec![Step {
                 boot: RustExpr::parse("__espforge_receiver.init(0x3F)").expect("a step"),
                 factory: RustExpr::parse("__espforge_receiver.init(0x3F)").expect("a step"),
@@ -1593,7 +1580,9 @@ mod tests {
     /// and nothing can be taken out from under the app at boot.
     #[test]
     fn a_display_that_drives_an_spi_bus_builds_it_inside_devices() {
-        use espforge_elements::model::{Bus, ClaimedPin, Pin, RustExpr, RustPath, RustType};
+        use espforge_elements::model::{
+            ClaimedPin, Pin, Resource, ResourceBinding, RustExpr, RustPath, RustType,
+        };
 
         fn claim(board: &mut Board, pin: u8, kind: OwnerKind) -> ClaimedPin {
             board
@@ -1611,16 +1600,16 @@ mod tests {
         let mut board = empty_board(&case);
         let sclk = claim(&mut board, 8, OwnerKind::Spi);
         let mosi = claim(&mut board, 7, OwnerKind::Spi);
-        let bus = board.resources.add_bus(Bus::Spi {
-            id: Ident::new("spi2", 0..0),
-            peripheral: "SPI2".into(),
+        let bus = board.resources.add_bus(Resource::spi(
+            Ident::new("spi2", 0..0),
+            "SPI2".into(),
             sclk,
             mosi,
-            miso: None,
-            khz: 40_000,
-            mode: 0,
-            cs: None,
-        });
+            None,
+            40_000,
+            0,
+            None,
+        ));
         let cs = claim(&mut board, 9, OwnerKind::Device("ili9341".into()));
         board.devices.push(Device::Bus(BusDevice {
             id: Ident::new("tft", 0..0),
@@ -1651,14 +1640,14 @@ mod tests {
                 dependencies: Vec::new(),
                 manifest: None,
             },
-            transport: BusTransport::Spi(SpiTransport {
+            transport: ResourceBinding::spi(
                 bus,
                 cs,
-                spi_config: None,
-                cs_polarity: espforge_elements::model::CsPolarity::ActiveLow,
-                endpoint: None,
-                async_endpoint: None,
-            }),
+                None,
+                espforge_elements::model::CsPolarity::ActiveLow,
+                None,
+                None,
+            ),
         }));
 
         let parts = collect(&board);
@@ -1757,10 +1746,7 @@ mod tests {
             panic!("the fixture is a bus device");
         };
         bus_device.driver.init = espforge_elements::model::Init::Deferred;
-        let BusTransport::I2c(i2c) = &mut bus_device.transport else {
-            panic!("the fixture is on an I2C bus");
-        };
-        i2c.endpoint = Some(
+        bus_device.transport.endpoint = Some(
             espforge_elements::model::RustType::parse("espforge_drivers::I2cEndpoint")
                 .expect("an endpoint type"),
         );
@@ -1821,13 +1807,15 @@ mod tests {
             .resources
             .claim(Pin(7), owner, 0..0, PinUse::Bidirectional)
             .expect("scl is free");
-        board.resources.add_bus(espforge_elements::model::Bus::I2c {
-            id: Ident::new("i2c0", 0..0),
-            peripheral: "I2C0".into(),
-            sda,
-            scl,
-            khz: 400,
-        });
+        board
+            .resources
+            .add_bus(espforge_elements::model::Resource::i2c(
+                Ident::new("i2c0", 0..0),
+                "I2C0".into(),
+                sda,
+                scl,
+                400,
+            ));
         board
     }
 

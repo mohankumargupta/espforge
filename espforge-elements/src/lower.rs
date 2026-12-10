@@ -9,7 +9,7 @@ use espf::diag::node_span;
 use espforge_diagnostics::{Diagnostic, codes};
 
 use crate::element::{Element, LowerCx};
-use crate::model::{Board, Bus, Console, GpioDecl, Meta};
+use crate::model::{Board, Console, GpioDecl, Meta};
 use crate::schema::Session;
 
 /// Lower the hardware sections onto `meta`, in rank order.
@@ -98,11 +98,11 @@ fn hold_runtime_resources(cx: &mut LowerCx<'_>, meta: &Meta) {
 fn check_spi_cs_gpio_declarations(cx: &mut LowerCx<'_>) {
     let gpios: Vec<GpioDecl> = cx.gpios().to_vec();
     let mut found: Option<(std::ops::Range<usize>, String)> = None;
-    for bus in cx.buses() {
-        let Bus::Spi {
-            id, cs: Some(cs), ..
-        } = bus
-        else {
+    for resource in cx.buses() {
+        if resource.class() != "spi" {
+            continue;
+        }
+        let Some(cs) = resource.pin("cs") else {
             continue;
         };
         for gpio in &gpios {
@@ -111,7 +111,9 @@ fn check_spi_cs_gpio_declarations(cx: &mut LowerCx<'_>) {
                     gpio.span.clone(),
                     format!(
                         "<gpio id=\"{}\"> and <spi id=\"{}\"> both use GPIO{}",
-                        gpio.id.raw, id.raw, gpio.pin
+                        gpio.id.raw,
+                        resource.id().raw,
+                        gpio.pin
                     ),
                 ));
                 break;
@@ -132,36 +134,28 @@ fn check_spi_cs_gpio_declarations(cx: &mut LowerCx<'_>) {
 fn check_bus_gpio_declarations(cx: &mut LowerCx<'_>) {
     let gpios: Vec<GpioDecl> = cx.gpios().to_vec();
     let mut found: Option<(std::ops::Range<usize>, String)> = None;
-    for bus in cx.buses() {
-        let (tag, id, pins) = match bus {
-            Bus::I2c { id, sda, scl, .. } => ("i2c", id, vec![sda.pin().0, scl.pin().0]),
-            Bus::Spi {
-                id,
-                sclk,
-                mosi,
-                miso,
-                ..
-            } => (
-                "spi",
-                id,
-                vec![sclk.pin().0, mosi.pin().0]
-                    .into_iter()
-                    .chain(miso.iter().map(|pin| pin.pin().0))
-                    .collect(),
-            ),
-            Bus::Uart { id, tx, rx, .. } => ("uart", id, vec![tx.pin().0, rx.pin().0]),
-            // A block-level bus owns no pins; its channels claim their own.
-            Bus::Rmt { .. } => continue,
-        };
-        for gpio in &gpios {
-            if pins.contains(&gpio.pin) {
-                found = Some((
-                    gpio.span.clone(),
-                    format!(
-                        "<gpio id=\"{}\"> and <{tag} id=\"{}\"> both use GPIO{}",
-                        gpio.id.raw, id.raw, gpio.pin
-                    ),
-                ));
+    for resource in cx.buses() {
+        // A block-level bus owns no pins; its channels claim their own.
+        if resource.class() == "rmt" {
+            continue;
+        }
+        for (_, pin) in resource.pins() {
+            for gpio in &gpios {
+                if gpio.pin == pin.pin().0 {
+                    found = Some((
+                        gpio.span.clone(),
+                        format!(
+                            "<gpio id=\"{}\"> and <{} id=\"{}\"> both use GPIO{}",
+                            gpio.id.raw,
+                            resource.class(),
+                            resource.id().raw,
+                            gpio.pin
+                        ),
+                    ));
+                    break;
+                }
+            }
+            if found.is_some() {
                 break;
             }
         }
@@ -189,15 +183,18 @@ fn check_i2c_addresses(cx: &mut LowerCx<'_>) {
         .devices()
         .iter()
         .filter_map(crate::model::Device::as_bus)
-        .filter_map(|device| match &device.transport {
-            crate::model::BusTransport::I2c(transport) => Some((
+        .filter(|device| device.transport.class() == "i2c")
+        .map(|device| {
+            (
                 device.tag.clone(),
                 device.id.raw.clone(),
-                transport.bus,
-                transport.address,
+                device.transport.bus(),
+                device
+                    .transport
+                    .address()
+                    .expect("an i2c binding carries its address"),
                 device.id.span.clone(),
-            )),
-            _ => None,
+            )
         })
         .collect();
 
@@ -262,13 +259,7 @@ fn check_bus_modes(cx: &mut LowerCx<'_>) {
         let (Some(blocking), Some(asynchronous)) = (blocking, asynchronous) else {
             continue;
         };
-        let bus_kind = match cx.bus(bus) {
-            Some(Bus::I2c { .. }) => "i2c",
-            Some(Bus::Spi { .. }) => "spi",
-            Some(Bus::Uart { .. }) => "uart",
-            Some(Bus::Rmt { .. }) => "rmt",
-            None => "bus",
-        };
+        let bus_kind = cx.bus(bus).map_or("bus", |resource| resource.class());
         let bus_id = cx
             .bus(bus)
             .map(|bus| bus.id().raw.clone())
@@ -430,8 +421,8 @@ mod tests {
     use super::*;
     use crate::element::{EmitCx, Lowered};
     use crate::model::{
-        BusDevice, BusTransport, Console, Device, Direction, Driver, I2cTransport, OwnerKind, Pin,
-        PinDeviceKind, PinUse, ProtocolService, Runtime, Service,
+        BusDevice, Console, Device, Direction, Driver, OwnerKind, Pin, PinDeviceKind, PinUse,
+        ProtocolService, ResourceBinding, Runtime, Service,
     };
     use espf::parser::parse_espf;
     use espforge_diagnostics::Severity;
@@ -920,19 +911,13 @@ mod tests {
     fn i2c_lowers_to_a_bus() {
         let board = lower_src(I2C).expect("i2c lowers");
         assert!(board.devices.is_empty());
-        let Bus::I2c {
-            id,
-            peripheral,
-            sda,
-            scl,
-            khz,
-        } = &board.resources.buses()[0]
-        else {
-            panic!("the bus is an i2c bus");
-        };
-        assert_eq!(id.raw, "i2c0");
-        assert_eq!(peripheral, "I2C0");
-        assert_eq!((sda.pin().0, scl.pin().0, *khz), (6, 7, 100));
+        let bus = &board.resources.buses()[0];
+        assert_eq!(bus.class(), "i2c");
+        assert_eq!(bus.id().raw, "i2c0");
+        assert_eq!(bus.peripheral(), Some("I2C0"));
+        assert_eq!(bus.require_pin("sda").pin().0, 6);
+        assert_eq!(bus.require_pin("scl").pin().0, 7);
+        assert_eq!(bus.khz(), 100);
         assert_eq!(
             board.resources.claim_of(Pin(6)).unwrap().need,
             PinUse::Bidirectional
@@ -1051,35 +1036,21 @@ mod tests {
     fn an_spi_frequency_in_mhz_is_the_same_clock() {
         let board = lower_src(&SPI.replace("frequency=\"100kHz\"", "frequency=\"40MHz\""))
             .expect("spi lowers");
-        let Bus::Spi { khz, .. } = &board.resources.buses()[0] else {
-            panic!("the bus is an spi bus");
-        };
-        assert_eq!(*khz, 40_000);
+        assert_eq!(board.resources.buses()[0].khz(), 40_000);
     }
 
     #[test]
     fn spi_lowers_to_a_full_duplex_bus_and_a_cs() {
         let board = lower_src(SPI).expect("spi lowers");
-        let Bus::Spi {
-            peripheral,
-            sclk,
-            mosi,
-            miso,
-            khz,
-            mode,
-            cs,
-            ..
-        } = &board.resources.buses()[0]
-        else {
-            panic!("the bus is an spi bus");
-        };
-        assert_eq!(peripheral, "SPI2");
-        assert_eq!(
-            (sclk.pin().0, mosi.pin().0, miso.as_ref().unwrap().pin().0),
-            (8, 7, 6)
-        );
-        assert_eq!((*khz, *mode), (100, 0));
-        assert_eq!(cs.as_ref().unwrap().pin().0, 9);
+        let bus = &board.resources.buses()[0];
+        assert_eq!(bus.class(), "spi");
+        assert_eq!(bus.peripheral(), Some("SPI2"));
+        assert_eq!(bus.require_pin("sclk").pin().0, 8);
+        assert_eq!(bus.require_pin("mosi").pin().0, 7);
+        assert_eq!(bus.require_pin("miso").pin().0, 6);
+        assert_eq!(bus.require_number("frequency"), 100);
+        assert_eq!(bus.require_number("mode"), 0);
+        assert_eq!(bus.require_pin("cs").pin().0, 9);
     }
 
     /// `esp32s3` has a second general-purpose controller; `esp32c3` does not.
@@ -1088,10 +1059,7 @@ mod tests {
     fn a_second_spi_controller_is_allowed_where_the_chip_has_one() {
         let src = SPI.replace("id=\"spi2\"", "id=\"spi3\"");
         let board = lower_on("esp32s3", &src).expect("esp32s3 has SPI3");
-        let Bus::Spi { peripheral, .. } = &board.resources.buses()[0] else {
-            panic!("the bus is an spi bus");
-        };
-        assert_eq!(peripheral, "SPI3");
+        assert_eq!(board.resources.buses()[0].peripheral(), Some("SPI3"));
 
         let errors = lower_on("esp32c3", &src).unwrap_err();
         assert_eq!(errors[0].code, codes::SPI_INVALID_ID);
@@ -1150,20 +1118,16 @@ mod tests {
     #[test]
     fn uart_lowers_to_a_port_and_its_framing() {
         let board = lower_src(UART).expect("uart lowers");
-        let Bus::Uart {
-            peripheral,
-            tx,
-            rx,
-            baud,
-            framing,
-            ..
-        } = &board.resources.buses()[0]
-        else {
-            panic!("the bus is a uart bus");
-        };
-        assert_eq!(peripheral, "UART1");
-        assert_eq!((tx.pin().0, rx.pin().0), (6, 5));
-        assert_eq!(*baud, 9600);
+        let bus = &board.resources.buses()[0];
+        assert_eq!(bus.class(), "uart");
+        assert_eq!(bus.peripheral(), Some("UART1"));
+        assert_eq!(bus.require_pin("tx").pin().0, 6);
+        assert_eq!(bus.require_pin("rx").pin().0, 5);
+        assert_eq!(bus.require_number("baud"), 9600);
+        let framing = bus
+            .framing()
+            .copied()
+            .expect("a uart resource records its framing");
         assert_eq!(framing.parity, crate::model::Parity::None);
         assert_eq!(framing.stop_bits, crate::model::StopBits::One);
         assert_eq!(
@@ -1187,14 +1151,10 @@ mod tests {
     fn rmt_lowers_to_a_bus_and_no_device() {
         let board = lower_src(RMT).expect("rmt lowers");
         assert!(board.devices.is_empty(), "`<rmt>` builds no device");
-        let Bus::Rmt {
-            peripheral, khz, ..
-        } = &board.resources.buses()[0]
-        else {
-            panic!("the bus is an RMT block");
-        };
-        assert_eq!(peripheral, "RMT");
-        assert_eq!(*khz, 80_000);
+        let bus = &board.resources.buses()[0];
+        assert_eq!(bus.class(), "rmt");
+        assert_eq!(bus.peripheral(), Some("RMT"));
+        assert_eq!(bus.khz(), 80_000);
     }
 
     /// The source clock is a chip fact: `esp32h2` counts pulse lengths against
@@ -1202,10 +1162,7 @@ mod tests {
     #[test]
     fn the_default_rmt_clock_follows_the_chip() {
         let board = lower_on("esp32h2", RMT).expect("rmt lowers on h2");
-        let Bus::Rmt { khz, .. } = &board.resources.buses()[0] else {
-            panic!("the bus is an RMT block");
-        };
-        assert_eq!(*khz, 32_000);
+        assert_eq!(board.resources.buses()[0].khz(), 32_000);
     }
 
     #[test]
@@ -1248,12 +1205,12 @@ mod tests {
             let Device::Rmt(device) = device else {
                 panic!("a raw channel is Device::Rmt");
             };
-            assert_eq!(device.transport.direction, crate::model::RmtDirection::Tx);
-            channels.push(device.transport.channel);
+            assert_eq!(device.transport.direction(), crate::model::RmtDirection::Tx);
+            channels.push(device.transport.channel());
             assert_eq!(
                 board
                     .resources
-                    .claim_of(device.transport.pin.pin())
+                    .claim_of(device.transport.require_pin("pin").pin())
                     .unwrap()
                     .need,
                 PinUse::Output
@@ -1277,7 +1234,7 @@ mod tests {
         let Device::Rmt(auto) = &board.devices[1] else {
             panic!("a raw channel is Device::Rmt");
         };
-        assert_eq!(auto.transport.channel, 1);
+        assert_eq!(auto.transport.channel(), 1);
     }
 
     #[test]
@@ -1383,7 +1340,7 @@ mod tests {
             panic!("a raw channel is Device::Rmt");
         };
         assert_eq!(
-            device.transport.carrier,
+            device.transport.carrier(),
             Some(crate::model::Carrier {
                 hz: 38_000,
                 duty: 33
@@ -1426,7 +1383,7 @@ mod tests {
         assert!(inits[1].contains("channel1"), "{inits:?}");
     }
 
-    /// The bundled WS2812 driver lowers through the same `RmtTransport` as a
+    /// The bundled WS2812 driver lowers through the same `ResourceBinding` as a
     /// raw channel, but keeps its manifest feature and channel settings.
     #[test]
     fn the_ws2812_manifest_lowers_to_an_rmt_transport() {
@@ -1435,14 +1392,13 @@ mod tests {
         let device = board.devices[0]
             .as_bus()
             .expect("the strip is a bus device");
-        let BusTransport::Rmt(transport) = &device.transport else {
-            panic!("the strip rides an RMT transport");
-        };
-        assert_eq!(transport.direction, crate::model::RmtDirection::Tx);
-        assert_eq!(transport.channel, 0, "the lowest free TX channel");
-        assert_eq!(transport.clk_divider, 1);
-        assert_eq!(transport.idle_level, crate::model::RmtLevel::Low);
-        assert_eq!(transport.carrier, None);
+        let transport = &device.transport;
+        assert_eq!(transport.class(), "rmt");
+        assert_eq!(transport.direction(), crate::model::RmtDirection::Tx);
+        assert_eq!(transport.channel(), 0, "the lowest free TX channel");
+        assert_eq!(transport.clk_divider(), 1);
+        assert_eq!(transport.idle_level(), crate::model::RmtLevel::Low);
+        assert_eq!(transport.carrier(), None);
         assert_eq!(board.driver_features(), ["ws2812-rmt"]);
     }
 
@@ -2208,10 +2164,8 @@ driver "rmt_async" {
         assert_eq!(oled.tag, "ssd1306");
         assert_eq!(oled.id.raw, "oled");
         assert_eq!(Some(oled.bus()), board.resources.bus_by_name("i2c0"));
-        let BusTransport::I2c(i2c) = &oled.transport else {
-            panic!("the display is on an I2C bus");
-        };
-        assert_eq!(i2c.address, 0x3C);
+        assert_eq!(oled.transport.class(), "i2c");
+        assert_eq!(oled.transport.address(), Some(0x3C));
         // The recipe's slots are filled from the values as written.
         assert_eq!(
             oled.driver.ty,
@@ -2448,15 +2402,17 @@ driver "touch" {
     #[test]
     fn a_part_pin_comes_from_the_composite() {
         let board = lower_composed().expect("the composite lowers");
-        let BusTransport::Spi(panel) = &board.devices[0].as_bus().unwrap().transport else {
-            panic!("the panel is on SPI");
-        };
-        assert_eq!(panel.cs.pin(), Pin(9));
+        let panel = &board.devices[0].as_bus().unwrap().transport;
+        assert_eq!(panel.class(), "spi");
+        assert_eq!(panel.require_pin("cs").pin(), Pin(9));
 
-        let BusTransport::Spi(touch) = &board.devices[1].as_bus().unwrap().transport else {
-            panic!("the touch controller is on SPI");
-        };
-        assert_eq!(touch.cs.pin(), Pin(5), "`cs` is the composite's `touch_cs`");
+        let touch = &board.devices[1].as_bus().unwrap().transport;
+        assert_eq!(touch.class(), "spi");
+        assert_eq!(
+            touch.require_pin("cs").pin(),
+            Pin(5),
+            "`cs` is the composite's `touch_cs`"
+        );
         assert_eq!(
             board.resources.claim_of(Pin(5)).unwrap().owner.kind,
             OwnerKind::Device("touch".into())
@@ -2570,10 +2526,10 @@ driver "touch" {
         let bus = board.resources.bus_by_name("i2c0");
         assert_eq!(Some(board.devices[0].as_bus().unwrap().bus()), bus);
         assert_eq!(Some(board.devices[1].as_bus().unwrap().bus()), bus);
-        let BusTransport::I2c(air) = &board.devices[1].as_bus().unwrap().transport else {
-            panic!("the sensor is on an I2C bus");
-        };
-        assert_eq!(air.address, 0x62);
+        assert_eq!(
+            board.devices[1].as_bus().unwrap().transport.address(),
+            Some(0x62)
+        );
     }
 
     /// An addressed driver cannot reach emission without an address: the
@@ -2675,7 +2631,7 @@ driver "touch" {
     /// async-only driver on one bus is a diagnostic, not a silent guess.
     #[test]
     fn a_blocking_and_an_async_device_on_one_bus_are_refused() {
-        use crate::model::{Bus, Ident, Owner, OwnerKind, Pin, PinUse, RuntimeSet};
+        use crate::model::{Ident, Owner, OwnerKind, Pin, PinUse, Resource, RuntimeSet};
 
         let mut cx = LowerCx::new();
         // Pin claims run the chip's pin table, so the context needs a chip.
@@ -2687,13 +2643,13 @@ driver "touch" {
         let scl = cx
             .claim_pin(Pin(7), owner, 0..0, PinUse::Bidirectional)
             .expect("scl is free");
-        let bus = cx.add_bus(Bus::I2c {
-            id: Ident::new("i2c0", 0..0),
-            peripheral: "I2C0".into(),
+        let bus = cx.add_bus(Resource::i2c(
+            Ident::new("i2c0", 0..0),
+            "I2C0".into(),
             sda,
             scl,
-            khz: 400,
-        });
+            400,
+        ));
         for (id, runtimes) in [
             ("oled", RuntimeSet::BLOCKING),
             (
@@ -2733,12 +2689,7 @@ driver "touch" {
                     dependencies: Vec::new(),
                     manifest: None,
                 },
-                transport: BusTransport::I2c(I2cTransport {
-                    bus,
-                    address: 0x3C,
-                    endpoint: None,
-                    async_endpoint: None,
-                }),
+                transport: ResourceBinding::i2c(bus, 0x3C, None, None),
             }));
         }
 
@@ -2955,10 +2906,8 @@ driver "shared_async" {
         assert_eq!(tft.tag, "ili9341");
         assert_eq!(tft.id.raw, "tft");
         assert_eq!(Some(tft.bus()), board.resources.bus_by_name("spi2"));
-        let BusTransport::Spi(spi) = &tft.transport else {
-            panic!("the tft is on an SPI bus");
-        };
-        assert_eq!(spi.cs.pin(), Pin(9));
+        assert_eq!(tft.transport.class(), "spi");
+        assert_eq!(tft.transport.require_pin("cs").pin(), Pin(9));
         let pins: Vec<(&str, u8)> = tft
             .driver
             .pins
@@ -3045,9 +2994,9 @@ driver "shared_async" {
         let pins: Vec<u8> = board
             .devices
             .iter()
-            .filter_map(|device| match &device.as_bus()?.transport {
-                BusTransport::Spi(spi) => Some(spi.cs.pin().0),
-                BusTransport::I2c(_) | BusTransport::Uart(_) | BusTransport::Rmt(_) => None,
+            .filter_map(|device| {
+                let transport = &device.as_bus()?.transport;
+                (transport.class() == "spi").then(|| transport.require_pin("cs").pin().0)
             })
             .collect();
         assert_eq!(pins, [9, 10]);
@@ -3306,11 +3255,8 @@ driver "dual_probe" {
         .expect("the i2c transport lowers");
         let device = i2c.devices[0].as_bus().expect("a bus device");
         assert_eq!(device.driver.ty.text(), "dual::i2c::Dual");
-        assert!(
-            matches!(&device.transport, BusTransport::I2c(transport) if transport.address == 0x76),
-            "{:#?}",
-            device.transport
-        );
+        assert_eq!(device.transport.class(), "i2c");
+        assert_eq!(device.transport.address(), Some(0x76));
         assert_eq!(device.driver.dependencies[0].features, ["i2c"]);
 
         let spi = lower_dual_probe(
@@ -3320,11 +3266,8 @@ driver "dual_probe" {
         .expect("the spi transport lowers");
         let device = spi.devices[0].as_bus().expect("a bus device");
         assert_eq!(device.driver.ty.text(), "dual::spi::Dual");
-        assert!(
-            matches!(&device.transport, BusTransport::Spi(transport) if transport.cs.pin().0 == 10),
-            "{:#?}",
-            device.transport
-        );
+        assert_eq!(device.transport.class(), "spi");
+        assert_eq!(device.transport.require_pin("cs").pin().0, 10);
         assert_eq!(device.driver.dependencies[0].features, ["spi"]);
     }
 
@@ -3356,13 +3299,13 @@ driver "dual_probe" {
         assert_eq!(board.devices.len(), 1);
         let device = board.devices[0].as_bus().expect("a bus device");
         assert_eq!(device.tag, "uart_probe");
-        assert!(
-            matches!(device.transport, BusTransport::Uart(_)),
-            "{:#?}",
-            device.transport
-        );
-        assert!(
-            matches!(board.resources.bus(device.bus()), Some(Bus::Uart { id, .. }) if id.raw == "uart1"),
+        assert_eq!(device.transport.class(), "uart");
+        assert_eq!(
+            board
+                .resources
+                .bus(device.bus())
+                .map(|resource| resource.id().raw.as_str()),
+            Some("uart1"),
             "the device binds the declared port"
         );
     }

@@ -19,11 +19,11 @@ use crate::devices::{invalid_element, invalid_id, span_of};
 use crate::element::{Element, EmitCx, LowerCx, Lowered, Reported, Section, is_rust_ident};
 use crate::generated::{rmt_rx, rmt_tx};
 use crate::model::{
-    Board, Bus, Carrier, Device, Ident, Owner, OwnerKind, Pin, PinUse, RmtChannelDevice,
-    RmtDirection, RmtLevel, RmtTransport, Runtime,
+    Board, Carrier, Device, Ident, Owner, OwnerKind, Pin, PinUse, ResourceBinding,
+    RmtChannelDevice, RmtDirection, RmtLevel, Runtime,
 };
+use crate::pool::{allocate_rmt_channel, carrier_ticks};
 use crate::registry::ELEMENTS;
-use crate::rmt::{allocate_rmt_channel, carrier_ticks};
 
 /// The `<rmt_tx>` element.
 pub struct RmtTx;
@@ -130,7 +130,13 @@ fn lower_channel(
     let span = node_span(node);
 
     let bus = match cx.bus_by_name(&attrs.bus) {
-        Some(bus) if matches!(cx.bus(bus), Some(Bus::Rmt { .. })) => bus,
+        Some(bus)
+            if cx
+                .bus(bus)
+                .is_some_and(|resource| resource.class() == "rmt") =>
+        {
+            bus
+        }
         _ => {
             return Err(cx.report(
                 codes::DEVICE_INVALID,
@@ -160,10 +166,10 @@ fn lower_channel(
             format!("<{tag} id=\"{}\">: {why}", id.raw),
         ));
     };
-    let khz = match cx.bus(bus) {
-        Some(Bus::Rmt { khz, .. }) => *khz,
-        _ => unreachable!("the bus was checked to be an RMT block"),
-    };
+    let khz = cx
+        .bus(bus)
+        .map(|resource| resource.khz())
+        .expect("the bus was checked to be an RMT block");
 
     let requested = match attrs.channel {
         Some(channel) if channel <= u32::from(u8::MAX) => Some(channel as u8),
@@ -258,17 +264,17 @@ fn lower_channel(
     cx.push_device(Device::Rmt(RmtChannelDevice {
         id,
         tag: tag.to_string(),
-        transport: RmtTransport {
+        transport: ResourceBinding::rmt(
             bus,
             channel,
             direction,
             pin,
             clk_divider,
-            idle_level: attrs.idle_level,
+            attrs.idle_level,
             carrier,
-            endpoint: Some(parse(endpoint)),
-            async_endpoint: Some(parse(async_endpoint)),
-        },
+            Some(parse(endpoint)),
+            Some(parse(async_endpoint)),
+        ),
     }));
     Ok(())
 }
@@ -318,7 +324,7 @@ impl Lowered for RmtChannelDevice {
         let name = format_ident!("{}", self.id.rust_name());
         let endpoint = crate::bus_emit::rmt_channel(cx, board, self);
         let asynchronous = board.meta.runtime == Runtime::Embassy;
-        let ty = match (self.transport.direction, asynchronous) {
+        let ty = match (self.transport.direction(), asynchronous) {
             (RmtDirection::Tx, false) => quote! { espforge_runtime::BlockingRmtTxEndpoint },
             (RmtDirection::Tx, true) => quote! { espforge_runtime::AsyncRmtTxEndpoint },
             (RmtDirection::Rx, false) => quote! { espforge_runtime::BlockingRmtRxEndpoint },
