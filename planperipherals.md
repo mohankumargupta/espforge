@@ -1,8 +1,8 @@
 # Plan: Adding a Peripheral Without Touching the Rust
 
 **Status:** recommended course of action. Supersedes `simplify-adding-peripherals.md`
-as the working plan; that document stays as the analysis record. **S-1 is run and green**
-(result at the end of §2 S-1); S0 is next.
+as the working plan; that document stays as the analysis record. **S-1 and S0 are run and
+green** (results at the end of their §2 sections); S1 is next.
 **Baseline:** workspace `0.9.4`, branch `dev`.
 **Guardrails (`AGENTS.md`):** the `espforge` version is never bumped; `.github/workflows/`
 is never edited. Every gate below runs locally through `just`/`cargo`.
@@ -80,7 +80,7 @@ the first phase.
 
 ```
 S-1  esp-hal pcnt spike        DONE      (green; fixed S5's chip row and golden chip)
-S0   test extraction + ratchet ~1 day
+S0   test extraction + ratchet DONE      (160 tests moved; lower.rs 3,883 → 420 lines)
 S1   chip tables + decl fields ~2 days
 S3   class-blind lowering      ~2–3 days
 S2'  capability lookup         ~2 days
@@ -172,7 +172,7 @@ chip gate before any feature is enabled.
 
 ---
 
-### S0 — Extract `lower.rs` tests, then ratchet (~1 day)
+### S0 — Extract `lower.rs` tests, then ratchet — DONE
 
 Sequenced as two commits so a coverage loss is visible.
 
@@ -202,6 +202,38 @@ Sequenced as two commits so a coverage loss is visible.
    makes the ratchet a plan rather than a wish.
 
 **Gate:** `just check-full`; zero golden changes.
+
+**Result (run 2026-12-10):** green, with two corrections and one deviation.
+
+1. **The tests stayed in the crate.** They live in `espforge-elements/src/lower/tests/`
+   as `peripherals.rs` (80), `services.rs` (31), `devices.rs` (45) and `invariants.rs` (4),
+   with the fixtures in `support.rs`. The plan said `espforge-elements/tests/lowering_*.rs`,
+   but `lower_src_with` is a test helper and the fixtures are `const` KDL sources; as an
+   integration test the suite would only see the public API, forcing either a wider public
+   surface or a duplicated fixture module for a move that is supposed to change nothing.
+   Nested modules keep `use super::*`, so every helper and every private path is reachable
+   exactly as before, and the split is still by section. `lower.rs` went from 3,883 lines
+   to **420** (the 418 of logic plus `#[cfg(test)] mod tests;`).
+2. **Five assertions pinned the catalogue, not two.** Besides the peripherals and devices
+   lists, `button_is_not_a_peripheral`, `an_unknown_device_tag_names_the_displays` and
+   `an_unknown_service_tag_names_the_services` pinned their own section's text. All five now
+   call `assert_known_list`, which rebuilds the expectation from
+   `Session::bundled().known_tags(section)` and still pins the wording and the order.
+3. **The ratchet counts comparisons, and the real inventory is 3 / 2 / 3.** The plan guessed
+   one **string comparison** form; `recipe.bus != "rmt"` (`devices/recipe.rs:489`) and
+   `ctx.bus.kind != "spi"` (`driver.rs:2822`) have no `class()`/`kind()` call on the left, so
+   they would have slipped through. The declared list is now
+   `lower.rs` 3, `devices/recipe.rs` 2, `driver.rs` 3, and zero for `peripherals/recipe.rs`,
+   `peripheral.rs` and `cargo.rs`. `counts()` takes a base path, and the class ratchet reads
+   an explicit file list with `#[cfg(test)]` code stripped, so a fixture cannot hide a tag.
+
+**Gate detail:** `check-fast` clean, `cargo test --workspace` 277 + 127 + 98 + 15 + 2 green
+(the 160 moved tests all present), golden compile green, zero golden diffs, version still
+`0.9.4`, workflows untouched. `check-target` fails on `riscv32imc` inside `static_cell
+2.1.1` (`portable-atomic` has no CAS on that target), and it fails identically at `HEAD`
+with this change stashed: pre-existing, not caused by S0, and it blocks `just check-full`
+until fixed separately. The golden projects compile because they pin `static_cell` with the
+single-core assumption; `espforge-runtime`'s own `cargo check` does not.
 
 ---
 

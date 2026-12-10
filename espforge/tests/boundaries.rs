@@ -1,7 +1,7 @@
 //! The crate ladder, asserted rather than described.
 //!
 //! `research/16-coupling.md` argues the workspace is layered; this test is what
-//! makes that a fact instead of a claim. Two halves:
+//! makes that a fact instead of a claim. Three halves:
 //!
 //! * the dependency graph, read from each member's `Cargo.toml`: a lower layer
 //!   never names a higher one, and only the host driver fetcher links `ureq`,
@@ -11,7 +11,10 @@
 //!   emission: every `esp_hal` path and every `quote!` lives in `espforge-emit`
 //!   (G2.4 in the gardening plan). The expected count is zero in every file,
 //!   and the check is exact rather than a ceiling: a new occurrence fails
-//!   here, in the crate that must not have one.
+//!   here, in the crate that must not have one;
+//! * a shrink-only list of the places a bus class is still compared by
+//!   string. Adding a peripheral as data means this list only ever gets
+//!   shorter, so a new `== "spi"` fails before it becomes a habit.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -193,12 +196,16 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Occurrences of `needle` per source file, relative to
-/// `espforge-elements/src`, for every file that has at least one.
+/// Occurrences of `needle` under `espforge-elements/src`.
 fn counts(root: &Path, needle: &str) -> BTreeMap<String, usize> {
-    let base = root.join("espforge-elements").join("src");
+    counts_in(&root.join("espforge-elements").join("src"), needle)
+}
+
+/// Occurrences of `needle` per source file under `base`, relative to `base`,
+/// for every file that has at least one.
+fn counts_in(base: &Path, needle: &str) -> BTreeMap<String, usize> {
     let mut files = Vec::new();
-    rust_sources(&base, &mut files);
+    rust_sources(base, &mut files);
     let mut out = BTreeMap::new();
     for file in files {
         let text = fs::read_to_string(&file).expect("source file is UTF-8");
@@ -256,4 +263,81 @@ fn the_elements_crate_has_not_grown_a_new_hal_string() {
     let root = workspace_root();
     assert_ratchet(&root, "esp_hal", HAL_PATHS);
     assert_ratchet(&root, "quote!", QUOTE_MACROS);
+}
+
+/// The bus-class names a comparison may still write literally. `pwm` is the
+/// class `ledc` publishes; the rest are the hand-written peripherals.
+const CLASSES: [&str; 6] = ["i2c", "spi", "uart", "rmt", "ledc", "pwm"];
+
+/// The files that must become class-blind. An explicit list rather than a
+/// directory walk: a file that leaves the list stops being ratcheted, and
+/// that has to be a visible edit.
+const CLASS_LITERAL_FILES: [&str; 6] = [
+    "espforge-elements/src/lower.rs",
+    "espforge-elements/src/peripherals/recipe.rs",
+    "espforge-elements/src/devices/recipe.rs",
+    "espforge-schema/src/driver.rs",
+    "espforge-schema/src/peripheral.rs",
+    "espforge-emit/src/codegen/cargo.rs",
+];
+
+/// `(file, comparisons)`, shrink-only: the switches phases S1–S3 delete.
+/// Empty when the plan is done, so a new `== "i2c"` anywhere fails here.
+const CLASS_LITERALS: &[(&str, usize)] = &[
+    // `class() != "spi"`, `class() == "rmt"`, `class() == "i2c"`.
+    ("espforge-elements/src/lower.rs", 3),
+    // `kind == "spi"`, `recipe.bus != "rmt"`.
+    ("espforge-elements/src/devices/recipe.rs", 2),
+    // `kind == "ledc"`, `kind == "rmt"`, `ctx.bus.kind != "spi"`.
+    ("espforge-schema/src/driver.rs", 3),
+];
+
+/// Comparison sites against a class name in one file, ignoring `#[cfg(test)]`
+/// code: `class() == "spi"`, `kind == "ledc"`, `field == "i2c"`.
+///
+/// Counting the comparison rather than the bare literal is the point: a
+/// `const CLASS_SPI: &str = "spi";` cannot smuggle a switch back in.
+fn class_comparisons(path: &Path) -> usize {
+    let text =
+        fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let text = text
+        .find("\n#[cfg(test)]\n")
+        .map_or(text.as_str(), |at| &text[..at]);
+    CLASSES
+        .iter()
+        .map(|class| {
+            text.matches(&format!("== \"{class}\"")).count()
+                + text.matches(&format!("!= \"{class}\"")).count()
+        })
+        .sum()
+}
+
+#[test]
+fn class_names_are_compared_in_a_shrinking_number_of_places() {
+    let root = workspace_root();
+    let found: BTreeMap<String, usize> = CLASS_LITERAL_FILES
+        .iter()
+        .map(|file| (file.to_string(), class_comparisons(&root.join(file))))
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    let declared: BTreeMap<String, usize> = CLASS_LITERALS
+        .iter()
+        .map(|(file, count)| ((*file).to_string(), *count))
+        .collect();
+    let grown: Vec<String> = found
+        .iter()
+        .filter(|(file, count)| declared.get(*file).is_none_or(|d| *count > d))
+        .map(|(file, count)| format!("  {file}: found {count}, declared {:?}", declared.get(file)))
+        .collect();
+    assert!(
+        grown.is_empty(),
+        "a class name is compared by string in a new place. Teach \
+         `BindingContract` instead, and keep the arm in the one place that \
+         knows the shape:\n{}",
+        grown.join("\n")
+    );
+    assert_eq!(
+        found, declared,
+        "a switch moved or was deleted: update the shrink-only list"
+    );
 }
