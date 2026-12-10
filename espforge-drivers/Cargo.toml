@@ -47,6 +47,11 @@ scd4x = []
 adxl345 = []
 adxl345-async = ["adxl345", "dep:embedded-hal-async", "espforge-runtime/embassy"]
 
+# The PWM output on an LEDC channel (`PwmChannel`). The type itself lives in
+# `espforge-runtime` beside the timer storage; this feature re-exports it so a
+# `pwm_led` manifest names the driver crate like every other bundled driver.
+pwm-led = []
+
 # The WS2812 / NeoPixel strip driver. `ws2812-rmt` is the blocking wrapper and
 # brings the runtime's RMT endpoints with it; `ws2812-rmt-async` adds the async
 # wrapper and the runtime's embassy feature.

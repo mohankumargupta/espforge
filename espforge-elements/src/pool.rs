@@ -22,29 +22,29 @@ use crate::model::{Owner, RmtDirection};
 /// The wording is part of the pool, not of the allocator: a bundled peripheral
 /// keeps the diagnostics users already know (`RMT channel unavailable`), and a
 /// new pool names itself.
-pub(crate) struct SlotPool<'a> {
+pub(crate) struct SlotPool {
     /// The claim-name prefix; slot `2` is claimed as `<prefix>2`.
-    pub prefix: &'a str,
+    pub prefix: String,
     /// The slot's noun in diagnostics (`channel`).
-    pub noun: &'a str,
+    pub noun: String,
     /// The capability being allocated (`tx`), upper-cased in the message.
-    pub capability: &'a str,
+    pub capability: String,
     /// The slots this capability can use, in allocation order.
-    pub slots: &'a [u8],
+    pub slots: Vec<u8>,
     /// The chip, for the diagnostic.
-    pub chip: &'a str,
+    pub chip: String,
     /// The code a taken or nonexistent slot reports.
     pub conflict_code: DiagCode,
     /// The title of a slot that does not exist or is already taken.
-    pub conflict: &'a str,
+    pub conflict: String,
     /// The code an exhausted pool reports.
     pub exhausted_code: DiagCode,
     /// The title of a pool with nothing left.
-    pub exhausted: &'a str,
+    pub exhausted: String,
 }
 
 /// The claim name one slot uses (`RMT.channel0`).
-fn slot_name(pool: &SlotPool<'_>, slot: u8) -> String {
+fn slot_name(pool: &SlotPool, slot: u8) -> String {
     format!("{}{slot}", pool.prefix)
 }
 
@@ -56,14 +56,14 @@ fn slot_name(pool: &SlotPool<'_>, slot: u8) -> String {
 /// a later step fails.
 pub(crate) fn allocate_slot(
     cx: &mut LowerCx<'_>,
-    pool: &SlotPool<'_>,
+    pool: &SlotPool,
     requested: Option<u8>,
     owner: Owner,
     span: Range<usize>,
 ) -> Result<u8, Reported> {
-    let slots = pool.slots;
-    let chip = pool.chip;
-    let noun = pool.noun;
+    let slots = &pool.slots;
+    let chip = pool.chip.as_str();
+    let noun = pool.noun.as_str();
     let what = pool.capability.to_ascii_uppercase();
     let list = || {
         slots
@@ -79,7 +79,7 @@ pub(crate) fn allocate_slot(
             return Err(cx.report(
                 pool.conflict_code,
                 span,
-                pool.conflict,
+                pool.conflict.clone(),
                 format!(
                     "{owner_name}: {noun} {slot} is not a {what} {noun} on {chip}; \
                      {what} {noun}s are {}",
@@ -91,7 +91,7 @@ pub(crate) fn allocate_slot(
             return Err(cx.report(
                 pool.conflict_code,
                 span,
-                pool.conflict,
+                pool.conflict.clone(),
                 format!("{owner_name}: {noun} {slot} is already in use"),
             ));
         }
@@ -109,7 +109,7 @@ pub(crate) fn allocate_slot(
     Err(cx.report(
         pool.exhausted_code,
         span,
-        pool.exhausted,
+        pool.exhausted.clone(),
         format!(
             "{owner_name}: all {what} {noun}s are in use on {chip} ({})",
             list()
@@ -129,20 +129,20 @@ pub(crate) fn allocate_rmt_channel(
     owner: Owner,
     span: Range<usize>,
 ) -> Result<u8, Reported> {
-    let chip = cx.chip().to_string();
     let pool = SlotPool {
-        prefix: "RMT.channel",
-        noun: "channel",
+        prefix: "RMT.channel".to_string(),
+        noun: "channel".to_string(),
         capability: match direction {
             RmtDirection::Tx => "tx",
             RmtDirection::Rx => "rx",
-        },
-        slots: direction.channels(caps),
-        chip: &chip,
+        }
+        .to_string(),
+        slots: direction.channels(caps).to_vec(),
+        chip: cx.chip().to_string(),
         conflict_code: codes::RMT_CHANNEL_CONFLICT,
-        conflict: "RMT channel unavailable",
+        conflict: "RMT channel unavailable".to_string(),
         exhausted_code: codes::RMT_CHANNEL_UNAVAILABLE,
-        exhausted: "no RMT channel left",
+        exhausted: "no RMT channel left".to_string(),
     };
     allocate_slot(cx, &pool, requested, owner, span)
 }

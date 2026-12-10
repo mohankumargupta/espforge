@@ -9,6 +9,12 @@
 // A `pin`/`param` names an attribute the element declares; the schema refuses
 // a block that reads an attribute its element does not have.
 //
+// A `pool` class also declares its finite slot tables (`slot "channel"` with
+// the chip table they come from) and, with `unit=#true`, the one slot its own
+// element claims. `<ledc>` claims a timer and publishes the channel pool a
+// `bus "ledc"` device allocates from; the numbers are the chip's, so a chip
+// with no verified table is refused before anything is claimed.
+//
 // Deliberately absent: `uart` and `rmt`.
 //
 // `uart` needs a second naming route (`uart="UART1"` alongside the id) plus
@@ -20,6 +26,9 @@
 // pseudo-generic vocabulary here. `gpio` and `wifi` are hand-written by design.
 // Pool/caps vocabulary should be designed with Phase 4's `LEDC`, which needs the
 // same channel slots. See "Phase 3 status" in `revised-espforge-elements.md`.
+//
+// `ids ... any=#true` is for a pooled class whose id is a user label rather
+// than a fixed instance name (`<ledc id="pwm_leds">`).
 //
 // `codegen` is how a class is emitted. The templates are Rust with holes and
 // `{{`/`}}` for literal braces; a hole names a value the class lowered
@@ -60,6 +69,38 @@ peripheral "i2c" {
             endpoint "{handle}"
             raw_type "espforge_runtime::AsyncI2cBus"
             raw "{handle}"
+        }
+    }
+}
+
+// LEDC timers are what an `<ledc>` element declares; PWM channels are what a
+// device on `bus "ledc"` allocates. The period is kept in Hz (50Hz is a servo
+// frame, not a whole kHz) and the resolution as a bit count (`8bit` -> 8).
+peripheral "ledc" {
+    format_version 2
+    provides "pwm"
+    kind "pool"
+    ids "ledc" any=#true
+    peripheral fixed="LEDC"
+    param "frequency" attr="frequency" kind="hz" default="1000"
+    param "resolution" attr="resolution" kind="bits" default="10" code="E0525"
+    param "timer" attr="timer" kind="number" default="0" code="E0525"
+    slot "timer" capability="ledc" table="ledc_timers" unit=#true
+    slot "channel" capability="pwm" table="ledc_channels"
+    diagnostics invalid_id="E0523" invalid_pin="E0525" invalid_frequency="E0524" noun="LEDC timer"
+
+    codegen {
+        runtime "blocking" {
+            constructor #"let {handle}: espforge_runtime::LedcTimer = espforge_runtime::LedcTimer::build_in(&{storage}, {peripheral}, esp_hal::ledc::timer::Number::Timer{param:timer}, espforge_runtime::LedcTimerConfig {{ frequency: esp_hal::time::Rate::from_hz({param:frequency}), duty_bits: {param:resolution} }}).expect("LEDC timer configuration failed");"#
+            storage #"static {storage}: espforge_runtime::LedcTimerStorage = espforge_runtime::LedcTimerStorage::new();"#
+            endpoint #"espforge_runtime::PwmChannel::build({handle}, esp_hal::ledc::channel::Number::Channel{bind:channel}, {bind:pin}, {bind:duty}).expect("PWM channel configuration failed")"#
+            raw_type "espforge_runtime::LedcTimer"
+            raw "{handle}"
+        }
+        device {
+            slot "channel"
+            param "duty"
+            pin "pin"
         }
     }
 }

@@ -47,6 +47,18 @@ pub struct RmtCaps {
     pub base_mhz: u32,
 }
 
+/// The LEDC (PWM) blocks a chip exposes.
+///
+/// Every supported chip has four low-speed timers; the channel count and the
+/// widest duty resolution are what differ. `max_duty_bits` is the hardware
+/// ceiling, not the range the catalogue offers (`5bit`..`14bit`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedcCaps {
+    pub timers: u8,
+    pub channels: u8,
+    pub max_duty_bits: u8,
+}
+
 /// Everything espforge decides itself about one chip.
 #[derive(Debug, Clone, Copy)]
 pub struct ChipDef {
@@ -354,6 +366,37 @@ pub fn has_rmt(name: &str) -> bool {
     chip_config(name).is_some_and(|chip| chip.contains("soc_has_rmt"))
 }
 
+/// Whether the chip has the LEDC (LED PWM) block.
+///
+/// Read from `esp-metadata`'s `soc_has_ledc` symbol, like [`has_wifi`]: a name
+/// the catalog does not know has no LEDC rather than panicking.
+pub fn has_ledc(name: &str) -> bool {
+    chip_config(name).is_some_and(|chip| chip.contains("soc_has_ledc"))
+}
+
+/// The LEDC table for `chip`, or `None` when espforge has no verified numbers.
+///
+/// A chip `esp-metadata` says has LEDC but this table does not describe is
+/// refused with the same gate as a chip without the block: a guessed channel
+/// count compiles and fails on hardware. `esp32s31` is the one deliberate
+/// `None` today.
+pub fn ledc_caps(chip: &str) -> Option<LedcCaps> {
+    if !has_ledc(chip) {
+        return None;
+    }
+    let (channels, max_duty_bits) = match chip {
+        "esp32" => (8, 20),
+        "esp32s2" | "esp32s3" | "esp32p4" => (8, 14),
+        "esp32c2" | "esp32c3" | "esp32c5" | "esp32c6" | "esp32c61" | "esp32h2" => (6, 14),
+        _ => return None,
+    };
+    Some(LedcCaps {
+        timers: 4,
+        channels,
+        max_duty_bits,
+    })
+}
+
 /// Whether the chip has the named peripheral block (`I2S0`, `DMA_CH0`).
 ///
 /// Read from `esp-metadata`'s `soc_has_<name>` symbol, like [`has_wifi`] and
@@ -418,6 +461,38 @@ pub fn has_usb_serial_jtag(chip: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The LEDC channel counts and resolution ceilings the catalogue's channel
+    /// pool and `resolution` choices are read against.
+    #[test]
+    fn the_ledc_counts_follow_the_chip() {
+        let c3 = ledc_caps("esp32c3").unwrap();
+        assert_eq!((c3.timers, c3.channels, c3.max_duty_bits), (4, 6, 14));
+        let s3 = ledc_caps("esp32s3").unwrap();
+        assert_eq!((s3.timers, s3.channels, s3.max_duty_bits), (4, 8, 14));
+        let esp32 = ledc_caps("esp32").unwrap();
+        assert_eq!(esp32.max_duty_bits, 20);
+        assert!(
+            ledc_caps("esp32c2").is_some(),
+            "c2 has LEDC, unlike its RMT"
+        );
+        assert!(
+            !has_ledc("esp32c5") && !has_ledc("esp32c61"),
+            "esp-metadata reports no LEDC block for c5/c61, so esp-hal has none"
+        );
+        assert!(ledc_caps("esp32c5").is_none());
+        assert!(ledc_caps("nonesuch").is_none());
+        assert!(
+            ledc_caps("esp32s31").is_none(),
+            "esp32s31 has no verified channel table yet"
+        );
+        for chip in offered_chips() {
+            if let Some(caps) = ledc_caps(chip) {
+                assert!((5..=caps.max_duty_bits).contains(&14) || caps.max_duty_bits >= 14);
+                assert!(caps.channels >= 6 && caps.channels <= 8, "{chip}");
+            }
+        }
+    }
 
     /// The gate `<wifi>` lowers through. h2 and p4 are the two chips
     /// `esp-metadata` reports without a radio, and they are the reason there is

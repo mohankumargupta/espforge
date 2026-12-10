@@ -281,6 +281,19 @@ All 58 golden cells stayed byte-identical, so the templates spell exactly the pa
 
 ---
 
+**Phase 4 status (as executed).** `ledc` is a catalogue class, not a Rust element, and `pwm_led` is a bundled manifest. The vocabulary this needed is deliberately generic:
+
+- **`slot` publishes a chip table.** A `pool` block names each finite pool (`slot \"timer\" capability=\"ledc\" table=\"ledc_timers\" unit=#true`, `slot \"channel\" capability=\"pwm\" table=\"ledc_channels\"`); the engine turns the table into a `SlotSpec` and claims the `unit` slot for the element itself (`<ledc>` owns one timer). Diagnostics reuse the generic `E0522`–`E0528` family, so no LEDC-specific code was added.
+- **`ids ... any=#true`.** An `<ledc id=\"pwm_leds\">` label is not a hardware instance: the timer comes from the slot pool, so the id rule accepts any label while the chip table still gates the class.
+- **`hz` and `bits` parameter kinds.** PWM needs `50Hz` (not a whole kHz) and `8bit`; `kind=\"hz\"` keeps hertz and `kind=\"bits\"` records the bit count.
+- **`bus \"ledc\"` is a pooled recipe, not a new match arm.** `PoolBus` names the slot, the pin and the values a device records (`channel`, `pin`, `duty`). `devices/recipe.rs` branches on `recipe.pool` — a data field, never on the word `ledc` — and `transport_attrs` reads the same field. Neither `lower.rs` nor `devices/recipe.rs` contains an LEDC `match` arm; the only occurrences are doc comments and the pinned \"known elements\" test strings.
+- **The generated template spells the timer and channel variants.** `esp-hal` gates `Channel6`/`Channel7` per chip, so a runtime that mapped `u8` onto a variant could not compile on `esp32c3`. The template names `timer::Number::Timer{param:timer}` and `channel::Number::Channel{bind:channel}`, both already bounded by the chip's tables; `esp_hal::..` is spelled exactly as in Phase 3 for the same golden-pinning reason.
+- **Chip table.** `LedcCaps` is 4 timers everywhere, 6 channels on C2/C3/C6/H2/P4-era parts and 8 on ESP32/S2/S3, with `max_duty_bits` 20 on ESP32 and 14 elsewhere. `esp-metadata` reports no `soc_has_ledc` for `esp32c5`/`esp32c61`, so those are refused like a chip without the block, and `esp32s31` has no verified channel table yet.
+
+`espforge-runtime/src/hw/ledc.rs` owns `LedcTimerStorage`/`LedcTimer`/`PwmChannel`; `PwmChannel` implements `embedded_hal::pwm::SetDutyCycle`. PWM is blocking-only in this phase (an embassy project stores the channel plainly, not in an `AsyncMutex`). The gate is a new `03.Analog/pwm_fade` example: one `esp32c3` project with a `24kHz`/`8bit` LED timer and a `50Hz`/`14bit` servo timer, both on one `LEDC` block; its generated project compiles for `riscv32imc-unknown-none-elf`. All existing goldens stayed byte-identical, and `cargo test --workspace`, the boundary test, the `esp32c3` runtime target check (blocking and embassy), and `just check-fast` pass.
+
+---
+
 ### Phase 5 — Relocate Residual Emission to `espforge-emit` (`G2.4` Complete)
 **Goal:** Drive `esp_hal` and `quote!` occurrences in `espforge-elements/src` to `0 / 0` in one pass.
 

@@ -485,6 +485,128 @@ mod tests {
         lower_src_with(src, meta)
     }
 
+    /// Two `<ledc>` timers and their `pwm_led` channels lower from the
+    /// catalogue: the timers are allocated in declaration order, the channel
+    /// pool is the chip's six slots, and the period is kept in Hz (`50Hz` is a
+    /// servo frame, not a whole kHz).
+    #[test]
+    fn a_pooled_pwm_bus_lowers_from_the_catalogue() {
+        let src = "# espforge\n\
+            \x20 <project name=\"pwm\" />\n\
+            \x20 <chip type=\"esp32c3\" />\n\
+            \x20 <runtime type=\"blocking\" />\n\
+            # peripherals\n\
+            \x20 <ledc id=\"pwm_leds\" frequency=\"24kHz\" resolution=\"8bit\" />\n\
+            \x20 <ledc id=\"pwm_servos\" frequency=\"50Hz\" resolution=\"14bit\" />\n\
+            # devices\n\
+            \x20 <pwm_led id=\"status\" bus=\"$pwm_leds\" pin=\"4\" duty=\"25\" />\n\
+            \x20 <pwm_led id=\"servo\" bus=\"$pwm_servos\" pin=\"5\" duty=\"7\" />\n\
+            # services\n";
+        let board = lower_src(src).expect("the PWM buses lower");
+        let buses = board.resources.buses();
+        assert_eq!(buses.len(), 2);
+        assert_eq!(buses[0].require_number("timer"), 0);
+        assert_eq!(buses[1].require_number("timer"), 1);
+        assert_eq!(buses[0].number("frequency"), Some(24_000));
+        assert_eq!(buses[1].number("frequency"), Some(50));
+        assert_eq!(buses[0].number("resolution"), Some(8));
+        assert_eq!(buses[1].number("resolution"), Some(14));
+        assert_eq!(
+            buses[0].slot_spec("pwm").expect("the channel pool").slots,
+            [0, 1, 2, 3, 4, 5]
+        );
+        let status = board.devices[0].as_bus().expect("a bus device");
+        assert_eq!(status.transport.require_slot("channel"), 0);
+        assert_eq!(status.transport.number("duty"), Some(25));
+        let servo = board.devices[1].as_bus().expect("a bus device");
+        assert_eq!(servo.transport.require_slot("channel"), 1);
+    }
+
+    #[test]
+    fn a_fifth_ledc_timer_is_refused() {
+        let mut peripherals = String::new();
+        for timer in 0..5 {
+            peripherals.push_str(&format!("  <ledc id=\"pwm{timer}\" />\n"));
+        }
+        let src = format!(
+            "# espforge\n            \x20 <project name=\"pwm\" />\n            \x20 <chip type=\"esp32c3\" />\n            \x20 <runtime type=\"blocking\" />\n            # peripherals\n{peripherals}            # devices\n            # services\n"
+        );
+        let errors = lower_src(&src).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.code == codes::PERIPHERAL_SLOT_UNAVAILABLE),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn two_ledc_timers_cannot_take_one_hardware_timer() {
+        let src = "# espforge\n\
+            \x20 <project name=\"pwm\" />\n\
+            \x20 <chip type=\"esp32c3\" />\n\
+            \x20 <runtime type=\"blocking\" />\n\
+            # peripherals\n\
+            \x20 <ledc id=\"pwm_a\" timer=\"0\" />\n\
+            \x20 <ledc id=\"pwm_b\" timer=\"0\" />\n\
+            # devices\n\
+            # services\n";
+        let errors = lower_src(src).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.code == codes::PERIPHERAL_SLOT_CONFLICT),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn a_seventh_pwm_channel_is_refused() {
+        let mut devices = String::new();
+        for led in 0..7 {
+            devices.push_str(&format!(
+                "  <pwm_led id=\"led{led}\" bus=\"$pwm_leds\" pin=\"{}\" />\n",
+                4 + led
+            ));
+        }
+        let src = format!(
+            "# espforge\n            \x20 <project name=\"pwm\" />\n            \x20 <chip type=\"esp32c3\" />\n            \x20 <runtime type=\"blocking\" />\n            # peripherals\n            \x20 <ledc id=\"pwm_leds\" />\n            # devices\n{devices}            # services\n"
+        );
+        let errors = lower_src(&src).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.code == codes::PERIPHERAL_SLOT_UNAVAILABLE),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn a_resolution_outside_the_catalogue_choices_is_refused() {
+        let src = "# espforge\n\
+            \x20 <project name=\"pwm\" />\n\
+            \x20 <chip type=\"esp32c3\" />\n\
+            \x20 <runtime type=\"blocking\" />\n\
+            # peripherals\n\
+            \x20 <ledc id=\"pwm_leds\" resolution=\"16bit\" />\n\
+            # devices\n\
+            # services\n";
+        let errors = lower_src(src).unwrap_err();
+        assert_eq!(errors[0].code, codes::PERIPHERAL_INVALID_PARAM);
+    }
+
+    #[test]
+    fn a_chip_without_a_verified_ledc_table_is_refused() {
+        let src = "# espforge\n\
+            \x20 <project name=\"pwm\" />\n\
+            # peripherals\n\
+            \x20 <ledc id=\"pwm_leds\" />\n\
+            # devices\n\
+            # services\n";
+        let errors = lower_on("esp32c5", src).unwrap_err();
+        assert_eq!(errors[0].code, codes::PERIPHERAL_NOT_SUPPORTED);
+    }
+
     /// A `bus "none"` driver binds to pins, not to a peripheral: it lowers to
     /// `Device::Pins` and claims each line it declared. The bundled `hx711`
     /// manifest supplies the recipe.
@@ -695,7 +817,7 @@ mod tests {
         assert_eq!(errors[0].code, codes::PERIPHERAL_UNSUPPORTED);
         assert_eq!(
             errors[0].message,
-            "`<pwm>` is not a known element in `# peripherals`; known: `<gpio>`, `<i2c>`, `<spi>`, `<uart>`, `<rmt>`, `<reserve>`, `<wifi>`"
+            "`<pwm>` is not a known element in `# peripherals`; known: `<gpio>`, `<i2c>`, `<spi>`, `<uart>`, `<ledc>`, `<rmt>`, `<reserve>`, `<wifi>`"
         );
     }
 
@@ -724,7 +846,7 @@ mod tests {
         assert_eq!(errors[0].code, codes::DEVICE_UNSUPPORTED);
         assert_eq!(
             errors[0].message,
-            "`<pwm>` is not a known element in `# devices`; known: `<led>`, `<button>`, `<rmt_tx>`, `<rmt_rx>`, `<ssd1306>`, `<ili9341>`, `<scd4x>`, `<adxl345>`, `<sht31>`, `<sht4x>`, `<ads111x>`, `<bme680>`, `<mhz19b>`, `<hx711>`, `<dht22>`, `<tm1637>`, `<ws2812_rmt>`"
+            "`<pwm>` is not a known element in `# devices`; known: `<led>`, `<button>`, `<rmt_tx>`, `<rmt_rx>`, `<ssd1306>`, `<pwm_led>`, `<ili9341>`, `<scd4x>`, `<adxl345>`, `<sht31>`, `<sht4x>`, `<ads111x>`, `<bme680>`, `<mhz19b>`, `<hx711>`, `<dht22>`, `<tm1637>`, `<ws2812_rmt>`"
         );
     }
 
@@ -894,7 +1016,7 @@ mod tests {
         assert_eq!(errors[0].code, codes::PERIPHERAL_UNSUPPORTED);
         assert_eq!(
             errors[0].message,
-            "`<button>` is not a known element in `# peripherals`; known: `<gpio>`, `<i2c>`, `<spi>`, `<uart>`, `<rmt>`, `<reserve>`, `<wifi>`"
+            "`<button>` is not a known element in `# peripherals`; known: `<gpio>`, `<i2c>`, `<spi>`, `<uart>`, `<ledc>`, `<rmt>`, `<reserve>`, `<wifi>`"
         );
     }
 
@@ -2879,7 +3001,7 @@ driver "shared_async" {
         assert_eq!(errors[0].code, codes::DEVICE_UNSUPPORTED);
         assert_eq!(
             errors[0].message,
-            "`<st7789>` is not a known element in `# devices`; known: `<led>`, `<button>`, `<rmt_tx>`, `<rmt_rx>`, `<ssd1306>`, `<ili9341>`, `<scd4x>`, `<adxl345>`, `<sht31>`, `<sht4x>`, `<ads111x>`, `<bme680>`, `<mhz19b>`, `<hx711>`, `<dht22>`, `<tm1637>`, `<ws2812_rmt>`"
+            "`<st7789>` is not a known element in `# devices`; known: `<led>`, `<button>`, `<rmt_tx>`, `<rmt_rx>`, `<ssd1306>`, `<pwm_led>`, `<ili9341>`, `<scd4x>`, `<adxl345>`, `<sht31>`, `<sht4x>`, `<ads111x>`, `<bme680>`, `<mhz19b>`, `<hx711>`, `<dht22>`, `<tm1637>`, `<ws2812_rmt>`"
         );
     }
 

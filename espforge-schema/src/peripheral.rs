@@ -48,6 +48,11 @@ pub struct PeripheralDecl {
     pub pins: Vec<PeripheralPin>,
     /// The values the class records on its resource, in catalogue order.
     pub params: Vec<PeripheralParam>,
+    /// The finite pools the class hands out, in catalogue order.
+    ///
+    /// A `pool` class declares at least one; a `singleton` class normally
+    /// declares none.
+    pub slots: Vec<PeripheralSlot>,
     /// How the class emits its bus and handles, when it declares templates.
     pub codegen: Option<Codegen>,
     /// The `DiagCode` for an id the class refuses.
@@ -86,6 +91,10 @@ pub struct IdRule {
     pub fixed: Option<String>,
     /// The chip capability that bounds the family (`i2c`, `spi`, `uart`).
     pub instances: Option<String>,
+    /// Whether any identifier is legal (`ledc` names a timer, not a fixed
+    /// instance). The class's chip gate still applies, and its slots bound what
+    /// can be built.
+    pub any: bool,
     /// How an id the chip's instance table does not offer is reported.
     pub limit: IdLimit,
 }
@@ -150,13 +159,30 @@ pub struct PeripheralParam {
     pub code: Option<DiagCode>,
 }
 
+/// One finite pool a `pool` class hands out (`ledc`'s timers and channels).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeripheralSlot {
+    /// The slot's binding name (`channel`) and the codegen hole suffix.
+    pub name: String,
+    /// The capability these slots serve (`pwm`).
+    pub capability: String,
+    /// The chip table the slot numbers come from (`ledc_channels`).
+    pub table: String,
+    /// Whether the element itself claims one slot (`<ledc>` claims a timer).
+    pub unit: bool,
+}
+
 /// How a declared parameter is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParamKind {
     /// A frequency in kHz (`100kHz`, `40MHz`).
     Khz,
+    /// A frequency in hertz (`50Hz`, `24kHz`), kept in Hz for PWM periods.
+    Hz,
     /// A plain number (`mode`, `baud`).
     Number,
+    /// A duty resolution written as `8bit`, kept as the bit count.
+    Bits,
 }
 
 /// A class's emission templates, one block per driver mode.
@@ -278,6 +304,7 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
     let mut peripheral = None;
     let mut pins: Vec<PeripheralPin> = Vec::new();
     let mut params: Vec<PeripheralParam> = Vec::new();
+    let mut slots: Vec<PeripheralSlot> = Vec::new();
     let mut codegen = None;
     let mut invalid_id = None;
     let mut invalid_pin = None;
@@ -379,6 +406,19 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
                     }
                 }
             }
+            "slot" => {
+                if let Some((slot, slot_span)) = parse_slot(child, errors) {
+                    if slots.iter().any(|known| known.name == slot.name) {
+                        errors.push(err(
+                            slot_span,
+                            format!("duplicate `slot` `{}`", slot.name),
+                            "each pool is declared once",
+                        ));
+                    } else {
+                        slots.push(slot);
+                    }
+                }
+            }
             "codegen" => {
                 if codegen.is_some() {
                     errors.push(err(
@@ -399,7 +439,7 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
             other => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in peripheral `{tag}`"),
-                "expected format_version, provides, kind, ids, peripheral, pin, param, codegen or diagnostics",
+                "expected format_version, provides, kind, ids, peripheral, pin, param, slot, codegen or diagnostics",
             )),
         }
     }
@@ -464,6 +504,7 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
         peripheral,
         pins,
         params,
+        slots,
         codegen,
         invalid_id,
         invalid_pin,
@@ -517,11 +558,13 @@ fn parse_ids(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<IdRule> {
         ));
         return None;
     };
-    if family.is_some() == fixed.is_some() {
+    let any = flag_prop(node, "any", errors).unwrap_or(false);
+    let chosen = usize::from(family.is_some()) + usize::from(fixed.is_some()) + usize::from(any);
+    if chosen != 1 {
         errors.push(err(
             span,
-            "`ids` needs exactly one of `family` and `fixed`",
-            "a family numbers its ids; a fixed rule names the one id",
+            "`ids` needs exactly one of `family`, `fixed` and `any`",
+            "a family numbers its ids; a fixed rule names the one id; `any=#true` accepts a label",
         ));
         return None;
     }
@@ -540,6 +583,7 @@ fn parse_ids(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<IdRule> {
         family,
         fixed,
         instances,
+        any,
         limit,
     })
 }
@@ -671,12 +715,14 @@ fn parse_param(
     };
     let kind = match kind.as_str() {
         "khz" => ParamKind::Khz,
+        "hz" => ParamKind::Hz,
         "number" => ParamKind::Number,
+        "bits" => ParamKind::Bits,
         other => {
             errors.push(err(
                 kind_span,
                 format!("`{other}` is not a parameter kind"),
-                "write `kind=\"khz\"` or `kind=\"number\"`",
+                "write `kind=\"khz\"`, `\"hz\"`, `\"number\"` or `\"bits\"`",
             ));
             return None;
         }
@@ -708,6 +754,56 @@ fn parse_param(
     ))
 }
 
+/// One `slot "<name>" capability=".." table=".."` line.
+fn parse_slot(
+    node: &KdlNode,
+    errors: &mut Vec<SchemaError>,
+) -> Option<(PeripheralSlot, Range<usize>)> {
+    let span = node_range(node);
+    let Some((name, _)) = positional_strings(node, errors).into_iter().next() else {
+        errors.push(err(
+            span.clone(),
+            "`slot` takes its name",
+            "write `slot \"channel\"`",
+        ));
+        return None;
+    };
+    let Some((capability, _)) = prop(node, "capability", errors) else {
+        errors.push(err(
+            span.clone(),
+            format!("`slot \"{name}\"` has no `capability`"),
+            "name the capability it serves (`pwm`)",
+        ));
+        return None;
+    };
+    let Some((table, _)) = prop(node, "table", errors) else {
+        errors.push(err(
+            span.clone(),
+            format!("`slot \"{name}\"` has no `table`"),
+            "name the chip table its slot numbers come from",
+        ));
+        return None;
+    };
+    if !matches!(table.as_str(), "ledc_timers" | "ledc_channels") {
+        errors.push(err(
+            node_range(node),
+            format!("`{table}` is not a chip slot table"),
+            "use `ledc_timers` or `ledc_channels`",
+        ));
+        return None;
+    }
+    let unit = flag_prop(node, "unit", errors).unwrap_or(false);
+    Some((
+        PeripheralSlot {
+            name,
+            capability,
+            table,
+            unit,
+        },
+        span,
+    ))
+}
+
 /// One `codegen` block: a `runtime` per driver mode and the values a device
 /// may name.
 fn parse_codegen(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Codegen> {
@@ -732,11 +828,11 @@ fn parse_codegen(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Codege
             "device" => {
                 for value in children(child) {
                     let kind = value.name().value();
-                    if !matches!(kind, "pin" | "param" | "text" | "flag") {
+                    if !matches!(kind, "pin" | "param" | "slot" | "text" | "flag") {
                         errors.push(err(
                             node_range(value),
                             format!("unknown node `{kind}` in `device`"),
-                            "expected pin, param, text or flag",
+                            "expected pin, param, slot, text or flag",
                         ));
                         continue;
                     }

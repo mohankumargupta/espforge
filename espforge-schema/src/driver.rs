@@ -41,6 +41,8 @@ struct BusDecl {
     cs_polarity: CsPolarity,
     /// `bus "rmt"` settings; `None` for every other bus kind.
     rmt: Option<RmtBusConfig>,
+    /// `bus "ledc"` settings; `None` for every other bus kind.
+    pool: Option<PoolBus>,
     /// Where `direction` was written, so a missing one is located at the block
     /// and a TX-only child on an RX bus at that child.
     rmt_direction_span: Option<Range<usize>>,
@@ -589,11 +591,14 @@ fn parse_transport(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Tran
         return None;
     }
     let (kind, kind_span) = names.remove(0);
-    if !matches!(kind.as_str(), "i2c" | "spi" | "uart" | "rmt" | "none") {
+    if !matches!(
+        kind.as_str(),
+        "i2c" | "spi" | "uart" | "rmt" | "ledc" | "none"
+    ) {
         errors.push(err(
             kind_span,
             format!("`{kind}` is not a bus kind"),
-            "write `transport \"i2c\"`, `\"spi\"`, `\"uart\"`, `\"rmt\"` or `\"none\"`",
+            "write `transport \"i2c\"`, `\"spi\"`, `\"uart\"`, `\"rmt\"`, `\"ledc\"` or `\"none\"`",
         ));
         return None;
     }
@@ -687,6 +692,35 @@ fn add_union_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
                 default: None,
                 range: None,
                 help: Some("Channel number; the lowest free one is used when omitted.".into()),
+                span: bus.span.clone(),
+            });
+        }
+        "ledc" => {
+            attrs.push(AttrDef {
+                name: "pin".into(),
+                kind: AttrKind::PinOrRef,
+                required: false,
+                default: None,
+                range: None,
+                help: Some("PWM output GPIO number or a <gpio> reference.".into()),
+                span: bus.span.clone(),
+            });
+            attrs.push(AttrDef {
+                name: "channel".into(),
+                kind: AttrKind::U32,
+                required: false,
+                default: None,
+                range: None,
+                help: Some("Channel number; the lowest free one is used when omitted.".into()),
+                span: bus.span.clone(),
+            });
+            attrs.push(AttrDef {
+                name: "duty".into(),
+                kind: AttrKind::U32,
+                required: false,
+                default: Some("0".into()),
+                range: Some((0, 100)),
+                help: Some("Initial duty cycle percentage, 0..=100.".into()),
                 span: bus.span.clone(),
             });
         }
@@ -804,6 +838,35 @@ fn add_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
                 default: None,
                 range: None,
                 help: Some("Channel number; the lowest free one is used when omitted.".into()),
+                span: bus.span.clone(),
+            });
+        }
+        "ledc" => {
+            attrs.push(AttrDef {
+                name: "pin".into(),
+                kind: AttrKind::PinOrRef,
+                required: true,
+                default: None,
+                range: None,
+                help: Some("PWM output GPIO number or a <gpio> reference.".into()),
+                span: bus.span.clone(),
+            });
+            attrs.push(AttrDef {
+                name: "channel".into(),
+                kind: AttrKind::U32,
+                required: false,
+                default: None,
+                range: None,
+                help: Some("Channel number; the lowest free one is used when omitted.".into()),
+                span: bus.span.clone(),
+            });
+            attrs.push(AttrDef {
+                name: "duty".into(),
+                kind: AttrKind::U32,
+                required: false,
+                default: Some("0".into()),
+                range: Some((0, 100)),
+                help: Some("Initial duty cycle percentage, 0..=100.".into()),
                 span: bus.span.clone(),
             });
         }
@@ -1041,11 +1104,14 @@ fn parse_bus(
     };
     // `none` is a busless driver: its transport is the pins it claims, so it
     // declares no peripheral and no `bus=` attribute.
-    if !matches!(kind.as_str(), "i2c" | "spi" | "uart" | "rmt" | "none") {
+    if !matches!(
+        kind.as_str(),
+        "i2c" | "spi" | "uart" | "rmt" | "ledc" | "none"
+    ) {
         errors.push(err(
             kind_span,
             format!("`{kind}` is not a bus kind"),
-            "write `bus \"i2c\"`, `bus \"spi\"`, `bus \"uart\"`, `bus \"rmt\"` or `bus \"none\"`",
+            "write `bus \"i2c\"`, `bus \"spi\"`, `bus \"uart\"`, `bus \"rmt\"`, `bus \"ledc\"` or `bus \"none\"`",
         ));
         return None;
     }
@@ -1060,6 +1126,7 @@ fn parse_bus(
         frequency: None,
         cs_polarity: CsPolarity::Low,
         rmt: None,
+        pool: (kind == "ledc").then(PoolBus::ledc),
         rmt_direction_span: None,
         rmt_idle_span: None,
         rmt_carrier_span: None,
@@ -2478,7 +2545,8 @@ fn build_recipe(
 
     Some(DriverRecipe {
         bus: bus.kind.clone(),
-        rmt: bus.rmt,
+        rmt: bus.rmt.clone(),
+        pool: bus.pool.clone(),
         feature: codegen.feature.clone().unwrap_or_default(),
         kind: "device".into(),
         ty,

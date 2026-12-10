@@ -206,6 +206,26 @@ element "uart" section="peripherals" {
     see_also "services/wifi_station"
 }
 
+element "ledc" section="peripherals" {
+    summary "LEDC timer for PWM outputs"
+    description "Declares one LEDC timer. Devices on `bus=\"$<id>\"` allocate a channel from the block; the timer sets the period every channel on it shares. Two timers can run at different periods (50Hz for servos, 24kHz for LEDs) on the same chip."
+    attr "id" kind="ident" required=#true {
+        help "The label devices bind to; the timer number is allocated from the chip's four."
+    }
+    attr "frequency" kind="freq" default="1kHz" {
+        help "The PWM period, e.g. 50Hz for a servo or 24kHz for an LED."
+    }
+    attr "resolution" kind="choice" default="10bit" {
+        choices "5bit" "6bit" "7bit" "8bit" "9bit" "10bit" "11bit" "12bit" "13bit" "14bit"
+        help "Duty resolution. Higher is finer and needs a slower period."
+    }
+    attr "timer" kind="u32" range="0..=3" {
+        help "Hardware timer number; the lowest free one is used when omitted."
+    }
+    example "LED dimmer" #"<ledc id="pwm_leds" frequency="24kHz" resolution="8bit" />"#
+    example "servo rail" #"<ledc id="pwm_servos" frequency="50Hz" resolution="14bit" />"#
+}
+
 element "rmt" section="peripherals" {
     summary "RMT pulse-train peripheral"
     description "Declares the chip's RMT block. It builds nothing on its own: add <rmt_tx>/<rmt_rx> channels, or bind a bus=\"rmt\" driver. A project with only <rmt> gets no Devices field."

@@ -31,7 +31,8 @@ use crate::model::{
     Ident, Init, Owner, OwnerKind, Pin, PinUse, PinsDevice, ResourceBinding, RmtDirection,
     RmtLevel, Runtime, SpiConfig as DeviceSpiConfig, Step,
 };
-use crate::pool::{allocate_rmt_channel, carrier_ticks};
+use crate::pool::{SlotPool, allocate_rmt_channel, allocate_slot, carrier_ticks};
+use crate::resource::ResourceParam;
 
 /// The interpreter for one schema element that declares a driver recipe.
 ///
@@ -941,7 +942,22 @@ fn lower_recipe<'s>(
                 async_endpoint.clone(),
             )
         }
-        _ => unreachable!("the bus kind was checked against the recipe"),
+        other => match recipe.pool.as_ref() {
+            Some(pool) => pooled_binding(
+                cx,
+                node,
+                tag,
+                id,
+                bus,
+                other,
+                pool,
+                element,
+                values,
+                endpoint.clone(),
+                async_endpoint.clone(),
+            )?,
+            None => unreachable!("the bus kind `{other}` was checked against the recipe"),
+        },
     };
 
     Ok(Device::Bus(BusDevice {
@@ -952,13 +968,142 @@ fn lower_recipe<'s>(
     }))
 }
 
+/// Bind a device to a pooled bus (`bus "ledc"`): one slot, one output pin and
+/// the manifest's own values.
+///
+/// The pool's numbers and capability come from the resource the `<ledc>`
+/// element lowered, so this function knows no tag and no channel count.
+#[allow(clippy::too_many_arguments)]
+fn pooled_binding(
+    cx: &mut LowerCx<'_>,
+    node: &ParsedNode<'_>,
+    tag: &str,
+    id: &Ident,
+    bus: BusId,
+    class: &str,
+    pool: &espforge_schema::PoolBus,
+    element: &espforge_schema::Element,
+    values: &ValidatedAttrs<'_>,
+    endpoint: Option<RustType>,
+    async_endpoint: Option<RustType>,
+) -> Result<ResourceBinding, Reported> {
+    // Copy what the slot needs out of the resource before `cx` is borrowed
+    // mutably to claim the pin and the slot.
+    let (provider, slot_name, capability, slots) = {
+        let resource = cx
+            .bus(bus)
+            .unwrap_or_else(|| panic!("`<{tag}>` binds to a `{class}` bus that was not lowered"));
+        let spec = resource
+            .slots
+            .iter()
+            .find(|slot| slot.name == pool.slot)
+            .unwrap_or_else(|| {
+                panic!(
+                    "`<{tag}>` binds to a `{class}` bus that publishes no `{}` pool",
+                    pool.slot
+                )
+            });
+        (
+            resource.require_peripheral().to_string(),
+            spec.name.clone(),
+            spec.capability.clone(),
+            spec.slots.clone(),
+        )
+    };
+
+    let Some(pin_value) = values.pin_or_ref(&pool.pin) else {
+        return Err(invalid_element(
+            cx,
+            node,
+            tag,
+            element,
+            crate::attrs::Issue::Missing { attr: &pool.pin },
+        ));
+    };
+    let (pin, declared) = match pin_value {
+        attrs::PinOrRef::Pin(pin) => (pin.value, None),
+        attrs::PinOrRef::Ref(reference) => {
+            let Some(gpio) = cx.gpio(reference.name).cloned() else {
+                return Err(unknown_gpio(cx, node, tag, id, &pool.pin, reference.name));
+            };
+            (gpio.pin, Some((gpio.id.raw.clone(), gpio.direction)))
+        }
+    };
+    if let Some((name, declared)) = declared
+        && let Some(found) = declared.filter(|found| *found != Direction::Output)
+    {
+        return Err(wrong_direction(
+            cx,
+            node,
+            tag,
+            id,
+            &pool.pin,
+            &name,
+            Direction::Output,
+            found,
+        ));
+    }
+
+    let owner = Owner::new(OwnerKind::Device(tag.to_string()), id.clone());
+    let pin = cx
+        .claim_pin(
+            Pin(pin),
+            owner.clone(),
+            span_of(node, &pool.pin),
+            PinUse::Output,
+        )
+        .map_err(|refusal| refusal.report(cx))?;
+
+    let what = capability.to_ascii_uppercase();
+    let slot_pool = SlotPool {
+        prefix: format!("{provider}.{slot_name}"),
+        noun: slot_name.clone(),
+        capability,
+        slots,
+        chip: cx.chip().to_string(),
+        conflict_code: codes::PERIPHERAL_SLOT_CONFLICT,
+        conflict: format!("{what} {slot_name} unavailable"),
+        exhausted_code: codes::PERIPHERAL_SLOT_UNAVAILABLE,
+        exhausted: format!("no {what} {slot_name} left"),
+    };
+    let requested = values.number(&pool.slot).map(|number| number as u8);
+    let number = allocate_slot(cx, &slot_pool, requested, owner, node_span(node))?;
+
+    let mut params = BTreeMap::new();
+    for value in &pool.values {
+        params.insert(
+            value.clone(),
+            ResourceParam::Number(values.number(value).unwrap_or(0)),
+        );
+    }
+
+    Ok(ResourceBinding::pool(
+        bus,
+        class,
+        &pool.slot,
+        number,
+        pin,
+        params,
+        endpoint,
+        async_endpoint,
+    ))
+}
+
 /// The attributes one transport takes from the spec: the bus-level values the
 /// manifest synthesizes for that kind, and nothing else.
 ///
 /// Lowering refuses an attribute that belongs to a transport the spec did not
 /// select (`address=` on an SPI build); this is the same list the manifest
 /// parser wrote into the element as each transport's bus attributes.
-fn transport_attrs(recipe: &DriverRecipe) -> Vec<&'static str> {
+fn transport_attrs(recipe: &DriverRecipe) -> Vec<&str> {
+    // A pooled bus is described by its own declaration: the pin it claims, the
+    // slot it allocates and the values it records. The bus kind word never
+    // appears here.
+    if let Some(pool) = &recipe.pool {
+        let mut attrs = vec![pool.pin.as_str(), pool.slot.as_str()];
+        attrs.extend(pool.values.iter().map(String::as_str));
+        return attrs;
+    }
     match recipe.bus.as_str() {
         "i2c"
             if !matches!(recipe.address, AddressNeed::None) || recipe.address_allowed.is_some() =>

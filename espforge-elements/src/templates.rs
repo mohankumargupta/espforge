@@ -54,6 +54,9 @@ fn binding_value(resource: &Resource, binding: &ResourceBinding, name: &str) -> 
     if let Some(pin) = binding.pin(name) {
         return Some(registered(&format!("GPIO{}", pin.pin().0)));
     }
+    if let Some(slot) = binding.slot(name) {
+        return Some(slot.to_string());
+    }
     if let Some(value) = binding.params.get(name).and_then(param_value) {
         return Some(value);
     }

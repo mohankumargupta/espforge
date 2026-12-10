@@ -16,15 +16,16 @@ use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espforge_diagnostics::codes;
 use espforge_schema::{
-    AttrKind, Element as SchemaElement, IdLimit, ParamKind, PeripheralDecl, PeripheralName,
-    PinUsage,
+    AttrKind, Element as SchemaElement, IdLimit, ParamKind, PeripheralDecl, PeripheralKind,
+    PeripheralName, PinUsage,
 };
 
 use crate::attrs::{Issue, key_span_of, unknown_attr};
 use crate::element::{Element, LowerCx, Reported, Section};
 use crate::model::{Owner, OwnerKind, Pin, PinUse};
-use crate::peripherals::parse_khz;
-use crate::resource::{Resource, ResourceParam};
+use crate::peripherals::{parse_hz, parse_khz};
+use crate::pool::{SlotPool, allocate_slot};
+use crate::resource::{Resource, ResourceParam, SlotSpec};
 
 /// An element lowered from its `peripheral` catalogue block.
 pub struct PeripheralElement {
@@ -53,10 +54,14 @@ impl Element for PeripheralElement {
         let span = node_span(node);
         let peripheral = resolve_peripheral(cx, node, &decl, &id, span.clone())?;
 
-        let owner = Owner::new(owner_kind(&decl.provides), id.clone());
-        // The block is a physical peripheral: a second element must not build a
-        // second handle to the same silicon.
-        cx.claim_peripheral(peripheral.clone(), owner.clone(), span.clone())?;
+        let owner = Owner::new(owner_kind(&decl), id.clone());
+        // A `singleton` block is a physical peripheral: a second element must
+        // not build a second handle to the same silicon. A `pool` block is the
+        // opposite — several `<ledc>` timers share one `LEDC` — so it claims
+        // only the unit slot it is handed below.
+        if decl.kind != PeripheralKind::Pool {
+            cx.claim_peripheral(peripheral.clone(), owner.clone(), span.clone())?;
+        }
 
         let mut resource = Resource::declared(&decl, id, peripheral);
         for pin in &decl.pins {
@@ -118,14 +123,180 @@ impl Element for PeripheralElement {
                             )
                         })
                 }
+                // PWM keeps the period in Hz: 50Hz is a legal servo frame and
+                // not a whole number of kHz.
+                ParamKind::Hz => match attrs.text(&param.attr) {
+                    Some(text) => {
+                        let hz = parse_hz(text, &decl.tag, resource.id().raw.as_str()).map_err(
+                            |label| {
+                                cx.report(
+                                    decl.invalid_frequency,
+                                    span.clone(),
+                                    format!("invalid {} frequency", decl.tag),
+                                    label,
+                                )
+                            },
+                        )?;
+                        if hz == 0 {
+                            return Err(cx.report(
+                                decl.invalid_frequency,
+                                span.clone(),
+                                format!("invalid {} frequency", decl.tag),
+                                format!(
+                                    "<{} id=\"{}\">: frequency must be greater than zero",
+                                    decl.tag,
+                                    resource.id().raw
+                                ),
+                            ));
+                        }
+                        hz
+                    }
+                    None => match param.default {
+                        Some(default) => default,
+                        None => {
+                            let label =
+                                frequency_problem(&decl, resource.id().raw.as_str(), &param.attr);
+                            return Err(cx.report(
+                                decl.invalid_frequency,
+                                span,
+                                format!("invalid {} frequency", decl.tag),
+                                label,
+                            ));
+                        }
+                    },
+                },
+                // A duty resolution is written `8bit` and recorded as the bit
+                // count the runtime maps to a `Duty` variant.
+                ParamKind::Bits => {
+                    let bits = match attrs.text(&param.attr) {
+                        Some(text) => parse_bits(text).ok_or_else(|| {
+                            cx.report(
+                                codes::PERIPHERAL_INVALID_PARAM,
+                                span.clone(),
+                                format!("invalid {} {}", decl.tag, param.name),
+                                format!(
+                                    "<{} id=\"{}\"> {}=\"{text}\" is not a bit count: use e.g. `8bit`",
+                                    decl.tag,
+                                    resource.id().raw,
+                                    param.attr
+                                ),
+                            )
+                        })?,
+                        None => match param.default {
+                            Some(default) => default,
+                            None => {
+                                return Err(cx.report(
+                                    codes::PERIPHERAL_INVALID_PARAM,
+                                    span,
+                                    format!("invalid {} {}", decl.tag, param.name),
+                                    format!(
+                                        "<{} id=\"{}\"> needs {}=\"...\"",
+                                        decl.tag,
+                                        resource.id().raw,
+                                        param.attr
+                                    ),
+                                ));
+                            }
+                        },
+                    };
+                    bits
+                }
             };
             resource
                 .params
                 .insert(param.name.clone(), ResourceParam::Number(value));
         }
 
+        // A `pool` class publishes its finite slot tables and claims one slot
+        // for itself (`<ledc>` owns a timer). The chip's table is the gate: a
+        // chip with no verified numbers is refused before anything is claimed,
+        // exactly like `<rmt>`.
+        if !decl.slots.is_empty() {
+            let mut tables: Vec<(&str, Vec<u8>)> = Vec::new();
+            for slot in &decl.slots {
+                let Some(numbers) = chip_slots(cx.chip(), &slot.table) else {
+                    let why = if crate::chips::has_ledc(cx.chip()) {
+                        format!(
+                            "espforge has no verified {} table for {} yet",
+                            slot.capability.to_ascii_uppercase(),
+                            cx.chip()
+                        )
+                    } else {
+                        format!(
+                            "{} has no {} peripheral",
+                            cx.chip(),
+                            peripheral_name(&decl, "LEDC")
+                        )
+                    };
+                    return Err(cx.report(
+                        codes::PERIPHERAL_NOT_SUPPORTED,
+                        span,
+                        "peripheral not supported on this chip",
+                        format!("<{} id=\"{}\">: {why}", decl.tag, resource.id().raw),
+                    ));
+                };
+                tables.push((&slot.name, numbers));
+            }
+            for (slot, numbers) in &tables {
+                let capability = decl
+                    .slots
+                    .iter()
+                    .find(|declared| declared.name == *slot)
+                    .map(|declared| declared.capability.as_str())
+                    .expect("the table was collected from a declared slot");
+                resource
+                    .slots
+                    .push(SlotSpec::new(slot, capability, numbers));
+            }
+            if let Some(unit) = decl.slots.iter().find(|slot| slot.unit) {
+                let numbers = tables
+                    .iter()
+                    .find(|(name, _)| *name == unit.name)
+                    .map(|(_, numbers)| numbers.clone())
+                    .expect("the unit slot has a table");
+                let provider = resource.require_peripheral().to_string();
+                let pool = SlotPool {
+                    prefix: format!("{provider}.{}", unit.name),
+                    noun: unit.name.clone(),
+                    capability: decl.tag.clone(),
+                    slots: numbers,
+                    chip: cx.chip().to_string(),
+                    conflict_code: codes::PERIPHERAL_SLOT_CONFLICT,
+                    conflict: format!("{} {} unavailable", provider, unit.name),
+                    exhausted_code: codes::PERIPHERAL_SLOT_UNAVAILABLE,
+                    exhausted: format!("no {} {} left", provider, unit.name),
+                };
+                let requested = attrs.number(&unit.name).map(|number| number as u8);
+                let allocated = allocate_slot(cx, &pool, requested, owner, span)?;
+                resource.params.insert(
+                    unit.name.clone(),
+                    ResourceParam::Number(u32::from(allocated)),
+                );
+            }
+        }
+
         cx.add_bus(resource);
         Ok(())
+    }
+}
+
+/// A duty resolution written `8bit` -> `8`.
+fn parse_bits(raw: &str) -> Option<u32> {
+    raw.trim()
+        .to_ascii_lowercase()
+        .strip_suffix("bit")?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// The slot numbers a chip table names.
+fn chip_slots(chip: &str, table: &str) -> Option<Vec<u8>> {
+    let caps = crate::chips::ledc_caps(chip)?;
+    match table {
+        "ledc_timers" => Some((0..caps.timers).collect()),
+        "ledc_channels" => Some((0..caps.channels).collect()),
+        other => panic!("`{other}` is not a chip slot table"),
     }
 }
 
@@ -157,13 +328,14 @@ fn decl_of(element: &SchemaElement) -> PeripheralDecl {
 /// The four bundled bus classes keep their long-standing variants, which the
 /// conflict wording is pinned to (`i2c wiring`); anything a catalogue adds
 /// claims as a [`OwnerKind::Peripheral`].
-fn owner_kind(provides: &str) -> OwnerKind {
-    match provides {
+fn owner_kind(decl: &PeripheralDecl) -> OwnerKind {
+    match decl.provides.as_str() {
         "i2c" => OwnerKind::I2c,
         "spi" => OwnerKind::Spi,
         "uart" => OwnerKind::Uart,
         "rmt" => OwnerKind::Rmt,
-        other => OwnerKind::Peripheral(other.to_string()),
+        // A catalogue class names itself in a conflict: `<ledc id="..">`.
+        _ => OwnerKind::Peripheral(decl.tag.clone()),
     }
 }
 
@@ -192,6 +364,13 @@ fn resolve_peripheral(
         && let Some(text) = node.get_attr(attr)
     {
         return Ok(text.trim().to_ascii_uppercase());
+    }
+
+    // A pooled class names its elements itself (`<ledc id="pwm_leds">`): the
+    // label is arbitrary because the hardware unit is allocated from the slot
+    // pool, not chosen by the id.
+    if decl.ids.any {
+        return Ok(peripheral_name(decl, raw));
     }
 
     if let Some(fixed) = &decl.ids.fixed {

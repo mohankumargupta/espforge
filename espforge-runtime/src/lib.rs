@@ -109,9 +109,11 @@ impl core::fmt::Display for DeviceError {
 #[cfg(any(target_arch = "riscv32", target_arch = "xtensa"))]
 mod hw {
     mod i2c;
+    mod ledc;
     mod spi;
     mod uart;
     pub use i2c::*;
+    pub use ledc::*;
     pub use spi::*;
     pub use uart::*;
 

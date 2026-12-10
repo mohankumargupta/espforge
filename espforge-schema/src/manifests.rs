@@ -17,6 +17,10 @@ pub const DRIVER_MANIFESTS: &[(&str, &str)] = &[
         include_str!("../manifests/ssd1306.kdl"),
     ),
     (
+        "espforge-schema/manifests/pwm_led.kdl",
+        include_str!("../manifests/pwm_led.kdl"),
+    ),
+    (
         "espforge-schema/manifests/ili9341.kdl",
         include_str!("../manifests/ili9341.kdl"),
     ),

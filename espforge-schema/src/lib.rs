@@ -485,6 +485,32 @@ impl Default for RmtBusConfig {
     }
 }
 
+/// The `bus "ledc"` block of a driver manifest: a pooled bus binding.
+///
+/// A pool bus has no address or chip select. The device allocates one slot from
+/// the peripheral's published pool (`channel`), claims one output pin, and
+/// records the connection values the manifest names (`duty`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PoolBus {
+    /// The resource slot the device allocates (`channel`).
+    pub slot: String,
+    /// The output-pin attribute the device claims (`pin`).
+    pub pin: String,
+    /// The attributes the binding records as its own values (`duty`).
+    pub values: Vec<String>,
+}
+
+impl PoolBus {
+    /// The LEDC binding: one PWM channel, one output pin and its duty.
+    pub fn ledc() -> Self {
+        Self {
+            slot: "channel".to_string(),
+            pin: "pin".to_string(),
+            values: vec!["duty".to_string()],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriverRecipe {
     /// The bus kind the device binds to: `i2c`, `spi`, `uart` or `rmt`.
@@ -496,6 +522,9 @@ pub struct DriverRecipe {
     /// The channel settings a `bus "rmt"` driver declared, `None` on every
     /// other bus kind.
     pub rmt: Option<RmtBusConfig>,
+    /// The pooled binding a `bus "ledc"` driver declared, `None` on every
+    /// other bus kind.
+    pub pool: Option<PoolBus>,
     /// The `espforge-drivers` feature the generated project names.
     pub feature: String,
     /// The kind word the diagnostics use ("display").
@@ -2916,8 +2945,8 @@ options {
         }
         // The `# devices` elements live beside the drivers that implement
         // them (`espforge-schema/manifests/*.kdl`), so this file is the core
-        // vocabulary only: 24 elements.
-        assert_eq!(schema.elements.len(), 24);
+        // vocabulary only: 25 elements.
+        assert_eq!(schema.elements.len(), 25);
         for tag in [
             "project",
             "chip",
@@ -2946,7 +2975,7 @@ options {
         ] {
             assert!(schema.element(tag).is_some(), "{tag}");
         }
-        assert_eq!(schema.elements_in("peripherals").count(), 7);
+        assert_eq!(schema.elements_in("peripherals").count(), 8);
         assert_eq!(schema.elements_in("devices").count(), 4);
         assert_eq!(schema.elements_in("services").count(), 6);
 

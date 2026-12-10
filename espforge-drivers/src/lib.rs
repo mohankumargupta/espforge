@@ -32,6 +32,7 @@ pub const TAGS: &[&str] = &[
     "dht22",
     "tm1637",
     "ws2812_rmt",
+    "pwm_led",
 ];
 
 #[cfg(all(
@@ -84,6 +85,15 @@ pub use adxl345::*;
 
 /// The pure WS2812 timing table is always available so its host tests run;
 /// the channel wrappers inside are target- and feature-gated.
+/// The LEDC PWM output (`pwm_led`): the channel and its timer storage live in
+/// `espforge-runtime`, and this re-export keeps the manifest's type path in the
+/// driver crate like every other bundled tag.
+#[cfg(all(
+    any(target_arch = "riscv32", target_arch = "xtensa"),
+    feature = "pwm-led"
+))]
+pub use espforge_runtime::PwmChannel;
+
 pub mod ws2812;
 
 #[cfg(all(

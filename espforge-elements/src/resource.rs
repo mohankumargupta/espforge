@@ -552,6 +552,31 @@ impl ResourceBinding {
         binding
     }
 
+    /// A device on a pooled bus (`bus "ledc"`): one slot, one pin and the
+    /// connection's own values, all read from the resource's catalogue tables.
+    ///
+    /// The class word is the bus kind the manifest declared, so emission asks
+    /// the resource's `codegen` block rather than a Rust enum.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pool(
+        bus: BusId,
+        class: &str,
+        slot: &str,
+        number: u8,
+        pin: ClaimedPin,
+        params: BTreeMap<String, ResourceParam>,
+        endpoint: Option<RustType>,
+        async_endpoint: Option<RustType>,
+    ) -> Self {
+        let mut binding = Self::base(class, bus);
+        binding.slots.insert(slot.to_string(), number);
+        binding.pins.insert("pin".to_string(), pin);
+        binding.params = params;
+        binding.endpoint = endpoint;
+        binding.async_endpoint = async_endpoint;
+        binding
+    }
+
     /// A raw RMT channel: one channel number, one pin, one direction.
     #[allow(clippy::too_many_arguments)]
     pub fn rmt(
