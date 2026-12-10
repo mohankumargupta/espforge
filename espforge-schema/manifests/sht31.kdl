@@ -15,9 +15,9 @@ driver "sht31" {
             "runtime" { expr "espforge_runtime::Delay::new()" }
         }
         runtime "blocking" {
-            type "embedded_sht3x::Sht3x<espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice<'static, esp_hal::i2c::master::I2c<'static, esp_hal::Blocking>>, espforge_runtime::Delay>"
+            type "embedded_sht3x::Sht3x<espforge_runtime::BlockingI2cEndpoint, espforge_runtime::Delay>"
             constructor "embedded_sht3x::Sht3x::new({bus_device}, {address}, {delay})"
-            endpoint "espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice<'static, esp_hal::i2c::master::I2c<'static, esp_hal::Blocking>>"
+            endpoint "espforge_runtime::BlockingI2cEndpoint"
         }
     }
 

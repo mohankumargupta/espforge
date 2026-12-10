@@ -11,14 +11,14 @@ driver "mhz19b" {
     codegen {
         fallible #false
         runtime "blocking" {
-            type "edrv_mhz19::blocking::MHZ19<espforge_runtime::UartDevice<esp_hal::Blocking>>"
+            type "edrv_mhz19::blocking::MHZ19<espforge_runtime::BlockingUartEndpoint>"
             constructor "edrv_mhz19::blocking::MHZ19::new({bus_device})"
-            endpoint "espforge_runtime::UartDevice<esp_hal::Blocking>"
+            endpoint "espforge_runtime::BlockingUartEndpoint"
         }
         runtime "async" {
-            type "edrv_mhz19::MHZ19<espforge_runtime::UartDevice<esp_hal::Async>>"
+            type "edrv_mhz19::MHZ19<espforge_runtime::AsyncUartEndpoint>"
             constructor "edrv_mhz19::MHZ19::new({bus_device})"
-            endpoint "espforge_runtime::UartDevice<esp_hal::Async>"
+            endpoint "espforge_runtime::AsyncUartEndpoint"
             awaits #false
         }
     }

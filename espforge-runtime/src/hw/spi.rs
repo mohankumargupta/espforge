@@ -680,3 +680,9 @@ impl embedded_hal::spi::SpiDevice for ConfiguredSpiDevice {
         ConfiguredSpiDevice::transaction(self, operations)
     }
 }
+
+/// The blocking SPI device endpoint a manifest names in `type`/`endpoint`.
+///
+/// The endpoint is the runtime's own configured adapter (bus + chip select +
+/// per-device config + polarity), so a `.kdl` file never spells its fields.
+pub type BlockingSpiEndpoint = ConfiguredSpiDevice;

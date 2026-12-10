@@ -118,6 +118,17 @@ pub struct UartDevice<Dm: DriverMode + 'static> {
     >,
 }
 
+/// The blocking UART endpoint a manifest names in `type`/`endpoint`.
+///
+/// The port is generic over `DriverMode`, and a manifest used to spell the mode
+/// as `esp_hal::Blocking`. These two aliases are the only spellings a `.kdl`
+/// file needs.
+pub type BlockingUartEndpoint = UartDevice<esp_hal::Blocking>;
+
+/// The async UART endpoint, for a driver whose port is driven by the executor.
+#[cfg(feature = "embassy")]
+pub type AsyncUartEndpoint = UartDevice<esp_hal::Async>;
+
 // ---------------------------------------------------------------------------
 // Blocking build + API
 // ---------------------------------------------------------------------------

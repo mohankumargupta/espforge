@@ -43,8 +43,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../espforge-schema/src/espf.schema.kdl");
     println!("cargo:rerun-if-changed=../espforge-schema/src/services.schema.kdl");
     println!("cargo:rerun-if-changed=../espforge-schema/src/lib.rs");
-    println!("cargo:rerun-if-changed=../espforge-drivers/src/lib.rs");
-    for (path, _) in espforge_drivers::MANIFESTS {
+    for (path, _) in espforge_schema::DRIVER_MANIFESTS {
         println!("cargo:rerun-if-changed=../{path}");
     }
 
@@ -54,7 +53,11 @@ fn main() {
         espforge_schema::SCHEMA_KDL,
         espforge_schema::SERVICES_SCHEMA_KDL,
     ];
-    sources.extend(espforge_drivers::MANIFESTS.iter().map(|(_, text)| *text));
+    sources.extend(
+        espforge_schema::DRIVER_MANIFESTS
+            .iter()
+            .map(|(_, text)| *text),
+    );
     let schema = espforge_schema::load_all(&sources).unwrap_or_else(|errors: Vec<SchemaError>| {
         let mut text = String::from("the composed schema does not load:");
         for error in errors {

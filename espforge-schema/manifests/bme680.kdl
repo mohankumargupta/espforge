@@ -15,7 +15,7 @@ driver "bme680" {
             "runtime" { expr "espforge_runtime::Delay::new()" }
         }
         runtime "blocking" {
-            type "bosch_bme680::Bme680<espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice<'static, esp_hal::i2c::master::I2c<'static, esp_hal::Blocking>>, espforge_runtime::Delay>"
+            type "bosch_bme680::Bme680<espforge_runtime::BlockingI2cEndpoint, espforge_runtime::Delay>"
             constructor "bosch_bme680::Bme680::new({bus_device}, bosch_bme680::DeviceAddress::Primary, {delay}, &bosch_bme680::Configuration::default(), 20)"
         }
     }

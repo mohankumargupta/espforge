@@ -117,6 +117,9 @@ fn the_elements_layer_does_not_reach_ahead() {
             "espforge-runtime",
             "espforge-core",
             "espforge",
+            // The bundled driver manifests live in `espforge-schema`, so this
+            // crate never links the target driver crate to compose a schema.
+            "espforge-drivers",
         ],
     );
 }
@@ -181,7 +184,6 @@ const HAL_PATHS: &[(&str, usize)] = &[
     ("lower.rs", 10),
     ("model.rs", 17),
     ("raw_bus.rs", 7),
-    ("schema.rs", 5),
 ];
 
 const QUOTE_MACROS: &[(&str, usize)] = &[

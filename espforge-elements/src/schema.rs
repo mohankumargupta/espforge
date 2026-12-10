@@ -1,11 +1,11 @@
 //! The composed schema: the core vocabulary, its services and the drivers'
 //! own devices — plus, at runtime, a project's own driver manifests.
 //!
-//! `espforge-schema` owns `espf.schema.kdl` and the `services.schema.kdl`
-//! beside it; `espforge-drivers` owns `drivers.schema.kdl` beside its drivers.
-//! Neither crate reaches into the other's package, so both stay publishable:
-//! composing is this crate's job, and every consumer here goes through a
-//! [`Session`] rather than parsing its own subset.
+//! `espforge-schema` owns `espf.schema.kdl`, the `services.schema.kdl` beside
+//! it and the bundled driver manifests in `manifests/`. The target driver crate
+//! is not involved, so both stay publishable: composing is this crate's job,
+//! and every consumer here goes through a [`Session`] rather than parsing its
+//! own subset.
 //!
 //! A project may add driver manifests (`drivers/*.kdl`, `--driver-dir`). Those
 //! are read once per run and composed into a [`Session`]: the schema is a value
@@ -42,7 +42,7 @@ fn bundled_sources() -> Vec<(String, String)> {
         ),
     ];
     sources.extend(
-        espforge_drivers::MANIFESTS
+        espforge_schema::DRIVER_MANIFESTS
             .iter()
             .map(|(label, text)| (format!("bundled {label}"), (*text).to_string())),
     );
@@ -350,16 +350,12 @@ mod tests {
                 .any(|arg| arg.name == "delay"),
             "the crate's third argument is the runtime delay"
         );
-        // The deferred mode needs the endpoint, and the only honest spelling of
-        // a real bus endpoint is a generic type.
+        // The deferred mode needs the endpoint. A manifest names the runtime's
+        // stable alias, never the generic esp-hal type behind it.
         let endpoint = recipe.endpoint.as_deref().expect("an endpoint");
-        assert!(
-            endpoint.contains("CriticalSectionDevice<'static"),
-            "the endpoint names the bus helper's own type: {endpoint}"
-        );
-        assert!(
-            endpoint.contains("esp_hal::i2c::master::I2c<'static, esp_hal::Blocking>>"),
-            "the endpoint is generic over the bus: {endpoint}"
+        assert_eq!(
+            endpoint, "espforge_runtime::BlockingI2cEndpoint",
+            "the endpoint is the runtime's own name"
         );
         let init = sht31
             .attrs
@@ -416,16 +412,16 @@ mod tests {
         assert_eq!(recipe.new, "edrv_mhz19::blocking::MHZ19::new");
         assert_eq!(
             recipe.endpoint.as_deref(),
-            Some("espforge_runtime::UartDevice<esp_hal::Blocking>"),
+            Some("espforge_runtime::BlockingUartEndpoint"),
             "the deferred factory stores the port the bus helper returns"
         );
         assert_eq!(
             recipe.async_mode.ty.as_deref(),
-            Some("edrv_mhz19::MHZ19<espforge_runtime::UartDevice<esp_hal::Async>>")
+            Some("edrv_mhz19::MHZ19<espforge_runtime::AsyncUartEndpoint>")
         );
         assert_eq!(
             recipe.async_mode.endpoint.as_deref(),
-            Some("espforge_runtime::UartDevice<esp_hal::Async>")
+            Some("espforge_runtime::AsyncUartEndpoint")
         );
         assert!(
             !recipe.async_mode.awaits,

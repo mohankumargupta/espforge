@@ -21,9 +21,9 @@ driver "ds3231" {
     codegen {
         fallible #false
         runtime "blocking" {
-            type "ds323x::Ds323x<ds323x::interface::I2cInterface<espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice<'static, esp_hal::i2c::master::I2c<'static, esp_hal::Blocking>>>, ds323x::ic::DS3231>"
+            type "ds323x::Ds323x<ds323x::interface::I2cInterface<espforge_runtime::BlockingI2cEndpoint>, ds323x::ic::DS3231>"
             constructor "ds323x::Ds323x::new_ds3231({bus_device})"
-            endpoint "espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice<'static, esp_hal::i2c::master::I2c<'static, esp_hal::Blocking>>"
+            endpoint "espforge_runtime::BlockingI2cEndpoint"
         }
     }
 

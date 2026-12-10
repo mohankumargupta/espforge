@@ -1276,13 +1276,13 @@ mod tests {
     #[test]
     fn a_lock_entry_names_the_implementing_crate() {
         let file = Manifest {
-            path: PathBuf::from("espforge-drivers/manifests/sht31.kdl"),
+            path: PathBuf::from("espforge-schema/manifests/sht31.kdl"),
             tier: Tier::Bundled,
             text: String::new(),
         };
         let schema = espforge_schema::load_all(&[
             espforge_schema::SCHEMA_KDL,
-            include_str!("../../espforge-drivers/manifests/sht31.kdl"),
+            include_str!("../../espforge-schema/manifests/sht31.kdl"),
         ])
         .expect("the external manifest loads");
         assert_eq!(
@@ -1296,7 +1296,7 @@ mod tests {
 
         let schema = espforge_schema::load_all(&[
             espforge_schema::SCHEMA_KDL,
-            include_str!("../../espforge-drivers/manifests/ssd1306.kdl"),
+            include_str!("../../espforge-schema/manifests/ssd1306.kdl"),
         ])
         .expect("the bundled manifest loads");
         assert_eq!(

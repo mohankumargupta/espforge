@@ -3,10 +3,10 @@
 //! `espf.schema.kdl` is the single source of truth for what an ESPF file may
 //! contain (sections, elements, attributes, examples) and for the build
 //! options it can turn on. The `# services` elements live beside it in
-//! `services.schema.kdl`, and the `# devices` elements live beside their
-//! drivers in `espforge-drivers/drivers.schema.kdl`; [`load_all`] composes the
-//! fragments into one schema. This crate owns the only code in the workspace
-//! that walks KDL; everything else reads the typed model it produces.
+//! `services.schema.kdl`, and the `# devices` elements live beside it in
+//! `manifests/*.kdl`; [`load_all`] composes the fragments into one schema. This
+//! crate owns the only code in the workspace that walks KDL; everything else
+//! reads the typed model it produces.
 //!
 //! ```kdl
 //! section "peripherals" {
@@ -35,8 +35,11 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 mod driver;
+pub mod manifests;
 mod requirement;
 pub mod syntax;
+
+pub use manifests::DRIVER_MANIFESTS;
 
 pub use syntax::{
     MappedValue, RustExpr, RustPath, RustType, STEP_RECEIVER, ServiceExprTemplate, TypeTemplate,

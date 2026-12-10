@@ -24,9 +24,9 @@ driver "bh1750" {
             "runtime" { expr "espforge_runtime::Delay::new()" }
         }
         runtime "blocking" {
-            type "bh1750::BH1750<espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice<'static, esp_hal::i2c::master::I2c<'static, esp_hal::Blocking>>, espforge_runtime::Delay>"
+            type "bh1750::BH1750<espforge_runtime::BlockingI2cEndpoint, espforge_runtime::Delay>"
             constructor "bh1750::BH1750::new({bus_device}, {delay}, false)"
-            endpoint "espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice<'static, esp_hal::i2c::master::I2c<'static, esp_hal::Blocking>>"
+            endpoint "espforge_runtime::BlockingI2cEndpoint"
         }
     }
 
