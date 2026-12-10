@@ -42,9 +42,9 @@ pub mod syntax;
 
 pub use manifests::DRIVER_MANIFESTS;
 pub use peripheral::{
-    BindingContract, BindingStyle, Codegen, CodegenMode, CodegenRuntime, DeviceValue, IdLimit,
-    IdRule, ParamKind, PeripheralDecl, PeripheralKind, PeripheralName, PeripheralParam,
-    PeripheralPin, PinUsage, SLOT_TABLES, UniqueParam,
+    BindingContract, BindingStyle, Codegen, CodegenMode, CodegenRuntime, DeviceValue,
+    DeviceValueKind, IdLimit, IdRule, ParamKind, PeripheralDecl, PeripheralKind, PeripheralName,
+    PeripheralParam, PeripheralPin, PinUsage, SLOT_TABLES, UniqueParam,
 };
 
 pub use syntax::{
@@ -505,18 +505,6 @@ pub struct PoolBus {
     pub pin_direction: PinDirection,
     /// The attributes the binding records as its own values (`duty`).
     pub values: Vec<String>,
-}
-
-impl PoolBus {
-    /// The LEDC binding: one PWM channel, one output pin and its duty.
-    pub fn ledc() -> Self {
-        Self {
-            slot: "channel".to_string(),
-            pin: Some("pin".to_string()),
-            pin_direction: PinDirection::Output,
-            values: vec!["duty".to_string()],
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1163,7 +1151,14 @@ pub fn load_composed(sources: &[(String, String)]) -> Result<Schema, Vec<SchemaE
         // empty: duplicates are `extend`'s business, with both labels.
         let mut one = Schema::new();
         one.sections = schema.sections.clone();
+        // The catalogue is visible while this source's drivers parse, so a
+        // `bus "<kind>"` resolves against the peripherals read so far. The
+        // clone is a lookup copy: draining the inherited prefix leaves only
+        // the blocks this source declares for `extend` to append.
+        let inherited = schema.peripherals.len();
+        one.peripherals = schema.peripherals.clone();
         parse_into(&mut one, text, &mut errors);
+        one.peripherals.drain(..inherited);
         if let Err(duplicates) = schema.extend(one, label) {
             errors.extend(duplicates);
         }

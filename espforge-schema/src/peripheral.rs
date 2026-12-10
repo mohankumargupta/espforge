@@ -312,11 +312,28 @@ pub enum CodegenMode {
     Async,
 }
 
+/// Which `codegen { device { .. } }` line declared a [`DeviceValue`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceValueKind {
+    /// `slot "<name>"`: a finite-pool allocation.
+    Slot,
+    /// `param "<name>"`: a value the binding records.
+    Param,
+    /// `pin "<name>"`: a line the binding claims.
+    Pin,
+    /// `text "<name>"`: a literal the binding names.
+    Text,
+    /// `flag "<name>"`: a boolean the binding names.
+    Flag,
+}
+
 /// One value a bound device's template may name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceValue {
     /// The binding key the template names (`cs`, `spi_khz`).
     pub name: String,
+    /// How the value is bound, so a pooled bus can be reconstructed from it.
+    pub kind: DeviceValueKind,
     /// The resource value the binding omits the key for (`frequency`).
     pub from: Option<String>,
     /// The direction a `pin` value is claimed with; `None` means output.
@@ -1126,6 +1143,13 @@ fn parse_codegen(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Codege
                     } else {
                         device.push(DeviceValue {
                             name,
+                            kind: match kind {
+                                "slot" => DeviceValueKind::Slot,
+                                "param" => DeviceValueKind::Param,
+                                "pin" => DeviceValueKind::Pin,
+                                "text" => DeviceValueKind::Text,
+                                _ => DeviceValueKind::Flag,
+                            },
                             from,
                             direction,
                         });

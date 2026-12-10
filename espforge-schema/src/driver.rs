@@ -32,6 +32,9 @@ struct TransportDecl {
 /// One `bus "<kind>"` block.
 struct BusDecl {
     kind: String,
+    /// What a bus of this kind accepts, resolved once from the catalogue (or
+    /// the hand-written table) instead of matched by name at every use.
+    binding: BusBinding,
     address: AddressNeed,
     address_default: Option<u8>,
     address_allowed: Option<(u8, u8)>,
@@ -152,6 +155,106 @@ enum MapValue {
     Expr(String),
 }
 
+/// What a `bus "<kind>"` accepts, resolved in one place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BusBinding {
+    /// `bus "none"`: the driver's own pins are its transport.
+    Busless,
+    /// A device that only needs the bus handle (`uart`).
+    Handle,
+    /// A per-device address (`i2c`).
+    Address,
+    /// A per-device clock and mode (`spi`).
+    SpiConfig,
+    /// One slot from the resource's finite pool (`ledc`, later `pcnt`).
+    Pool,
+    /// One channel and a direction (`rmt`).
+    Rmt,
+}
+
+/// The bus kinds still declared as hand-written elements rather than in
+/// `peripherals.kdl`, with the shape each one has.
+///
+/// The table holds only `uart` and `rmt`; the deferred S4 removes `rmt`. It is
+/// what keeps a driver manifest able to name them without every consumer
+/// matching the class string.
+const HAND_WRITTEN_BINDINGS: &[(&str, BusBinding)] =
+    &[("uart", BusBinding::Handle), ("rmt", BusBinding::Rmt)];
+
+/// How a driver's `bus "<kind>"` is bound, looked up once.
+///
+/// The key is the peripheral *tag* a `bus="$<id>"` reference names, which is
+/// what lowering compares against a resource's class: `ledc` provides `pwm`
+/// but its devices still write `bus "ledc"`. `none` is a keyword rather than a
+/// peripheral. A new shape is taught by adding one [`BusBinding`] arm, not by
+/// teaching every consumer a new string.
+fn binding_for(schema: &Schema, kind: &str) -> Option<BusBinding> {
+    if kind == "none" {
+        return Some(BusBinding::Busless);
+    }
+    if let Some(decl) = schema.peripherals.iter().find(|decl| decl.tag == kind) {
+        return Some(match decl.binding.style {
+            BindingStyle::None => BusBinding::Handle,
+            BindingStyle::Address => BusBinding::Address,
+            BindingStyle::SpiConfig => BusBinding::SpiConfig,
+            BindingStyle::Pool => BusBinding::Pool,
+            BindingStyle::Rmt => BusBinding::Rmt,
+        });
+    }
+    HAND_WRITTEN_BINDINGS
+        .iter()
+        .find(|(name, _)| *name == kind)
+        .map(|(_, binding)| *binding)
+}
+
+/// The pooled binding a catalogue class publishes, built from the device
+/// values its `codegen` block declares.
+///
+/// `ledc` declares `slot "channel"`, `pin "pin"` and `param "duty"`, so its
+/// [`PoolBus`] is exactly the shape a device on `bus "ledc"` allocates from;
+/// the class never has to be named here.
+fn pool_of(schema: &Schema, kind: &str) -> Option<PoolBus> {
+    let decl = schema.peripherals.iter().find(|decl| decl.tag == kind)?;
+    if decl.binding.style != BindingStyle::Pool {
+        return None;
+    }
+    let device = decl
+        .codegen
+        .as_ref()
+        .map(|codegen| codegen.device.as_slice())
+        .unwrap_or(&[]);
+    let slot = device
+        .iter()
+        .find(|value| value.kind == DeviceValueKind::Slot)
+        .map(|value| value.name.clone())
+        .or_else(|| {
+            decl.slots
+                .iter()
+                .find(|slot| !slot.unit)
+                .map(|slot| slot.name.clone())
+        })?;
+    let pin = device
+        .iter()
+        .find(|value| value.kind == DeviceValueKind::Pin);
+    Some(PoolBus {
+        slot,
+        pin: pin.map(|value| value.name.clone()),
+        pin_direction: pin
+            .and_then(|value| value.direction)
+            .unwrap_or(PinDirection::Output),
+        values: device
+            .iter()
+            .filter(|value| {
+                matches!(
+                    value.kind,
+                    DeviceValueKind::Param | DeviceValueKind::Text | DeviceValueKind::Flag
+                )
+            })
+            .map(|value| value.name.clone())
+            .collect(),
+    })
+}
+
 /// Parse one top-level `driver` node into `schema`.
 pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaError>) {
     let span = node_range(node);
@@ -258,7 +361,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
                 if bus.is_some() {
                     errors.push(err(node_range(child), "`bus` given twice", "keep one"));
                 } else {
-                    bus = parse_bus(child, None, errors);
+                    bus = parse_bus(child, None, schema, errors);
                 }
             }
             "pin" => {
@@ -284,7 +387,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
                 }
             }
             "transport" => {
-                if let Some(transport) = parse_transport(child, errors) {
+                if let Some(transport) = parse_transport(child, schema, errors) {
                     if transports.iter().any(|known| known.kind == transport.kind) {
                         errors.push(err(
                             transport.span,
@@ -396,7 +499,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
         // attribute at all: writing `bus="$i2c0"` on it is an unknown
         // attribute, which is the diagnostic a reader needs.
         Some((bus, _)) => {
-            if bus.kind == "none" {
+            if bus.binding == BusBinding::Busless {
                 if pins.is_empty() {
                     errors.push(err(
                         span.clone(),
@@ -579,7 +682,11 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
 }
 
 /// Parse one `transport` block of a multi-transport `driver`.
-fn parse_transport(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<TransportDecl> {
+fn parse_transport(
+    node: &KdlNode,
+    schema: &Schema,
+    errors: &mut Vec<SchemaError>,
+) -> Option<TransportDecl> {
     let span = node_range(node);
     let mut names = positional_strings(node, errors);
     if names.is_empty() {
@@ -591,14 +698,11 @@ fn parse_transport(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Tran
         return None;
     }
     let (kind, kind_span) = names.remove(0);
-    if !matches!(
-        kind.as_str(),
-        "i2c" | "spi" | "uart" | "rmt" | "ledc" | "none"
-    ) {
+    if binding_for(schema, &kind).is_none() {
         errors.push(err(
             kind_span,
-            format!("`{kind}` is not a bus kind"),
-            "write `transport \"i2c\"`, `\"spi\"`, `\"uart\"`, `\"rmt\"`, `\"ledc\"` or `\"none\"`",
+            format!("`{kind}` is not a bus capability"),
+            "name a peripheral tag, `uart`, `rmt` or `none`",
         ));
         return None;
     }
@@ -612,7 +716,7 @@ fn parse_transport(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Tran
                 if bus.is_some() {
                     errors.push(err(node_range(child), "`bus` given twice", "keep one"));
                 } else {
-                    bus = parse_bus(child, Some(&kind), errors);
+                    bus = parse_bus(child, Some(&kind), schema, errors);
                 }
             }
             "codegen" => {
@@ -674,8 +778,8 @@ fn parse_transport(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Tran
 /// is optional here: which one is required is decided by the bus the spec binds
 /// to, and lowering refuses a missing `address` or `cs` then.
 fn add_union_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
-    match bus.kind.as_str() {
-        "rmt" => {
+    match bus.binding {
+        BusBinding::Rmt => {
             attrs.push(AttrDef {
                 name: "pin".into(),
                 kind: AttrKind::PinOrRef,
@@ -695,36 +799,41 @@ fn add_union_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
                 span: bus.span.clone(),
             });
         }
-        "ledc" => {
+        BusBinding::Pool => {
+            let Some(pool) = &bus.pool else { return };
+            if let Some(pin) = pool.pin.as_deref() {
+                attrs.push(AttrDef {
+                    name: pin.into(),
+                    kind: AttrKind::PinOrRef,
+                    required: false,
+                    default: None,
+                    range: None,
+                    help: Some("The GPIO the pool's slot drives, or a <gpio> reference.".into()),
+                    span: bus.span.clone(),
+                });
+            }
             attrs.push(AttrDef {
-                name: "pin".into(),
-                kind: AttrKind::PinOrRef,
-                required: false,
-                default: None,
-                range: None,
-                help: Some("PWM output GPIO number or a <gpio> reference.".into()),
-                span: bus.span.clone(),
-            });
-            attrs.push(AttrDef {
-                name: "channel".into(),
+                name: pool.slot.clone(),
                 kind: AttrKind::U32,
                 required: false,
                 default: None,
                 range: None,
-                help: Some("Channel number; the lowest free one is used when omitted.".into()),
+                help: Some("Slot number; the lowest free one is used when omitted.".into()),
                 span: bus.span.clone(),
             });
-            attrs.push(AttrDef {
-                name: "duty".into(),
-                kind: AttrKind::U32,
-                required: false,
-                default: Some("0".into()),
-                range: Some((0, 100)),
-                help: Some("Initial duty cycle percentage, 0..=100.".into()),
-                span: bus.span.clone(),
-            });
+            for value in &pool.values {
+                attrs.push(AttrDef {
+                    name: value.clone(),
+                    kind: AttrKind::U32,
+                    required: false,
+                    default: Some("0".into()),
+                    range: Some((0, 100)),
+                    help: Some("Value the pool binding records, 0..=100.".into()),
+                    span: bus.span.clone(),
+                });
+            }
         }
-        "i2c" => {
+        BusBinding::Address => {
             if matches!(bus.address, AddressNeed::None) && bus.address_allowed.is_none() {
                 return;
             }
@@ -740,7 +849,7 @@ fn add_union_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
                 span: bus.span.clone(),
             });
         }
-        "spi" => {
+        BusBinding::SpiConfig => {
             attrs.push(AttrDef {
                 name: "cs".into(),
                 kind: AttrKind::PinOrRef,
@@ -820,8 +929,8 @@ fn absorb_dependency(
 }
 
 fn add_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
-    match bus.kind.as_str() {
-        "rmt" => {
+    match bus.binding {
+        BusBinding::Rmt => {
             attrs.push(AttrDef {
                 name: "pin".into(),
                 kind: AttrKind::PinOrRef,
@@ -841,36 +950,41 @@ fn add_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
                 span: bus.span.clone(),
             });
         }
-        "ledc" => {
+        BusBinding::Pool => {
+            let Some(pool) = &bus.pool else { return };
+            if let Some(pin) = pool.pin.as_deref() {
+                attrs.push(AttrDef {
+                    name: pin.into(),
+                    kind: AttrKind::PinOrRef,
+                    required: true,
+                    default: None,
+                    range: None,
+                    help: Some("The GPIO the pool's slot drives, or a <gpio> reference.".into()),
+                    span: bus.span.clone(),
+                });
+            }
             attrs.push(AttrDef {
-                name: "pin".into(),
-                kind: AttrKind::PinOrRef,
-                required: true,
-                default: None,
-                range: None,
-                help: Some("PWM output GPIO number or a <gpio> reference.".into()),
-                span: bus.span.clone(),
-            });
-            attrs.push(AttrDef {
-                name: "channel".into(),
+                name: pool.slot.clone(),
                 kind: AttrKind::U32,
                 required: false,
                 default: None,
                 range: None,
-                help: Some("Channel number; the lowest free one is used when omitted.".into()),
+                help: Some("Slot number; the lowest free one is used when omitted.".into()),
                 span: bus.span.clone(),
             });
-            attrs.push(AttrDef {
-                name: "duty".into(),
-                kind: AttrKind::U32,
-                required: false,
-                default: Some("0".into()),
-                range: Some((0, 100)),
-                help: Some("Initial duty cycle percentage, 0..=100.".into()),
-                span: bus.span.clone(),
-            });
+            for value in &pool.values {
+                attrs.push(AttrDef {
+                    name: value.clone(),
+                    kind: AttrKind::U32,
+                    required: false,
+                    default: Some("0".into()),
+                    range: Some((0, 100)),
+                    help: Some("Value the pool binding records, 0..=100.".into()),
+                    span: bus.span.clone(),
+                });
+            }
         }
-        "i2c" => {
+        BusBinding::Address => {
             if matches!(bus.address, AddressNeed::None) && bus.address_allowed.is_none() {
                 return;
             }
@@ -890,7 +1004,7 @@ fn add_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
                 span: bus.span.clone(),
             });
         }
-        "spi" => {
+        BusBinding::SpiConfig => {
             attrs.push(AttrDef {
                 name: "cs".into(),
                 kind: AttrKind::PinOrRef,
@@ -1081,6 +1195,7 @@ fn child_flag_option(node: &KdlNode, key: &str) -> Option<bool> {
 fn parse_bus(
     node: &KdlNode,
     transport_kind: Option<&str>,
+    schema: &Schema,
     errors: &mut Vec<SchemaError>,
 ) -> Option<BusDecl> {
     let span = node_range(node);
@@ -1104,20 +1219,18 @@ fn parse_bus(
     };
     // `none` is a busless driver: its transport is the pins it claims, so it
     // declares no peripheral and no `bus=` attribute.
-    if !matches!(
-        kind.as_str(),
-        "i2c" | "spi" | "uart" | "rmt" | "ledc" | "none"
-    ) {
+    let Some(binding) = binding_for(schema, &kind) else {
         errors.push(err(
             kind_span,
-            format!("`{kind}` is not a bus kind"),
-            "write `bus \"i2c\"`, `bus \"spi\"`, `bus \"uart\"`, `bus \"rmt\"`, `bus \"ledc\"` or `bus \"none\"`",
+            format!("`{kind}` is not a bus capability"),
+            "name a peripheral tag, `uart`, `rmt` or `none`",
         ));
         return None;
-    }
+    };
 
     let mut bus = BusDecl {
         kind: kind.clone(),
+        binding,
         address: AddressNeed::None,
         address_default: None,
         address_allowed: None,
@@ -1126,7 +1239,7 @@ fn parse_bus(
         frequency: None,
         cs_polarity: CsPolarity::Low,
         rmt: None,
-        pool: (kind == "ledc").then(PoolBus::ledc),
+        pool: pool_of(schema, &kind),
         rmt_direction_span: None,
         rmt_idle_span: None,
         rmt_carrier_span: None,
@@ -1135,8 +1248,8 @@ fn parse_bus(
     };
 
     for child in children(node) {
-        match (kind.as_str(), child.name().value()) {
-            ("i2c", "address") => {
+        match (bus.binding, child.name().value()) {
+            (BusBinding::Address, "address") => {
                 let fixed = prop(child, "fixed", errors);
                 let default = prop(child, "default", errors);
                 let allowed = prop(child, "allowed", errors);
@@ -1215,7 +1328,7 @@ fn parse_bus(
                     ));
                 }
             }
-            ("spi", "mode") => {
+            (BusBinding::SpiConfig, "mode") => {
                 let value = child
                     .entries()
                     .iter()
@@ -1238,7 +1351,7 @@ fn parse_bus(
                     )),
                 }
             }
-            ("spi", "frequency") => {
+            (BusBinding::SpiConfig, "frequency") => {
                 if let Some((value, _)) = positional_strings(child, errors).into_iter().next() {
                     bus.frequency = Some(value);
                 } else {
@@ -1249,7 +1362,7 @@ fn parse_bus(
                     ));
                 }
             }
-            ("spi", "cs_polarity") => {
+            (BusBinding::SpiConfig, "cs_polarity") => {
                 if let Some((value, at)) = positional_strings(child, errors).into_iter().next() {
                     match value.as_str() {
                         "low" | "active-low" => bus.cs_polarity = CsPolarity::Low,
@@ -1262,7 +1375,7 @@ fn parse_bus(
                     }
                 }
             }
-            ("spi", "cs_via") => {
+            (BusBinding::SpiConfig, "cs_via") => {
                 if let Some((value, at)) = positional_strings(child, errors).into_iter().next()
                     && value != "pin_or_ref"
                 {
@@ -1273,27 +1386,27 @@ fn parse_bus(
                     ));
                 }
             }
-            ("spi", other) => errors.push(err(
+            (BusBinding::SpiConfig, other) => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in `bus \"spi\"`"),
                 "expected mode, frequency, cs_polarity or cs_via",
             )),
-            ("i2c", other) => errors.push(err(
+            (BusBinding::Address, other) => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in `bus \"i2c\"`"),
                 "expected `address`",
             )),
-            ("uart", other) => errors.push(err(
+            (BusBinding::Handle, other) => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in `bus \"uart\"`"),
                 "a uart bus has no bus-level configuration",
             )),
-            ("none", other) => errors.push(err(
+            (BusBinding::Busless, other) => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in `bus \"none\"`"),
                 "a busless driver has no bus-level configuration",
             )),
-            ("rmt", "direction") => {
+            (BusBinding::Rmt, "direction") => {
                 let Some((value, at)) = positional_strings(child, errors).into_iter().next() else {
                     errors.push(err(
                         node_range(child),
@@ -1325,7 +1438,7 @@ fn parse_bus(
                     bus.rmt.get_or_insert_with(RmtBusConfig::default).direction = direction;
                 }
             }
-            ("rmt", "clk_divider") => match child_integer(child) {
+            (BusBinding::Rmt, "clk_divider") => match child_integer(child) {
                 Some(value) if (1..=255).contains(&value) => {
                     bus.rmt
                         .get_or_insert_with(RmtBusConfig::default)
@@ -1342,7 +1455,7 @@ fn parse_bus(
                     "write `clk_divider 1`",
                 )),
             },
-            ("rmt", "idle_level") => {
+            (BusBinding::Rmt, "idle_level") => {
                 let Some((value, at)) = positional_strings(child, errors).into_iter().next() else {
                     errors.push(err(
                         node_range(child),
@@ -1366,7 +1479,7 @@ fn parse_bus(
                 bus.rmt_idle_span = Some(node_range(child));
                 bus.rmt.get_or_insert_with(RmtBusConfig::default).idle_level = level;
             }
-            ("rmt", "carrier_hz") => match child_integer(child) {
+            (BusBinding::Rmt, "carrier_hz") => match child_integer(child) {
                 Some(value) if (1..=u32::MAX as i128).contains(&value) => {
                     bus.rmt_carrier_span = Some(node_range(child));
                     bus.rmt.get_or_insert_with(RmtBusConfig::default).carrier_hz =
@@ -1383,7 +1496,7 @@ fn parse_bus(
                     "write `carrier_hz 38000`",
                 )),
             },
-            ("rmt", "duty") => match child_integer(child) {
+            (BusBinding::Rmt, "duty") => match child_integer(child) {
                 Some(value) if (1..=100).contains(&value) => {
                     bus.rmt_duty_span = Some(node_range(child));
                     bus.rmt.get_or_insert_with(RmtBusConfig::default).duty = value as u8;
@@ -1399,7 +1512,7 @@ fn parse_bus(
                     "write `duty 50`",
                 )),
             },
-            ("rmt", other) => errors.push(err(
+            (BusBinding::Rmt, other) => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in `bus \"rmt\"`"),
                 "expected direction, clk_divider, idle_level, carrier_hz or duty",
@@ -1410,7 +1523,7 @@ fn parse_bus(
 
     bus.spi_config = bus.mode.is_some() || bus.frequency.is_some();
 
-    if kind == "rmt" {
+    if bus.binding == BusBinding::Rmt {
         if bus.rmt_direction_span.is_none() {
             errors.push(err(
                 span.clone(),
@@ -2713,15 +2826,17 @@ fn parse_constructor(
 ) -> Option<ConstructorArgs> {
     // A busless constructor takes no bus and no address: its slots are the
     // declared pins, mapped attributes and fixed expressions.
-    let busless = ctx.bus.kind == "none";
+    let busless = ctx.bus.binding == BusBinding::Busless;
     let mut allowed: Vec<String> = if busless {
         Vec::new()
     } else {
         vec!["bus_device".to_string()]
     };
-    match ctx.bus.kind.as_str() {
-        "i2c" => allowed.push("address".to_string()),
-        "spi" => allowed.extend(["cs_pin".to_string(), "spi_device".to_string()]),
+    match ctx.bus.binding {
+        BusBinding::Address => allowed.push("address".to_string()),
+        BusBinding::SpiConfig => {
+            allowed.extend(["cs_pin".to_string(), "spi_device".to_string()]);
+        }
         _ => {}
     }
     allowed.extend(ctx.attrs.iter().map(|attr| attr.name.clone()));
@@ -2819,7 +2934,7 @@ fn parse_constructor(
                 "add an `address` to `bus \"i2c\"` or drop the argument",
             ));
         }
-        if placeholder == "cs_pin" && ctx.bus.kind != "spi" {
+        if placeholder == "cs_pin" && ctx.bus.binding != BusBinding::SpiConfig {
             errors.push(err(
                 span.clone(),
                 "`{cs_pin}` is an SPI chip-select argument",
@@ -3111,7 +3226,14 @@ mod tests {
     use super::*;
 
     fn load(text: &str) -> Result<Schema, Vec<SchemaError>> {
-        load_all(&[SCHEMA_KDL, SERVICES_SCHEMA_KDL, text])
+        // The catalogue first: a driver's `bus "<kind>"` resolves against
+        // the peripherals a real composition has already read.
+        load_all(&[
+            SCHEMA_KDL,
+            SERVICES_SCHEMA_KDL,
+            PERIPHERALS_SCHEMA_KDL,
+            text,
+        ])
     }
 
     const DRIVER: &str = r##"

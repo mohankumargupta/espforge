@@ -1,8 +1,8 @@
 # Plan: Adding a Peripheral Without Touching the Rust
 
 **Status:** recommended course of action. Supersedes `simplify-adding-peripherals.md`
-as the working plan; that document stays as the analysis record. **S-1, S0, S1 and S3 are
-run and green** (results at the end of their §2 sections); S2' is next.
+as the working plan; that document stays as the analysis record. **S-1, S0, S1, S3 and
+S2' are run and green** (results at the end of their §2 sections); S5 is next.
 **Baseline:** workspace `0.9.4`, branch `dev`.
 **Guardrails (`AGENTS.md`):** the `espforge` version is never bumped; `.github/workflows/`
 is never edited. Every gate below runs locally through `just`/`cargo`.
@@ -83,7 +83,7 @@ S-1  esp-hal pcnt spike        DONE      (green; fixed S5's chip row and golden 
 S0   test extraction + ratchet DONE      (160 tests moved; lower.rs 3,883 → 420 lines)
 S1   chip tables + decl fields DONE      (slot tables + catalogue fields on data)
 S3   class-blind lowering      DONE      (lower.rs + devices/recipe.rs class-free)
-S2'  capability lookup         ~2 days
+S2'  capability lookup         DONE      (one `binding_for` lookup; driver.rs class-free)
 S5   pcnt acceptance test      ~3 days
 ---  deferred: S4 (rmt), S6 (user peripherals)
 ```
@@ -474,6 +474,55 @@ Deliberately narrow. No `PendingDriver`, no second resolution pass.
 
 **Gate:** `just check-full`; goldens byte-identical; the boundaries allowlist for
 `driver.rs` holds only the two hand-written kinds.
+
+**Result — DONE.**
+
+1. **`load_composed` has the registry while a fragment parses.** It clones
+   `schema.peripherals` into the per-source temp schema before `parse_into`. The clone is
+   a lookup copy, so after parsing the inherited prefix is drained
+   (`one.peripherals.drain(..inherited)`) before `extend`: without that, every earlier
+   catalogue block would be appended a second time.
+   **Deviation:** the plan's one line was not sufficient by itself; the drain is the other
+   half, and both are in `lib.rs` beside each other.
+2. **`binding_for(schema, kind)` is the only resolver.** It maps a catalogue peripheral's
+   `BindingStyle` to a new private `BusBinding` (`Busless`/`Handle`/`Address`/`SpiConfig`/
+   `Pool`/`Rmt`), falls back to `HAND_WRITTEN_BINDINGS` (`uart`, `rmt`) and treats `none`
+   as the keyword it is. **Deviation:** the key is the peripheral **tag**, not `provides`:
+   lowering compares a `bus="$id"` reference against `Resource::class()`, which is the
+   element tag, and `ledc` provides `pwm` while every device still writes `bus "ledc"`.
+   Matching `provides` would have rejected every existing `bus "ledc"` manifest.
+3. **Every scattered match is gone.** `parse_transport`, `parse_bus`, both attr builders
+   and `parse_constructor` dispatch on `BusBinding`; `BusDecl` carries the resolved
+   `binding`, so no consumer re-parses the class word. `if kind == "rmt"` is
+   `bus.binding == BusBinding::Rmt`, `ctx.bus.kind != "spi"` is
+   `ctx.bus.binding != BusBinding::SpiConfig`, and `(kind == "ledc").then(PoolBus::ledc)`
+   is deleted: `pool_of` rebuilds the `PoolBus` from the catalogue's
+   `codegen { device }` block. To tell a slot from a pin from a recorded value,
+   `DeviceValue` gained `kind: DeviceValueKind`; `ledc` reconstructs to exactly the old
+   `PoolBus` (slot `channel`, pin `pin`, values `duty`), so no golden moved.
+4. **Pool attributes still describe themselves.** Both attr builders now push the pool's
+   own pin (when it publishes one), its slot and its values instead of three literals.
+   The value attribute keeps the PWM spelling it had (`U32`, default `0`, range
+   `0..=100`) because the catalogue does not carry a per-value range yet; `pcnt` declares
+   no device values, so it never sees one.
+5. **Unknown capability wording names the capability** (`\`<kind>\` is not a bus
+   capability`) at the same spans. It stays a schema error; no `DiagCode` was invented, so
+   no diagnostic golden moved.
+6. **Bare `load_all` call sites that parse a driver now read the catalogue first**, exactly
+   as a real composition does: the `driver.rs` test helper and both
+   `espforge-core/src/drivers.rs` manifest readers include `PERIPHERALS_SCHEMA_KDL` before
+   the manifest. `espforge-elements`' build script and `Session::bundled()` already did.
+
+**Boundaries:** `CLASS_LITERALS` is now empty. The only class words left in `driver.rs` are
+`HAND_WRITTEN_BINDINGS`' two names, and the ratchet counts comparisons, so the table is
+visible and shrinking rather than hidden.
+
+**Checks:** `cargo fmt --all --check` clean; clippy on `espf`/`espforge-schema`/
+`espforge-elements` exit 0, and `espforge-core` too after its three-line change (same
+pre-existing warnings, none in new code); `cargo test --workspace` green (schema 104,
+boundaries included); the ignored golden compile passed in 218 s with **zero golden
+diffs**; version still `0.9.4`; workflows untouched. `check-target` still fails on
+`riscv32imc` inside `static_cell`, the pre-existing failure proven at `HEAD` during S0.
 
 ---
 

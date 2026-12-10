@@ -282,12 +282,10 @@ const CLASS_LITERAL_FILES: [&str; 6] = [
 ];
 
 /// `(file, comparisons)`, shrink-only: the switches still to delete.
-/// `lower.rs` and `devices/recipe.rs` are empty since S3; the last entries are
-/// the manifest parser's own resolution, which S2' replaces with one lookup.
-const CLASS_LITERALS: &[(&str, usize)] = &[
-    // `kind == "ledc"`, `kind == "rmt"`, `ctx.bus.kind != "spi"`.
-    ("espforge-schema/src/driver.rs", 3),
-];
+/// Empty since S2': the manifest parser resolves a bus through one
+/// `binding_for` lookup, and `lower.rs`/`devices/recipe.rs` went class-free in
+/// S3. A new entry here is a regression, not a plan.
+const CLASS_LITERALS: &[(&str, usize)] = &[];
 
 /// Comparison sites against a class name in one file, ignoring `#[cfg(test)]`
 /// code: `class() == "spi"`, `kind == "ledc"`, `field == "i2c"`.

@@ -599,6 +599,7 @@ fn manifest_element_text(path: &Path, text: &str) -> Result<(String, Element), S
     let schema = espforge_schema::load_all(&[
         espforge_schema::SCHEMA_KDL,
         espforge_schema::SERVICES_SCHEMA_KDL,
+        espforge_schema::PERIPHERALS_SCHEMA_KDL,
         text,
     ])
     .map_err(|errors| {
@@ -1282,6 +1283,7 @@ mod tests {
         };
         let schema = espforge_schema::load_all(&[
             espforge_schema::SCHEMA_KDL,
+            espforge_schema::PERIPHERALS_SCHEMA_KDL,
             include_str!("../../espforge-schema/manifests/sht31.kdl"),
         ])
         .expect("the external manifest loads");
@@ -1296,6 +1298,7 @@ mod tests {
 
         let schema = espforge_schema::load_all(&[
             espforge_schema::SCHEMA_KDL,
+            espforge_schema::PERIPHERALS_SCHEMA_KDL,
             include_str!("../../espforge-schema/manifests/ssd1306.kdl"),
         ])
         .expect("the bundled manifest loads");
