@@ -237,6 +237,7 @@ impl Resource {
     pub fn i2c(id: Ident, peripheral: String, sda: ClaimedPin, scl: ClaimedPin, khz: u32) -> Self {
         let mut resource = Self::base("i2c", id);
         resource.codegen = bundled_codegen("i2c");
+        resource.binding = bundled_binding("i2c");
         resource.peripheral = Some(peripheral);
         resource.pins.insert("sda".to_string(), sda);
         resource.pins.insert("scl".to_string(), scl);
@@ -260,6 +261,7 @@ impl Resource {
     ) -> Self {
         let mut resource = Self::base("spi", id);
         resource.codegen = bundled_codegen("spi");
+        resource.binding = bundled_binding("spi");
         resource.peripheral = Some(peripheral);
         resource.pins.insert("sclk".to_string(), sclk);
         resource.pins.insert("mosi".to_string(), mosi);
@@ -289,6 +291,15 @@ impl Resource {
     ) -> Self {
         let mut resource = Self::base("uart", id);
         resource.peripheral = Some(peripheral);
+        // The hand-written port declares its own contract: one peer, and a
+        // driver whose mode must follow the project's runtime (the runtime
+        // compiles one `UartDevice` flavour per build). It moves into the
+        // catalogue with the rest of `uart`.
+        resource.binding = espforge_schema::BindingContract {
+            single_peer: true,
+            match_project_runtime: true,
+            ..Default::default()
+        };
         resource.pins.insert("tx".to_string(), tx);
         resource.pins.insert("rx".to_string(), rx);
         resource
@@ -306,6 +317,13 @@ impl Resource {
         resource.peripheral = Some(peripheral);
         resource.slots = slots;
         resource.runtime_feature = Some("rmt".to_string());
+        // The hand-written block declares its own contract: a device takes a
+        // channel and a direction, and the whole block is switched to async at
+        // boot rather than deferred. It moves into the catalogue with `rmt`.
+        resource.binding = espforge_schema::BindingContract {
+            style: espforge_schema::BindingStyle::Rmt,
+            ..Default::default()
+        };
         resource
             .params
             .insert("frequency".to_string(), ResourceParam::Number(khz));
@@ -331,6 +349,16 @@ fn bundled_codegen(tag: &str) -> Option<espforge_schema::Codegen> {
         .as_ref()?
         .codegen
         .clone()
+}
+
+/// The bundled catalogue's binding contract for `tag`, or the default when the
+/// tag is hand-written rather than declared.
+fn bundled_binding(tag: &str) -> espforge_schema::BindingContract {
+    crate::schema::schema()
+        .element(tag)
+        .and_then(|element| element.peripheral.as_ref())
+        .map(|peripheral| peripheral.binding.clone())
+        .unwrap_or_default()
 }
 
 /// One device's binding to a resource: which block, which slot, which pins.
@@ -574,8 +602,9 @@ impl ResourceBinding {
         binding
     }
 
-    /// A device on a pooled bus (`bus "ledc"`): one slot, one pin and the
-    /// connection's own values, all read from the resource's catalogue tables.
+    /// A device on a pooled bus (`bus "ledc"`): one slot, the pin the pool
+    /// publishes (when it publishes one) and the connection's own values, all
+    /// read from the resource's catalogue tables.
     ///
     /// The class word is the bus kind the manifest declared, so emission asks
     /// the resource's `codegen` block rather than a Rust enum.
@@ -585,14 +614,18 @@ impl ResourceBinding {
         class: &str,
         slot: &str,
         number: u8,
-        pin: ClaimedPin,
+        pin: Option<ClaimedPin>,
         params: BTreeMap<String, ResourceParam>,
         endpoint: Option<RustType>,
         async_endpoint: Option<RustType>,
     ) -> Self {
         let mut binding = Self::base(class, bus);
         binding.slots.insert(slot.to_string(), number);
-        binding.pins.insert("pin".to_string(), pin);
+        // A pool whose slot is not a wire (`pcnt`'s counter units) owns no pin;
+        // its driver claims the lines it reads as ordinary arguments.
+        if let Some(pin) = pin {
+            binding.pins.insert("pin".to_string(), pin);
+        }
         binding.params = params;
         binding.endpoint = endpoint;
         binding.async_endpoint = async_endpoint;

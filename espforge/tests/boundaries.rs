@@ -281,13 +281,10 @@ const CLASS_LITERAL_FILES: [&str; 6] = [
     "espforge-emit/src/codegen/cargo.rs",
 ];
 
-/// `(file, comparisons)`, shrink-only: the switches phases S1–S3 delete.
-/// Empty when the plan is done, so a new `== "i2c"` anywhere fails here.
+/// `(file, comparisons)`, shrink-only: the switches still to delete.
+/// `lower.rs` and `devices/recipe.rs` are empty since S3; the last entries are
+/// the manifest parser's own resolution, which S2' replaces with one lookup.
 const CLASS_LITERALS: &[(&str, usize)] = &[
-    // `class() != "spi"`, `class() == "rmt"`, `class() == "i2c"`.
-    ("espforge-elements/src/lower.rs", 3),
-    // `kind == "spi"`, `recipe.bus != "rmt"`.
-    ("espforge-elements/src/devices/recipe.rs", 2),
     // `kind == "ledc"`, `kind == "rmt"`, `ctx.bus.kind != "spi"`.
     ("espforge-schema/src/driver.rs", 3),
 ];

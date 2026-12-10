@@ -1068,6 +1068,21 @@ fn moving_the_console_off_uart_frees_uart0() {
 }
 
 #[test]
+fn the_jtag_console_holds_the_usb_peripheral() {
+    let mut meta = meta();
+    meta.console = Console::JtagSerial;
+    let board = lower_src_with(BLINK, meta).expect("blink lowers on a jtag console");
+    assert_eq!(
+        board
+            .resources
+            .held_resources()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>(),
+        ["USB_DEVICE"]
+    );
+}
+
+#[test]
 fn the_runtime_holds_what_the_generated_main_binds() {
     let blocking = lower_src(BLINK).expect("blink lowers");
     assert_eq!(

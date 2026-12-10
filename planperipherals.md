@@ -1,8 +1,8 @@
 # Plan: Adding a Peripheral Without Touching the Rust
 
 **Status:** recommended course of action. Supersedes `simplify-adding-peripherals.md`
-as the working plan; that document stays as the analysis record. **S-1, S0 and S1 are run
-and green** (results at the end of their §2 sections); S3 is next.
+as the working plan; that document stays as the analysis record. **S-1, S0, S1 and S3 are
+run and green** (results at the end of their §2 sections); S2' is next.
 **Baseline:** workspace `0.9.4`, branch `dev`.
 **Guardrails (`AGENTS.md`):** the `espforge` version is never bumped; `.github/workflows/`
 is never edited. Every gate below runs locally through `just`/`cargo`.
@@ -82,7 +82,7 @@ the first phase.
 S-1  esp-hal pcnt spike        DONE      (green; fixed S5's chip row and golden chip)
 S0   test extraction + ratchet DONE      (160 tests moved; lower.rs 3,883 → 420 lines)
 S1   chip tables + decl fields DONE      (slot tables + catalogue fields on data)
-S3   class-blind lowering      ~2–3 days
+S3   class-blind lowering      DONE      (lower.rs + devices/recipe.rs class-free)
 S2'  capability lookup         ~2 days
 S5   pcnt acceptance test      ~3 days
 ---  deferred: S4 (rmt), S6 (user peripherals)
@@ -391,6 +391,61 @@ would otherwise refuse a pulse counter.
 **Kill criterion:** if any *existing* peripheral needs a new `check_*` function during this
 phase, the abstraction is wrong — stop and fix the contract rather than adding a fourth
 special case.
+
+**Result — DONE.**
+
+1. **The two GPIO checks are one.** `check_spi_cs_gpio_declarations` is gone;
+   `check_bus_gpio_declarations` walks `resource.pins()` on every resource, so an SPI
+   chip select written on the `<spi>` block is checked like any other bus line, and the
+   `<rmt>` skip is unnecessary because an RMT resource owns no pins. The
+   `"<gpio id=…> and <spi id=…> both use GPIO…"` wording is unchanged (pinned by
+   `spi_cs_and_a_gpio_on_one_pin_are_a_conflict`).
+2. **`check_i2c_addresses` is `check_unique_binding_params`.** It reads
+   `Resource::binding().unique_param` (name, `DiagCode`, noun) and groups bus devices by
+   `(bus, param, value)`; the label is `"<a> and <b> both use address 0x3C on <i2c
+   id=\"i2c0\">"` and the summary is the noun lower-cased plus `conflict`, so `i2c` keeps
+   `E0708` and its text character-for-character. No class literal remains in the file.
+3. **`USB_DEVICE` is held under `Console::JtagSerial`**, with a new test
+   (`the_jtag_console_holds_the_usb_peripheral`) asserting the held list. `uart` and `FLASH`
+   waits are untouched.
+4. **`devices/recipe.rs` dispatches on `BindingContract::style`.** The bus's contract is
+   cloned off the lowered resource once (`contract`), the cs-claim condition is
+   `style == SpiConfig`, the uart single-peer and runtime checks are gated by
+   `single_peer`/`match_project_runtime`, and the transport construction matches
+   `Address`/`SpiConfig`/`None`/`Rmt`/`Pool`. The hand-written `<uart>` and `<rmt>`
+   constructors in `resource.rs` now declare their own contract (`single_peer` +
+   `match_project_runtime`; `style Rmt`), and the hand-written `<i2c>`/`<spi>` constructors
+   read theirs from the catalogue, exactly as they already read `codegen`.
+   **Deviation:** `recipe.bus != "rmt"` became `contract.style != BindingStyle::Rmt` rather
+   than `!CodegenRuntime::boot_async_ok`. RMT's codegen still lives in Rust until S4, so
+   there is no `codegen` block to hang `boot_async_ok` on; the contract's style carries the
+   same fact ("the whole block is switched to async at boot") and moves onto
+   `CodegenRuntime` with the rest of `rmt` in S4.
+5. **`pooled_binding` lost its assumptions.** `pool.pin` is `Option`; the pin block runs only
+   when the pool publishes one, contributes `None` otherwise, and takes both the direction
+   check and the claim from `PoolBus::pin_direction`
+   (`Input`/`Output`/`Bidirectional`/`OpenDrain` → `Direction` + `PinUse`).
+   `ResourceBinding::pool` takes `Option<ClaimedPin>`, so a pool with no wire (`pcnt`) still
+   allocates its slot while its driver's ordinary `pin ".." direction="input"` arguments
+   claim the lines. Pointer and standard equality are unchanged.
+6. **`Resource` already carried the contract** from S1, so nothing had to be added for `lower.rs`
+   or `devices/recipe.rs` to stop looking a tag up.
+
+**Boundaries:** `lower.rs` and `devices/recipe.rs` are now zero in `CLASS_LITERALS`; the
+only declared comparisons left are the manifest parser's three in `espforge-schema/src/driver.rs`,
+which S2' replaces with the single capability lookup.
+
+**Checks:** `cargo fmt --all --check` clean; clippy on `espf`/`espforge-schema`/`espforge-elements`
+exit 0 (same pre-existing warnings, none in new code); `cargo test --workspace` green
+(`espforge-elements` 280, schema 104, boundaries included); the ignored golden compile passed
+in 214 s with **zero golden diffs**; version still `0.9.4`; workflows and `Cargo.lock`
+untouched. `check-target` is unchanged: it still fails inside `static_cell` on
+`riscv32imc`, the pre-existing failure proven at `HEAD` in S0.
+
+**Remaining class words in `devices/recipe.rs`:** `transport_attrs` still matches
+`recipe.bus` (manifest data) to list a transport's attributes; S2' deletes that function
+when the attribute list comes from `BusBinding`. It compares no class to a literal, so the
+ratchet does not see it, and it changes no lower.
 
 ---
 

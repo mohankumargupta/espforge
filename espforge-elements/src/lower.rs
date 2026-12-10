@@ -42,8 +42,7 @@ pub fn lower(
     }
     let devices: Vec<&ParsedNode<'_>> = devices.iter().collect();
     lower_section("devices", &devices, session, &mut cx);
-    check_spi_cs_gpio_declarations(&mut cx);
-    check_i2c_addresses(&mut cx);
+    check_unique_binding_params(&mut cx);
     if cx.has_errors() {
         return cx.into_board(meta);
     }
@@ -72,6 +71,13 @@ fn hold_runtime_resources(cx: &mut LowerCx<'_>, meta: &Meta) {
             "use another UART, or move the console with `<console type=\"jtag-serial\" />`",
         );
     }
+    if meta.console == Console::JtagSerial {
+        cx.hold(
+            "USB_DEVICE",
+            "the JTAG-serial console",
+            "use the UART console with `<console type=\"uart\" />` if another element needs the USB peripheral",
+        );
+    }
     if meta.ota.is_some() {
         cx.hold(
             "FLASH",
@@ -93,52 +99,16 @@ fn hold_runtime_resources(cx: &mut LowerCx<'_>, meta: &Meta) {
     }
 }
 
-/// A direct SPI chip select that collides with a declared `<gpio>` cannot be
-/// both a GPIO declaration and the bus's raw CS line.
-fn check_spi_cs_gpio_declarations(cx: &mut LowerCx<'_>) {
-    let gpios: Vec<GpioDecl> = cx.gpios().to_vec();
-    let mut found: Option<(std::ops::Range<usize>, String)> = None;
-    for resource in cx.buses() {
-        if resource.class() != "spi" {
-            continue;
-        }
-        let Some(cs) = resource.pin("cs") else {
-            continue;
-        };
-        for gpio in &gpios {
-            if gpio.pin == cs.pin().0 {
-                found = Some((
-                    gpio.span.clone(),
-                    format!(
-                        "<gpio id=\"{}\"> and <spi id=\"{}\"> both use GPIO{}",
-                        gpio.id.raw,
-                        resource.id().raw,
-                        gpio.pin
-                    ),
-                ));
-                break;
-            }
-        }
-        if found.is_some() {
-            break;
-        }
-    }
-    if let Some((span, label)) = found {
-        cx.report(codes::CONFLICT_PIN, span, "pin conflict", label);
-    }
-}
-
-/// A bus pin that a `<gpio>` declared is a wiring error: the gpio is a second
-/// user of the pin, and the diagnostic points at the gpio (as the legacy
-/// `check_bus_gpio_declarations` did).
+/// A pin a `<gpio>` declared cannot also be the bus's own line: the gpio is a
+/// second user of the pin, and the diagnostic points at the gpio.
+///
+/// Every kind of resource pin is checked the same way — an SPI chip select
+/// written on the `<spi>` block included. A block whose pins are claimed by
+/// its channels (`<rmt>`) owns none here, so it needs no skip.
 fn check_bus_gpio_declarations(cx: &mut LowerCx<'_>) {
     let gpios: Vec<GpioDecl> = cx.gpios().to_vec();
     let mut found: Option<(std::ops::Range<usize>, String)> = None;
     for resource in cx.buses() {
-        // A block-level bus owns no pins; its channels claim their own.
-        if resource.class() == "rmt" {
-            continue;
-        }
         for (_, pin) in resource.pins() {
             for gpio in &gpios {
                 if gpio.pin == pin.pin().0 {
@@ -168,68 +138,86 @@ fn check_bus_gpio_declarations(cx: &mut LowerCx<'_>) {
     }
 }
 
-/// Two I2C devices on one controller at the same address answer together, so
-/// neither can be talked to. Report the second device, naming both and the
-/// address: the wiring, not the driver, is what has to change.
-fn check_i2c_addresses(cx: &mut LowerCx<'_>) {
-    let bus_names: Vec<String> = cx.buses().iter().map(|bus| bus.id().raw.clone()).collect();
-    let devices: Vec<(
-        String,
-        String,
+/// Two devices that answer to the same connection value on one bus cannot be
+/// told apart. The value, its diagnostic code and its wording come from the
+/// bus resource's [`espforge_schema::BindingContract::unique_param`] — an I2C
+/// address today — so a bus with a connection value of its own needs data, not
+/// a third check. Report the first device and name both: the wiring, not the
+/// driver, is what has to change.
+fn check_unique_binding_params(cx: &mut LowerCx<'_>) {
+    // (bus, parameter, value, tag, id, span) for every device whose bus names a
+    // unique parameter and whose binding carries one.
+    type Entry = (
         crate::model::BusId,
-        u8,
+        String,
+        u32,
+        String,
+        String,
         std::ops::Range<usize>,
-    )> = cx
-        .devices()
-        .iter()
-        .filter_map(crate::model::Device::as_bus)
-        .filter(|device| device.transport.class() == "i2c")
-        .map(|device| {
-            (
-                device.tag.clone(),
-                device.id.raw.clone(),
-                device.transport.bus(),
-                device
-                    .transport
-                    .address()
-                    .expect("an i2c binding carries its address"),
-                device.id.span.clone(),
-            )
-        })
-        .collect();
+    );
+    let mut devices: Vec<Entry> = Vec::new();
+    for device in cx.devices().iter().filter_map(crate::model::Device::as_bus) {
+        let bus = device.transport.bus();
+        let Some(resource) = cx.bus(bus) else {
+            continue;
+        };
+        let Some(unique) = resource.binding().unique_param.as_ref() else {
+            continue;
+        };
+        let Some(value) = device.transport.number(&unique.name) else {
+            continue;
+        };
+        devices.push((
+            bus,
+            unique.name.clone(),
+            value,
+            device.tag.clone(),
+            device.id.raw.clone(),
+            device.id.span.clone(),
+        ));
+    }
 
-    let mut claimed: Vec<(crate::model::BusId, u8)> = Vec::new();
-    let mut conflicts: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-    for (index, (tag, id, bus, address, span)) in devices.iter().enumerate() {
-        if claimed.contains(&(*bus, *address)) {
+    let mut claimed: Vec<(crate::model::BusId, String, u32)> = Vec::new();
+    let mut conflicts: Vec<(
+        espforge_diagnostics::DiagCode,
+        std::ops::Range<usize>,
+        String,
+        String,
+    )> = Vec::new();
+    for (index, (bus, param, value, tag, id, span)) in devices.iter().enumerate() {
+        if claimed.contains(&(*bus, param.clone(), *value)) {
             continue;
         }
-        claimed.push((*bus, *address));
-        let Some((other_tag, other_id, ..)) =
+        claimed.push((*bus, param.clone(), *value));
+        let Some((.., other_tag, other_id, _)) =
             devices[index + 1..]
                 .iter()
-                .find(|(_, _, other_bus, other_address, _)| {
-                    other_bus == bus && other_address == address
+                .find(|(other_bus, other_param, other_value, ..)| {
+                    other_bus == bus && other_param == param && other_value == value
                 })
         else {
             continue;
         };
-        let bus_name = bus_names.get(bus.0).map(String::as_str).unwrap_or_default();
+        let Some(resource) = cx.bus(*bus) else {
+            continue;
+        };
+        let Some(unique) = resource.binding().unique_param.as_ref() else {
+            continue;
+        };
         conflicts.push((
+            unique.code,
             span.clone(),
+            format!("{} conflict", unique.noun.to_lowercase()),
             format!(
-                "<{tag} id=\"{id}\"> and <{other_tag} id=\"{other_id}\"> both use address \
-                 0x{address:02X} on <i2c id=\"{bus_name}\">"
+                "<{tag} id=\"{id}\"> and <{other_tag} id=\"{other_id}\"> both use {param} \
+                 0x{value:02X} on <{} id=\"{}\">",
+                resource.class(),
+                resource.id().raw
             ),
         ));
     }
-    for (span, label) in conflicts {
-        cx.report(
-            codes::CONFLICT_I2C_ADDRESS,
-            span,
-            "i2c address conflict",
-            label,
-        );
+    for (code, span, message, label) in conflicts {
+        cx.report(code, span, message, label);
     }
 }
 

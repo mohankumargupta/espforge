@@ -16,8 +16,8 @@ use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espforge_diagnostics::codes;
 use espforge_schema::{
-    AddressNeed, CtorArg, DeviceArg, DriverRecipe, MappedValue, PartSource, RecipePart,
-    RmtBusDirection, RmtBusIdle, RustExpr, RustPath, RustType, TypeTemplate,
+    AddressNeed, BindingStyle, CtorArg, DeviceArg, DriverRecipe, MappedValue, PartSource,
+    RecipePart, RmtBusDirection, RmtBusIdle, RustExpr, RustPath, RustType, TypeTemplate,
 };
 use std::collections::BTreeMap;
 
@@ -335,6 +335,14 @@ fn lower_recipe<'s>(
         element_recipe
     };
     let busless = recipe.bus == "none";
+    // What the bus's own contract says a device on it looks like: its
+    // connection shape and the rules that shape implies. Read from the lowered
+    // resource, so a new class teaches one block of data instead of one more
+    // arm here. A busless driver has no bus, and the default contract.
+    let contract = bus
+        .and_then(|bus| cx.bus(bus))
+        .map(|resource| resource.binding().clone())
+        .unwrap_or_default();
 
     // 5. the address an I2C part declares, or the chip select an SPI part
     // owns. Both live on the device now, not on a separate handle. A
@@ -418,7 +426,10 @@ fn lower_recipe<'s>(
         }
     };
 
-    let cs = if !busless && kind == "spi" && element.attrs.iter().any(|attr| attr.name == "cs") {
+    let cs = if !busless
+        && contract.style == BindingStyle::SpiConfig
+        && element.attrs.iter().any(|attr| attr.name == "cs")
+    {
         // A composed part's chip select is one of the composite's pins.
         let pin = if let Some(source) = bindings.pin("cs") {
             let Some(reference) = values.reference(source) else {
@@ -482,11 +493,11 @@ fn lower_recipe<'s>(
     } else {
         Init::Boot
     };
-    // An RMT async bus is deferred automatically by emission (the whole
-    // `Rmt` block is switched), so an async-only RMT driver needs no explicit
-    // `init="deferred"`; that spelling is refused later, like every RMT
-    // channel.
-    if init == Init::Boot && recipe.runtimes.async_only() && recipe.bus != "rmt" {
+    // A bus whose whole block is switched to async at boot (the RMT contract)
+    // needs no explicit `init="deferred"`; that spelling is refused later,
+    // like every RMT channel. Every other async bus has no synchronous place
+    // to initialise before boot.
+    if init == Init::Boot && recipe.runtimes.async_only() && contract.style != BindingStyle::Rmt {
         return Err(cx.report(
             codes::DEVICE_INVALID,
             span_of(node, "init"),
@@ -696,10 +707,11 @@ fn lower_recipe<'s>(
         unreachable!("a bus device resolved its bus above")
     };
 
-    // 10b. one concrete bus kind, so emission never has to rediscover the bus
-    // from independent optional fields.
-    let transport = match kind.as_str() {
-        "i2c" => {
+    // 10b. one concrete bus binding, so emission never has to rediscover the
+    // bus from independent optional fields. The shape comes from the bus's own
+    // contract, not from its class name.
+    let transport = match contract.style {
+        BindingStyle::Address => {
             let Some(address) = address else {
                 return Err(cx.report(
                     codes::DEVICE_INVALID,
@@ -713,7 +725,7 @@ fn lower_recipe<'s>(
             };
             ResourceBinding::i2c(bus, address, endpoint.clone(), async_endpoint.clone())
         }
-        "spi" => {
+        BindingStyle::SpiConfig => {
             let Some(cs) = cs else {
                 return Err(cx.report(
                     codes::DEVICE_INVALID,
@@ -750,15 +762,17 @@ fn lower_recipe<'s>(
                 async_endpoint.clone(),
             )
         }
-        // A UART port has one peer: the device owns it. A second device on
-        // the same port would build the peripheral twice, so it is refused
-        // here instead of reaching emission.
-        "uart" => {
-            if let Some(previous) = cx
-                .devices()
-                .iter()
-                .filter_map(Device::as_bus)
-                .find(|device| device.bus() == bus)
+        // A bus with no connection value: the device owns the port.
+        BindingStyle::None => {
+            // A single-peer port (contract `single_peer`) is driven by its only
+            // device; a second one would build the peripheral twice, so it is
+            // refused here instead of reaching emission.
+            if contract.single_peer
+                && let Some(previous) = cx
+                    .devices()
+                    .iter()
+                    .filter_map(Device::as_bus)
+                    .find(|device| device.bus() == bus)
             {
                 return Err(cx.report(
                         codes::DEVICE_INVALID,
@@ -770,12 +784,14 @@ fn lower_recipe<'s>(
                         ),
                     ));
             }
-            // `espforge-runtime` compiles one `UartDevice` flavour per
-            // build, so a UART driver must support the project's runtime.
-            let fits = match cx.runtime() {
-                Runtime::Blocking => recipe.runtimes.blocking,
-                Runtime::Embassy => recipe.runtimes.asynchronous,
-            };
+            // `espforge-runtime` compiles one `UartDevice` flavour per build,
+            // so a port whose contract says `match_project_runtime` needs a
+            // driver that supports the project's runtime.
+            let fits = !contract.match_project_runtime
+                || match cx.runtime() {
+                    Runtime::Blocking => recipe.runtimes.blocking,
+                    Runtime::Embassy => recipe.runtimes.asynchronous,
+                };
             if !fits {
                 let message = if recipe.runtimes.asynchronous {
                     format!(
@@ -799,7 +815,7 @@ fn lower_recipe<'s>(
             }
             ResourceBinding::uart(bus, endpoint.clone(), async_endpoint.clone())
         }
-        "rmt" => {
+        BindingStyle::Rmt => {
             if init == Init::Deferred {
                 return Err(cx.report(
                     codes::DEVICE_INVALID,
@@ -942,21 +958,21 @@ fn lower_recipe<'s>(
                 async_endpoint.clone(),
             )
         }
-        other => match recipe.pool.as_ref() {
+        BindingStyle::Pool => match recipe.pool.as_ref() {
             Some(pool) => pooled_binding(
                 cx,
                 node,
                 tag,
                 id,
                 bus,
-                other,
+                &kind,
                 pool,
                 element,
                 values,
                 endpoint.clone(),
                 async_endpoint.clone(),
             )?,
-            None => unreachable!("the bus kind `{other}` was checked against the recipe"),
+            None => unreachable!("the pooled bus `{kind}` was checked against the recipe"),
         },
     };
 
@@ -968,11 +984,14 @@ fn lower_recipe<'s>(
     }))
 }
 
-/// Bind a device to a pooled bus (`bus "ledc"`): one slot, one output pin and
-/// the manifest's own values.
+/// Bind a device to a pooled bus (`bus "ledc"`): one slot, the pin the pool
+/// publishes (if any) and the manifest's own values.
 ///
-/// The pool's numbers and capability come from the resource the `<ledc>`
-/// element lowered, so this function knows no tag and no channel count.
+/// The pool's numbers and capability come from the resource the peripheral
+/// element lowered, so this function knows no tag and no channel count. A pool
+/// whose slot is not a wire (`pcnt`'s counter units) publishes no pin: the
+/// device still allocates its slot, and the lines it reads are claimed by its
+/// ordinary `pin` arguments before this function runs.
 #[allow(clippy::too_many_arguments)]
 fn pooled_binding(
     cx: &mut LowerCx<'_>,
@@ -1011,57 +1030,43 @@ fn pooled_binding(
         )
     };
 
-    let Some(pin_name) = pool.pin.as_deref() else {
-        return Err(invalid_element(
-            cx,
-            node,
-            tag,
-            element,
-            crate::attrs::Issue::Missing { attr: "pin" },
-        ));
-    };
-    let Some(pin_value) = values.pin_or_ref(pin_name) else {
-        return Err(invalid_element(
-            cx,
-            node,
-            tag,
-            element,
-            crate::attrs::Issue::Missing { attr: pin_name },
-        ));
-    };
-    let (pin, declared) = match pin_value {
-        attrs::PinOrRef::Pin(pin) => (pin.value, None),
-        attrs::PinOrRef::Ref(reference) => {
-            let Some(gpio) = cx.gpio(reference.name).cloned() else {
-                return Err(unknown_gpio(cx, node, tag, id, pin_name, reference.name));
-            };
-            (gpio.pin, Some((gpio.id.raw.clone(), gpio.direction)))
-        }
-    };
-    if let Some((name, declared)) = declared
-        && let Some(found) = declared.filter(|found| *found != Direction::Output)
-    {
-        return Err(wrong_direction(
-            cx,
-            node,
-            tag,
-            id,
-            pin_name,
-            &name,
-            Direction::Output,
-            found,
-        ));
-    }
-
     let owner = Owner::new(OwnerKind::Device(tag.to_string()), id.clone());
-    let pin = cx
-        .claim_pin(
-            Pin(pin),
-            owner.clone(),
-            span_of(node, pin_name),
-            PinUse::Output,
-        )
-        .map_err(|refusal| refusal.report(cx))?;
+    // A pool that publishes no pin (`pcnt`'s counter units) allocates only its
+    // slot; the driver's `pin ".." direction="input"` arguments have already
+    // claimed the lines through the ordinary pin path.
+    let mut pin = None;
+    if let Some(pin_name) = pool.pin.as_deref() {
+        let Some(pin_value) = values.pin_or_ref(pin_name) else {
+            return Err(invalid_element(
+                cx,
+                node,
+                tag,
+                element,
+                crate::attrs::Issue::Missing { attr: pin_name },
+            ));
+        };
+        let (number, declared) = match pin_value {
+            attrs::PinOrRef::Pin(pin) => (pin.value, None),
+            attrs::PinOrRef::Ref(reference) => {
+                let Some(gpio) = cx.gpio(reference.name).cloned() else {
+                    return Err(unknown_gpio(cx, node, tag, id, pin_name, reference.name));
+                };
+                (gpio.pin, Some((gpio.id.raw.clone(), gpio.direction)))
+            }
+        };
+        let (wanted, need) = pool_pin_direction(pool.pin_direction);
+        if let Some((name, declared)) = declared
+            && let Some(found) = declared.filter(|found| *found != wanted)
+        {
+            return Err(wrong_direction(
+                cx, node, tag, id, pin_name, &name, wanted, found,
+            ));
+        }
+        pin = Some(
+            cx.claim_pin(Pin(number), owner.clone(), span_of(node, pin_name), need)
+                .map_err(|refusal| refusal.report(cx))?,
+        );
+    }
 
     let what = capability.to_ascii_uppercase();
     let slot_pool = SlotPool {
@@ -1096,6 +1101,18 @@ fn pooled_binding(
         endpoint,
         async_endpoint,
     ))
+}
+
+/// How a pooled binding claims its pin: the pool declares the direction, and a
+/// line the driver only ever pulls low or releases is a bidirectional one.
+fn pool_pin_direction(direction: espforge_schema::PinDirection) -> (Direction, PinUse) {
+    match direction {
+        espforge_schema::PinDirection::Input => (Direction::Input, PinUse::Input),
+        espforge_schema::PinDirection::Output => (Direction::Output, PinUse::Output),
+        espforge_schema::PinDirection::Bidirectional | espforge_schema::PinDirection::OpenDrain => {
+            (Direction::Bidirectional, PinUse::Bidirectional)
+        }
+    }
 }
 
 /// The attributes one transport takes from the spec: the bus-level values the
