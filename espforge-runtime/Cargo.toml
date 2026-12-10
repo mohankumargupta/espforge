@@ -117,6 +117,13 @@ ota = ["dep:esp-hal-ota", "dep:esp-storage"]
 # without the peripheral.
 rmt = []
 
+# Hardware pulse counters (`<pcnt>`, `bus "pcnt"`). A cargo feature, not a chip
+# cfg, for the same reason as `rmt`: `esp-hal`'s build-script cfgs do not
+# cross crates. `esp32c2`/`esp32c3`/`esp32c61` never enable it because lowering
+# refuses `<pcnt>` there, so `esp_hal::pcnt` is never named on a chip without
+# the block.
+pcnt = []
+
 # The outgoing SNTP client (`NtpClient`). Like the other network services it
 # implies `wifi`: the only network provider today is a station's stack.
 ntp = ["wifi", "dep:sntpc"]

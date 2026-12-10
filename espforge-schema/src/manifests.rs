@@ -68,4 +68,12 @@ pub const DRIVER_MANIFESTS: &[(&str, &str)] = &[
         "espforge-schema/manifests/ws2812_rmt.kdl",
         include_str!("../manifests/ws2812_rmt.kdl"),
     ),
+    (
+        "espforge-schema/manifests/pulse_counter.kdl",
+        include_str!("../manifests/pulse_counter.kdl"),
+    ),
+    (
+        "espforge-schema/manifests/rotary_encoder.kdl",
+        include_str!("../manifests/rotary_encoder.kdl"),
+    ),
 ];

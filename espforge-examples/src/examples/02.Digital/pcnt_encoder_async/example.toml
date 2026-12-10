@@ -1,0 +1,2 @@
+chips    = ["esp32c6"]
+runtimes = ["embassy"]

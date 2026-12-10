@@ -268,7 +268,7 @@ mod tests {
         }
         assert_eq!(
             composed.elements.len(),
-            core_schema().elements.len() + 14,
+            core_schema().elements.len() + espforge_schema::DRIVER_MANIFESTS.len(),
             "the bundled driver elements are the only addition"
         );
     }

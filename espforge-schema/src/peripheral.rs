@@ -36,7 +36,7 @@
 /// numbers behind each table come from `espforge-elements/src/chips.rs`, which
 /// this crate cannot reach; `chips::the_slot_tables_match_the_schema` asserts
 /// that the two lists are identical.
-pub const SLOT_TABLES: &[&str] = &["ledc_timers", "ledc_channels"];
+pub const SLOT_TABLES: &[&str] = &["ledc_timers", "ledc_channels", "pcnt_units"];
 
 use std::ops::Range;
 
@@ -1666,8 +1666,8 @@ mod tests {
     #[test]
     fn an_unknown_slot_table_is_refused() {
         let catalogue =
-            PERIPHERALS_SCHEMA_KDL.replace("table=\"ledc_channels\"", "table=\"pcnt_units\"");
-        let errors = load_with(&catalogue).expect_err("`pcnt_units` is not a chip slot table");
+            PERIPHERALS_SCHEMA_KDL.replace("table=\"ledc_channels\"", "table=\"counter_units\"");
+        let errors = load_with(&catalogue).expect_err("`counter_units` is not a chip slot table");
         assert!(
             errors
                 .iter()

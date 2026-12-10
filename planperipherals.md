@@ -1,8 +1,10 @@
 # Plan: Adding a Peripheral Without Touching the Rust
 
 **Status:** recommended course of action. Supersedes `simplify-adding-peripherals.md`
-as the working plan; that document stays as the analysis record. **S-1, S0, S1, S3 and
-S2' are run and green** (results at the end of their §2 sections); S5 is next.
+as the working plan; that document stays as the analysis record. **S-1, S0, S1, S3, S2'
+and S5 are run and green** (results at the end of their §2 sections). S5 is the
+acceptance test the plan existed for and it needed no `espforge-elements` logic edit;
+S4 and S6 stay deferred.
 **Baseline:** workspace `0.9.4`, branch `dev`.
 **Guardrails (`AGENTS.md`):** the `espforge` version is never bumped; `.github/workflows/`
 is never edited. Every gate below runs locally through `just`/`cargo`.
@@ -84,7 +86,7 @@ S0   test extraction + ratchet DONE      (160 tests moved; lower.rs 3,883 → 42
 S1   chip tables + decl fields DONE      (slot tables + catalogue fields on data)
 S3   class-blind lowering      DONE      (lower.rs + devices/recipe.rs class-free)
 S2'  capability lookup         DONE      (one `binding_for` lookup; driver.rs class-free)
-S5   pcnt acceptance test      ~3 days
+S5   pcnt acceptance test      DONE      (blocking + embassy goldens; no logic edit)
 ---  deferred: S4 (rmt), S6 (user peripherals)
 ```
 
@@ -565,6 +567,69 @@ Only data and runtime, per the honest goal.
 `cargo check -p espforge-runtime --target riscv32imc-unknown-none-elf` still passes with
 the `pcnt` feature off (a non-PCNT chip must not link `esp_hal::pcnt`).
 
+**Result — DONE.** No `espforge-elements` lowering logic changed and no `BusBinding` arm
+was needed: the pooled shape `ledc` proved carried a counter as well. The one-file-per-fact
+rule held — the unit slot is declared once in `codegen { device { slot "unit" } }`.
+
+1. **`chips.rs` gained one row.** `pcnt_units(chip)` is the whole table: `esp32` 8, the
+   `c5`/`c6`/`h2`/`s2`/`s3` family 4, everything else `None` (`c2`/`c3`/`c61` have no
+   block, `p4` has it with the driver off, `s31` is unverified). `slot_table` dispatches
+   `"pcnt_units"` to it, and both `SLOT_TABLES` lists (crate and schema) name it — the
+   contract test compares them, so a name added to one place cannot go missing from the
+   other.
+2. **`<pcnt>` is data.** `espf.schema.kdl` has the vocabulary block; `peripherals.kdl`
+   has `exclusive #true`, `chip_gate "pcnt"`, `runtime_feature "pcnt"`,
+   `ids "pcnt" fixed="pcnt0"`, `slot "unit" table="pcnt_units"`, no
+   `raw_type`/`raw`, `binding { style "pool"; whole_block_mode #true }` and
+   `codegen { device { slot "unit" } }`. The chip gate is what refuses `esp32c3` with
+   "esp32c3 has no PCNT peripheral"; the block is claimed once, and each device allocates
+   a unit from the pool exactly like a PWM channel.
+3. **The unit is erased at the runtime edge.** `espforge-runtime/src/hw/pcnt.rs` behind a
+   `pcnt` feature: `PcntUnit` over `Unit<'static, N>`, plus `PulseCounter` (channel 0,
+   rising edges) and `RotaryEncoder` (both channels, `steps()` = `count() / 4`). Both
+   own their `Input` pins, both are `Send`, and neither needs `static_cell`. PCNT is
+   poll-only, so the async template is the blocking one with `awaits #false` — the exact
+   prediction S-1 made.
+4. **Two manifests, no logic.** `pulse_counter` and `rotary_encoder` declare `bus "pcnt"`
+   and ordinary `pin ".." direction="input"` arguments, so the encoder's two pins are
+   claimed by the generic pin path — the case S3's `pool.pin: Option` fix was for.
+5. **Two goldens.** `02.Digital.pcnt_encoder.esp32c6.blocking` and
+   `02.Digital.pcnt_encoder_async.esp32c6.embassy`. The pair is two example directories,
+   not one, because an embassy app's `setup`/`forever` are `async fn` (the existing
+   `blink`/`blink_async` convention); one `app.rs` cannot carry both signatures.
+
+**Deviations and findings.**
+
+- **A manifest must name a crate.** `driver.rs` refuses a driver with neither
+  `codegen { feature }` nor a `dependency` ("`<tag>` names no crate"), because a bundled
+  driver's implementation otherwise has no provenance. The types therefore live in
+  `espforge-runtime` but the manifests name `espforge_drivers::PulseCounter` /
+  `RotaryEncoder`, and `espforge-drivers` re-exports them behind its own `pcnt` feature —
+  the same shape `pwm-led` already used for `PwmChannel`.
+- **An embassy device declares its endpoint type.** A bus device on embassy is always
+  deferred (`async_bus || init == deferred`), and the factory stores
+  `endpoint "espforge_runtime::PcntUnit"`; without it generation panics with "deferred
+  device has no `endpoint`". The blocking block names the same type so the two templates
+  stay identical.
+- **`U0..U7` are declared unconditionally.** `#[cfg(esp32)]` is esp-hal's build-script cfg
+  and does not cross crates, so the runtime cannot gate variants on the chip. A unit the
+  chip does not have can never be *constructed*: the slot table stops at 4 and the
+  generated template spells only the allocated unit.
+- **Three hardcoded element counts moved.** `espforge-schema`'s core vocabulary went
+  25 → 26 (9 peripherals, not 8), and `espforge-elements`' composition test counted
+  "+14 drivers" from memory; it now asserts `core + DRIVER_MANIFESTS.len()`, so the next
+  driver does not break it.
+
+**Checks:** `cargo fmt --all --check` clean; clippy on `espf`, `espforge-schema`,
+`espforge-elements`, `espforge-runtime` and `espforge-drivers` exit 0 (same pre-existing
+warnings, none in the new module); `cargo test --workspace` green (`espforge-elements`
+284 with the three new PCNT tests, schema 104); every declared golden regenerated and
+**the 59 existing trees are byte-identical**, while the two new PCNT projects were
+written and then compiled by the ignored gate (**61 cells compile**). Version still
+`0.9.4`; workflows and `Cargo.lock` untouched. `check-target` is unchanged: the
+pre-existing `riscv32imc`/`static_cell` failure is the only thing `just check-full`
+still cannot clear, and it reproduces at `HEAD`.
+
 ---
 
 ## 3. Deferred, With Reasons
@@ -591,7 +656,7 @@ handle it when it arrives, with the data from a spike like S-1.
 
 | Invariant | Where it is enforced |
 |---|---|
-| 59 goldens byte-identical until the phase that intends a change | `cargo test -p espforge --test golden_projects -- --ignored` |
+| Goldens byte-identical except where a phase intends a change (61 after S5) | `cargo test -p espforge --test golden_projects -- --ignored` |
 | `espforge-elements` holds no `esp_hal` path and no `quote!` | `boundaries.rs` exact-match ratchets |
 | `i2c` address conflict keeps `E0708` and its wording | `lower.rs` test, unchanged message |
 | A chip whose table nobody verified is refused, not guessed | `chips.rs` `None` arms (`esp32s31` for LEDC today) |

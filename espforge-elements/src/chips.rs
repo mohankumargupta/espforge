@@ -402,7 +402,7 @@ pub fn ledc_caps(chip: &str) -> Option<LedcCaps> {
 /// `espforge-schema` validates the name against its own copy of this list (it
 /// cannot reach this crate), and `the_slot_tables_match_the_schema` keeps the
 /// two identical.
-pub const SLOT_TABLES: &[&str] = &["ledc_timers", "ledc_channels"];
+pub const SLOT_TABLES: &[&str] = &["ledc_timers", "ledc_channels", "pcnt_units"];
 
 /// The slot numbers `table` names on `chip`, or `None` when the chip's numbers
 /// are unverified or the table is unknown.
@@ -411,10 +411,25 @@ pub const SLOT_TABLES: &[&str] = &["ledc_timers", "ledc_channels"];
 /// chip whose counts nobody checked has no table, because a guessed number
 /// compiles and fails on hardware.
 pub fn slot_table(chip: &str, table: &str) -> Option<Vec<u8>> {
-    let caps = ledc_caps(chip)?;
     match table {
-        "ledc_timers" => Some((0..caps.timers).collect()),
-        "ledc_channels" => Some((0..caps.channels).collect()),
+        "ledc_timers" => Some((0..ledc_caps(chip)?.timers).collect()),
+        "ledc_channels" => Some((0..ledc_caps(chip)?.channels).collect()),
+        "pcnt_units" => Some((0..pcnt_units(chip)?).collect()),
+        _ => None,
+    }
+}
+
+/// The PCNT units a chip exposes, or `None` when the count is unverified.
+///
+/// esp-idf's `SOC_PCNT_UNITS_PER_GROUP`: `esp32` has two groups of four, and
+/// `esp32c5`/`c6`/`h2`/`s2`/`s3` one group of four. Every other chip is `None`
+/// on purpose: `esp32c2`, `esp32c3` and `esp32c61` have no PCNT block at all,
+/// `esp32p4` has it with `pcnt_driver_supported` off, and `esp32s31` is
+/// unverified. A guessed count compiles and fails on hardware.
+fn pcnt_units(chip: &str) -> Option<u8> {
+    match chip {
+        "esp32" => Some(8),
+        "esp32c5" | "esp32c6" | "esp32h2" | "esp32s2" | "esp32s3" => Some(4),
         _ => None,
     }
 }
@@ -622,8 +637,30 @@ mod tests {
         );
         assert!(slot_table("nonesuch", "ledc_timers").is_none());
         assert!(
-            slot_table("esp32c3", "pcnt_units").is_none(),
+            slot_table("esp32c3", "counter_units").is_none(),
             "an unknown table is refused, not guessed"
+        );
+    }
+
+    /// The PCNT unit counts: `esp32` has two groups of four, the `c5`/`c6`/
+    /// `h2`/`s2`/`s3` family one, and the chips that lack the block (or whose
+    /// driver is off) deliberately have no table.
+    #[test]
+    fn the_pcnt_units_follow_the_chip() {
+        assert_eq!(slot_table("esp32", "pcnt_units"), Some((0..8).collect()));
+        assert_eq!(slot_table("esp32c6", "pcnt_units"), Some((0..4).collect()));
+        assert_eq!(slot_table("esp32s3", "pcnt_units"), Some((0..4).collect()));
+        assert!(
+            slot_table("esp32c3", "pcnt_units").is_none(),
+            "esp32c3 has no PCNT block"
+        );
+        assert!(
+            slot_table("esp32p4", "pcnt_units").is_none(),
+            "esp32p4's PCNT driver is not supported"
+        );
+        assert!(
+            slot_table("esp32s31", "pcnt_units").is_none(),
+            "esp32s31 has no verified unit count yet"
         );
     }
 

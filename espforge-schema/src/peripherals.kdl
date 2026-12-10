@@ -124,6 +124,48 @@ peripheral "ledc" {
     }
 }
 
+// A pooled class whose slot is not a wire: `<pcnt>` is one silicon block whose
+// units are handed to devices, exactly like LEDC's channels, but a unit drives
+// no pin of its own -- the driver's ordinary `pin ".." direction="input"`
+// arguments claim the lines. `exclusive #true` claims the whole PCNT
+// peripheral, `slot "unit"` publishes the chip's verified unit count, and
+// `device { slot "unit" }` is the one place lowering reads the slot from.
+//
+// No `raw_type`/`raw`: an unbound `<pcnt>` is a bucket of counters, not
+// something a device can talk through. PCNT is poll-only, so the async
+// templates are the blocking ones without an `await`.
+peripheral "pcnt" {
+    format_version 2
+    provides "pcnt"
+    kind "pool"
+    exclusive #true
+    chip_gate "pcnt"
+    runtime_feature "pcnt"
+    ids "pcnt" fixed="pcnt0"
+    peripheral fixed="PCNT"
+    slot "unit" capability="pcnt" table="pcnt_units"
+    diagnostics invalid_id="E0523" invalid_pin="E0525" invalid_frequency="E0524" noun="PCNT unit"
+
+    binding {
+        style "pool"
+        whole_block_mode #true
+    }
+
+    codegen {
+        runtime "blocking" {
+            constructor #"let {handle} = esp_hal::pcnt::Pcnt::new({peripheral});"#
+            endpoint #"espforge_runtime::PcntUnit::U{bind:unit}({handle}.unit{bind:unit})"#
+        }
+        runtime "async" {
+            constructor #"let {handle} = esp_hal::pcnt::Pcnt::new({peripheral});"#
+            endpoint #"espforge_runtime::PcntUnit::U{bind:unit}({handle}.unit{bind:unit})"#
+        }
+        device {
+            slot "unit"
+        }
+    }
+}
+
 // `SPI0`/`SPI1` are the flash bus, so the family starts at `SPI2`; the chip's
 // own table is the whole answer, and an id it lacks is reported by listing the
 // ids it offers. An omitted `frequency` is the runtime's 1MHz.

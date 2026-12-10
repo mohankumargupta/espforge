@@ -52,6 +52,11 @@ adxl345-async = ["adxl345", "dep:embedded-hal-async", "espforge-runtime/embassy"
 # `pwm_led` manifest names the driver crate like every other bundled driver.
 pwm-led = []
 
+# The hardware pulse counter and quadrature encoder (`pulse_counter`,
+# `rotary_encoder`). Both types live in `espforge-runtime` beside the unit
+# enum; this feature re-exports them and brings the runtime's `pcnt` module.
+pcnt = ["espforge-runtime/pcnt"]
+
 # The WS2812 / NeoPixel strip driver. `ws2812-rmt` is the blocking wrapper and
 # brings the runtime's RMT endpoints with it; `ws2812-rmt-async` adds the async
 # wrapper and the runtime's embassy feature.

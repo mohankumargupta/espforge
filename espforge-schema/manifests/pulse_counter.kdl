@@ -1,0 +1,28 @@
+driver "pulse_counter" {
+    format_version 2
+    summary "Hardware pulse counter on a PCNT unit"
+    description "Counts edges in hardware: one PCNT unit with channel 0 fed by `pin`, incremented on every rising edge. The count is polled, not awaited, so a blocking and an embassy project share the same code."
+    category "sensor"
+
+    bus "pcnt" { }
+
+    pin "pin" direction="input"
+
+    codegen {
+        feature "pcnt"
+        runtime "blocking" {
+            type "espforge_drivers::PulseCounter"
+            constructor "espforge_drivers::PulseCounter::new({bus_device}, {pin})"
+            endpoint "espforge_runtime::PcntUnit"
+        }
+        runtime "async" {
+            awaits #false
+            type "espforge_drivers::PulseCounter"
+            constructor "espforge_drivers::PulseCounter::new({bus_device}, {pin})"
+            endpoint "espforge_runtime::PcntUnit"
+        }
+    }
+
+    example "minimal" #"<pulse_counter id="flow" bus="$pcnt0" pin="4" />"#
+    see_also "peripherals/pcnt"
+}

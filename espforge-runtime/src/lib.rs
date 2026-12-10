@@ -126,6 +126,15 @@ mod hw {
     #[cfg(feature = "rmt")]
     pub use rmt::*;
 
+    /// Hardware pulse counters ([`PcntUnit`], [`PulseCounter`],
+    /// [`RotaryEncoder`]), behind the `pcnt` feature: a project with no
+    /// `<pcnt>` never compiles `esp_hal::pcnt`, which does not exist on
+    /// `esp32c2`/`esp32c3`/`esp32c61`.
+    #[cfg(feature = "pcnt")]
+    mod pcnt;
+    #[cfg(feature = "pcnt")]
+    pub use pcnt::*;
+
     /// The Wi-Fi station driver ([`Wifi`], [`WifiConfig`], [`WifiError`]),
     /// behind the `wifi` feature: a project with no radio never compiles it.
     #[cfg(feature = "wifi")]

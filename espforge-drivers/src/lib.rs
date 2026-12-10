@@ -33,6 +33,8 @@ pub const TAGS: &[&str] = &[
     "tm1637",
     "ws2812_rmt",
     "pwm_led",
+    "pulse_counter",
+    "rotary_encoder",
 ];
 
 #[cfg(all(
@@ -93,6 +95,13 @@ pub use adxl345::*;
     feature = "pwm-led"
 ))]
 pub use espforge_runtime::PwmChannel;
+
+/// The PCNT pulse counter and quadrature encoder (`pulse_counter`,
+/// `rotary_encoder`): the unit enum and both wrappers live in
+/// `espforge-runtime`, and this re-export keeps the manifests' type paths in
+/// the driver crate like every other bundled tag.
+#[cfg(all(any(target_arch = "riscv32", target_arch = "xtensa"), feature = "pcnt"))]
+pub use espforge_runtime::{PcntUnit, PulseCounter, RotaryEncoder};
 
 pub mod ws2812;
 

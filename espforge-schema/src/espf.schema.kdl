@@ -121,7 +121,7 @@ element "options" section="espforge" {
 // -------------------------------------------------------------- peripherals
 
 section "peripherals" {
-    summary "The chip's hardware blocks you use: gpio, i2c, spi, uart, rmt, reserve"
+    summary "The chip's hardware blocks you use: gpio, i2c, spi, uart, ledc, pcnt, rmt, reserve"
     description "The chip's hardware blocks that your project uses. Each one gets an id that devices refer to with $id."
 }
 
@@ -224,6 +224,27 @@ element "ledc" section="peripherals" {
     }
     example "LED dimmer" #"<ledc id="pwm_leds" frequency="24kHz" resolution="8bit" />"#
     example "servo rail" #"<ledc id="pwm_servos" frequency="50Hz" resolution="14bit" />"#
+}
+
+element "pcnt" section="peripherals" {
+    summary "Pulse counter block"
+    description "Declares the chip's PCNT block. Each <pulse_counter> or <rotary_encoder> on `bus=\"$<id>\"` allocates one of its hardware units; the block itself builds nothing."
+    attr "id" kind="ident" required=#true {
+        help "pcnt0: the chip has one PCNT block."
+    }
+    example "minimal" #"<pcnt id="pcnt0" />"#
+    example "with a rotary encoder" #"""
+        # espforge
+          <project name="knob" />
+          <chip type="esp32c6" />
+          <runtime type="blocking" />
+        # peripherals
+          <pcnt id="pcnt0" />
+        # devices
+          <rotary_encoder id="knob" bus="$pcnt0" pin_a="4" pin_b="5" />
+        # services
+        """#
+    see_also "peripherals/ledc"
 }
 
 element "rmt" section="peripherals" {

@@ -116,6 +116,82 @@ fn a_resolution_outside_the_catalogue_choices_is_refused() {
     assert_eq!(errors[0].code, codes::PERIPHERAL_INVALID_PARAM);
 }
 
+/// `<pcnt>` is a pool whose slot is not a wire: the block claims `PCNT`, the
+/// chip's four units are published, and each device allocates one and claims
+/// its own input pins through the ordinary pin path.
+#[test]
+fn a_pcnt_block_hands_its_units_to_devices() {
+    let src = "# espforge\n\
+            \x20 <project name=\"pcnt\" />\n\
+            \x20 <chip type=\"esp32c6\" />\n\
+            \x20 <runtime type=\"blocking\" />\n\
+            # peripherals\n\
+            \x20 <pcnt id=\"pcnt0\" />\n\
+            # devices\n\
+            \x20 <pulse_counter id=\"flow\" bus=\"$pcnt0\" pin=\"4\" />\n\
+            \x20 <rotary_encoder id=\"knob\" bus=\"$pcnt0\" pin_a=\"5\" pin_b=\"6\" />\n\
+            # services\n";
+    let board = lower_on("esp32c6", src).expect("the PCNT bus lowers");
+    let buses = board.resources.buses();
+    assert_eq!(buses.len(), 1);
+    assert_eq!(buses[0].require_peripheral(), "PCNT");
+    assert_eq!(
+        buses[0].slot_spec("pcnt").expect("the unit pool").slots,
+        [0, 1, 2, 3]
+    );
+    assert_eq!(board.runtime_features(), vec!["pcnt"]);
+    let flow = board.devices[0].as_bus().expect("a bus device");
+    assert_eq!(flow.transport.require_slot("unit"), 0);
+    let knob = board.devices[1].as_bus().expect("a bus device");
+    assert_eq!(knob.transport.require_slot("unit"), 1);
+}
+
+/// The chip gate is `soc_has_pcnt`: a chip without the block is refused with
+/// the catalogue's wording, before any unit is allocated.
+#[test]
+fn a_chip_without_pcnt_is_refused() {
+    let src = "# espforge\n\
+            \x20 <project name=\"pcnt\" />\n\
+            \x20 <chip type=\"esp32c3\" />\n\
+            \x20 <runtime type=\"blocking\" />\n\
+            # peripherals\n\
+            \x20 <pcnt id=\"pcnt0\" />\n\
+            # devices\n\
+            # services\n";
+    let errors = lower_src(src).unwrap_err();
+    assert_eq!(errors[0].code, codes::PERIPHERAL_NOT_SUPPORTED);
+    assert!(
+        errors[0].labels[0]
+            .text
+            .contains("esp32c3 has no PCNT peripheral"),
+        "{:?}",
+        errors[0].labels[0].text
+    );
+}
+
+/// A fifth device on a four-unit block is refused by the slot pool, exactly
+/// like a seventh LEDC channel.
+#[test]
+fn a_fifth_pcnt_device_is_refused() {
+    let mut devices = String::new();
+    for unit in 0..5 {
+        devices.push_str(&format!(
+            "  <pulse_counter id=\"count{unit}\" bus=\"$pcnt0\" pin=\"{}\" />\n",
+            4 + unit
+        ));
+    }
+    let src = format!(
+        "# espforge\n            \x20 <project name=\"pcnt\" />\n            \x20 <chip type=\"esp32c6\" />\n            \x20 <runtime type=\"blocking\" />\n            # peripherals\n            \x20 <pcnt id=\"pcnt0\" />\n            # devices\n{devices}            # services\n"
+    );
+    let errors = lower_on("esp32c6", &src).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.code == codes::PERIPHERAL_SLOT_UNAVAILABLE),
+        "{errors:?}"
+    );
+}
+
 #[test]
 fn a_chip_without_a_verified_ledc_table_is_refused() {
     let src = "# espforge\n\
