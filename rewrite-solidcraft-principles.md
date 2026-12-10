@@ -44,15 +44,29 @@ Other facts the plan is built on:
   example's `example.toml` (`espforge/tests/golden_projects.rs`).
 - `espforge-elements` has **zero** `esp_hal` and **zero** `quote!` occurrences,
   enforced *exactly* by `espforge/tests/boundaries.rs` (not a ceiling).
-- Panic-class sites outside `#[cfg(test)]` modules: `elements` **215**,
-  `core` **49**, `emit` **33**, `schema` **4**, `espf` **1**, CLI **1** — 303.
+- Panic-class sites in **production** code, as `espforge/tests/panic_budget.rs`
+  counts them (test-only files and inline `#[cfg(test)]` excluded): `elements`
+  **45**, `emit` **26**, `schema` **5**, `espf` **1**, CLI **1**, `core` **0**,
+  `diagnostics` **0** — **78** total.
 - `--format json` does not exist anywhere in the CLI (grep: 0 hits).
 - Chips are served from `espforge-elements/src/chips.rs` (795 lines:
   `PinCaps`, `RmtCaps`, `LedcCaps`, `ChipDef`, `SlotTable` readers) and read
   by `doctor.rs`, `new.rs`, `espforge-core/src/spec.rs`, `emit/codegen/wokwi.rs`.
-- CI targets: `riscv32imc`, `riscv32imac`, `riscv32imafc` only. **No Xtensa.**
+- CI targets:   `riscv32imc`, `riscv32imac`, `riscv32imafc` only. **No Xtensa.**
   `esp32s3` compilation is already documented as out of scope in
   `generated_projects_compile.rs`.
+
+**Phase 0 gate baseline (2026-12-11)** — the numbers the new tests ratchet, so
+any drift shows up as a failing assertion rather than a stale sentence:
+
+| Measurement | Baseline | Ratcheted by |
+|---|---:|---|
+| Golden directories / files | 61 / 823 | `golden_projects.rs` (discovery) |
+| Embedded examples | 34 | `golden_projects.rs` (discovery) |
+| `esp_hal` outside `espforge-runtime` | schema 24, emit 49, elements 0 | `boundaries.rs` |
+| Production panic sites (§4) | 78 | `panic_budget.rs` |
+| `unsafe` in emitted `generated.rs`/`main.rs` | 154 | `emit_invariants.rs` (inv 1) |
+| `clone_unchecked` / `registry.peripherals` in emitted text | 154 / 238 | `emit_invariants.rs` (inv 2) |
 
 ### 1.1 What the greenfield doc proposed that is already true
 
@@ -82,7 +96,7 @@ like one. What remains is four real gaps (§2), one optional consolidation
 | Built-ins should become Rust `#[derive(Deserialize)]` contract modules | Rejected — see §3.2. There is no serde deserializer for ESPF, `espf` is a winnow line parser, and it would recreate exactly the two-doors split (`build.rs::Attrs` vs `dynamic_attrs::coerce`) that `research/19` removed |
 | Replace goldens with semantic AST assertions, "stronger guarantees" | Half true. Compile gates are stronger; per-file AST assertions are strictly **weaker** than a byte diff (they only catch what you remembered to assert). Plan keeps goldens until a coverage-proved replacement exists (§5) |
 | `cargo xtask layers/coverage/target-matrix` from commit 1 | Rejected — `just` is the runner here, `boundaries.rs` already enforces layers, and new `xtask` targets could never be CI-enforced under constraint 2 |
-| Zero `unwrap/expect/panic` in L0–L4 as a phase bullet | A 303-site project; needs a ratchet and per-crate targets, §4 |
+| Zero `unwrap/expect/panic` in L0–L4 as a phase bullet | A 78-site project (production code); needs a ratchet and per-crate targets, §4 |
 | DST for `I2cBus`/`SpiBus`/`RmtBlock`/`PcntUnit` | Impossible as stated: `esp-hal` is `[target.'cfg(riscv32|xtensa)'.dependencies]`, invisible to host builds. Only services and trait-generic code are host-testable (§7.2) |
 | Phase 1 (runtime) then Phase 4 (emitter), each ending green | Breaks §6.3: the two must land in one atomic change or the repo is red for weeks |
 
@@ -121,9 +135,12 @@ Gap B are one change with one choke point, not two projects.
 then clones its peripheral out of that reference with `clone_unchecked`, and
 `ResourceGraph` is the only thing preventing a double clone.
 
-### 2.3 Gap C — 303 panic-class sites in `L0`–`L4`
+### 2.3 Gap C — 78 panic-class sites in `L0`–`L4`
 
-Concentrated in `espforge-elements` (215), then `core` (49), `emit` (33).
+Production sites only (`espforge/tests/panic_budget.rs` is the counter; test
+code and `test_support.rs` are excluded). Concentrated in `espforge-elements`
+(45), then `emit` (26), `schema` (5); `core` is already at 0 — its 49 grep hits
+were all inline unit tests.
 The `Resource::require_pin` / `require_number` family is the paradigm case: it
 `debug_assert!`s and then `panic!`s under the comment "a missing one is an
 internal bug, not a user error". That is a true statement and still not a
@@ -356,11 +373,24 @@ Baseline table at commit 1:
 |---|---:|---:|---|
 | `espf` | 1 | 0 | C |
 | `espforge-diagnostics` | 0 | 0 | — |
-| `espforge-schema` | 4 | 0 | C |
-| `espforge-emit` | 33 | 0 | C |
-| `espforge-core` | 49 | 0 | C |
+| `espforge-schema` | 5 | 0 | C |
+| `espforge-emit` | 26 | 0 | C |
+| `espforge-core` | 0 | 0 | — |
 | `espforge/src` | 1 | 0 | C |
-| `espforge-elements` | 215 | 0 | D |
+| `espforge-elements` | 45 | 0 | D |
+
+78 sites total. The count is production-only: files under a `tests/` directory
+and `test_support.rs` are test-only by convention here (`#[cfg(test)] mod
+tests;`), and every other file is truncated at its first standalone
+`#[cfg(test)]`. `assert!`/`debug_assert!` are not counted — they are the
+invariants the plan keeps. `espforge-core` reaching zero is real, not a
+rounding: its 49 matches all live in inline unit tests, below line 265 of
+`project.rs` and its siblings.
+
+The per-function half of item 3 in Phase 0 ("no `pub fn` body calls `expect`")
+lands in Phase C, when the aggregate is zero; until then it would duplicate
+this table at function granularity to say anything new. The `-> !` half lands
+in Phase 0 because it is exact today (zero).
 
 Rules for the sweep:
 
@@ -484,11 +514,15 @@ phases per session), not calendar weeks.
 
 1. `just gates` / `just gates-slow` recipes.
 2. `espforge/tests/panic_budget.rs` with the §4 baseline table.
-3. `espforge/tests/emit_invariants.rs` skeleton with invariants 1–7 (they pass
-   today except where marked "after Phase B").
-4. `UPDATE_GOLDENS` procedure documented in `justfile` comment.
-5. Record the four counts (goldens, examples, `esp_hal` sites, panic sites) in
-   this file under "Baseline" so drift is visible.
+3. `espforge/tests/emit_invariants.rs`: invariants 1–2 as shrink-only counts
+   (154 `unsafe`, 154 `clone_unchecked`, 238 `registry.peripherals` — Phase B
+   takes all three to 0); invariants 3–7 exact: unique `STORAGE` per resource,
+   station-before-client, every factory field read, deferred-device wrapping,
+   and manifest/runtime-feature agreement.
+4. `UPDATE_GOLDENS` procedure documented in a `justfile` comment, plus a
+   `just goldens` recipe.
+5. The four counts recorded in §1 ("Phase 0 gate baseline") and in the two new
+   tests, so drift is a failing assertion rather than a stale sentence.
 
 **Gates:** 1–5 all green, no diff except new test files and `justfile`.
 **Rollback:** revert.
@@ -558,10 +592,12 @@ most likely to surface a `Send`/`Sync` problem; run gate 9 on it first.
 
 ### Phase C — Panic sweep, non-IR crates (3 sessions)
 
-`espf` (1), `schema` (4), `emit` (33), `core` (49), CLI (1) → 0, driven by the
-ratchet so each commit lowers the table. Order: `emit` before `core` (core calls
-into emit), CLI last (it owns `std::process::exit` legitimately — the rule
-applies to library crates, and the ratchet must not count a deliberate exit).
+`espf` (1), `schema` (5), `emit` (26), CLI (1) → 0, driven by the ratchet so
+each commit lowers the table. `espforge-core` is already at 0 (its matches were
+all inline tests), so this phase is shorter than the greenfield doc assumed.
+Order: `schema` templates before `emit` (the emitter renders them), CLI last (it
+owns `std::process::exit` legitimately — the rule applies to library crates, and
+the ratchet must not count a deliberate exit).
 
 **Gates:** 1–5, 7. Golden diff expected: none (no text change).
 **Rollback:** per-crate revert; ratchet table moves with it.
@@ -704,7 +740,7 @@ The rewrite changes generated text, so it changes users' `src/generated.rs`,
 | A | 2–3 | 4 | runtime config surface |
 | B | 3–4 | 8 | one atomic 61-golden change |
 | C | 3 | 11 | `core` 49 sites |
-| D | 4–6 | 17 | `elements` 215 sites + corpus |
+| D | 4–6 | 17 | `elements` 45 sites + corpus |
 | E | 2–3 | 20 | coverage proof |
 | F | 1 | 21 | decision |
 | G | 2 | 23 | JSON schema |

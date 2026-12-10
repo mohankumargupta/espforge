@@ -99,6 +99,35 @@ check-full: check-fast check-target
     cargo test --workspace
     cargo test -p espforge --test golden_projects -- --ignored
 
+# Regenerate the golden trees from the generator, then review every line that
+# moved (the plan's §5.1 rule: a phase ships its golden diff, explainable line by
+# line):
+#   just goldens
+#   git diff --stat -- espforge/tests/golden
+# `UPDATE_GOLDENS` is a plain env var: the byte compare is skipped and the trees
+# are rewritten in place.
+goldens:
+    @echo "==> [goldens] rewriting espforge/tests/golden from the generator"
+    UPDATE_GOLDENS=1 cargo test -p espforge --test golden_projects
+
+# Every gate CI can run, in the order CI runs them. `cargo test --workspace`
+# already covers `boundaries` and the byte-compare half of the goldens; the
+# dedicated invocations below are the ratchets and the generated-project build.
+gates: check-fast check-target
+    @echo "==> [gates] host suite"
+    cargo test --workspace
+    cargo test -p espforge --test panic_budget
+    cargo test -p espforge --test emit_invariants
+    cargo test -p espforge --test golden_projects -- --ignored
+
+# Gates CI cannot run: negative/archetype compiles plus the manual Xtensa check
+# (`.github/workflows` targets riscv32 only). Run at every phase close.
+gates-slow: gates
+    @echo "==> [gates-slow] negative and archetype compiles"
+    cargo test -p espforge --test compile_fail -- --ignored
+    cargo test -p espforge --test generated_projects_compile -- --ignored
+    @echo "then: check one esp32s3 generated project by hand (gate 9)"
+
 # Install the pre-push hook that runs `check-full`.
 install-hooks:
     @mkdir -p .git/hooks
