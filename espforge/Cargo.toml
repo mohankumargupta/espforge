@@ -15,6 +15,9 @@ espforge-diagnostics = { workspace = true }
 espforge-elements = { workspace = true }
 espforge_examples = { workspace = true }
 clap = { workspace = true }
+# `--format json`: the envelopes in `src/commands/json.rs` and the exit-code
+# policy that prints them.
+serde_json = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
@@ -22,7 +25,8 @@ toml = { workspace = true }
 # `emit_invariants.rs` parses emitted Rust instead of pattern-matching it, and
 # reads `diagram.json` for the Wokwi pin assertion.
 syn = { workspace = true }
-serde_json = { workspace = true }
+# `json_output.rs` recomputes a written file's digest to check the `files` list.
+sha2 = { workspace = true }
 # `panic_budget.rs` counts host panic sites over tokens, so it can skip the
 # `quote!` bodies that become target code.
 proc-macro2 = { workspace = true }

@@ -367,9 +367,24 @@ Design decisions, with their reasons:
 }
 ```
 
-Spans are byte offsets into the source text; `gen`/`check` also emit
-`"files": [{ "path": "src/generated.rs", "sha256": "…" }]` so an editor can
-diff without disk I/O.
+Spans are byte offsets into the source text. The landed shape (Phase G) differs
+from the sketch in four places, each because the model already said so:
+
+- `suggestions` is a list, not one `suggestion`: `Diagnostic::fixes` is a list,
+  and a singular field would silently drop every fix after the first. `help`
+  and `suggestions` are always present (`null` / `[]`), so a consumer reads a
+  key without a `has` check.
+- `warnings` carries the `note:` / `warning:` lines the human renderer prints.
+  A warning with a span is a diagnostic with `"severity": "warning"`, so it
+  stays in `diagnostics`; the two keys do not overlap.
+- `files` is emitted by `gen` and `build`, not by `check`: `check` writes
+  nothing, so a file list would be a prediction rather than an observation.
+- `catalog` is `examples`: the CLI has no `catalog` subcommand, and the
+  embedded-example listing is the catalogue it meant.
+
+The envelope is built in `espforge/src/commands/json.rs` and printed by the one
+exit-code policy in `failure.rs`, so a JSON run cannot leak a `❌` line into
+stdout.
 
 ---
 
@@ -844,13 +859,35 @@ is unmet: the point of §5.3 is that retirement is evidence, not tidiness.
 **Gate:** no diff, no test change. The decision itself is the deliverable.
 **Rollback:** none needed — nothing was removed.
 
-### Phase G — Machine output (2 sessions)
+### Phase G — Machine output (landed)
 
-`--format json` for `check`, `gen`, `doctor`, `catalog` per §3.5; a
-`espforge/tests/json_schema.rs` asserting shape stability against a checked-in
-snapshot of the schema (not of a project); docs updated.
+`--format json` on `check`, `gen`, `doctor` and `examples` — and on `build`,
+because `build` flattens `gen`'s flags and a flag that parses but does nothing
+would be worse than one that works. One envelope per command, `schema: 1`,
+built in `espforge/src/commands/json.rs` and printed by `failure::exit_code`.
+The failure policy changed shape to make that safe: a failure is *reported*,
+not *printed*, where it happens (`Failure::User(String)` and
+`Failure::Diagnostics(..)` instead of a `❌` at the throw site), so the same
+value renders as a snippet or an envelope and a JSON run never mixes a `❌`
+line into stdout.
 
-**Gates:** 1–5, plus a CLI transcript test per command with `--format json`.
+Four shape decisions are recorded in §3.5: `suggestions` plural, `warnings` =
+the note lines, `files` on `gen`/`build` only, `catalog` meaning `examples`.
+The project identity (`name`, `chip`, `runtime`) is the settings validation
+actually used, not a re-parse of the source: `espforge-core` grew `Summary`,
+`WrittenFile` and `CheckReport` for it, and `Written` now carries every written
+file with the SHA-256 of the bytes it wrote rather than a re-read of the
+directory.
+
+**Gates:** 1–4 and 7 green (`cargo test --workspace`; the two new suites are 13
+tests: `json_output.rs` runs the real binary for `check` pass/fail, `gen` (each
+digest recomputed from disk and the listed set compared with a walk of the
+output), `examples`, `doctor` (the envelope's `ok` against the exit code) and
+`build`'s early failure, which needs no cargo; `json_schema.rs` validates every
+envelope against the checked-in `tests/fixtures/json/schema-1.json`). No emitted
+byte changed, so gate 5 was not rerun. Gate 9 still unrun.
+**Rollback:** revert; the flags, `commands/json.rs`, the failure rewrite and the
+two test files are the whole diff.
 
 ### Phase H — Chip catalogue as data (value-gated, 2–3 sessions)
 
@@ -939,8 +976,9 @@ The rewrite changes generated text, so it changes users' `src/generated.rs`,
 - [ ] Phase F (goldens retired): **deferred at `701071a`** — §5.3(1), (2) and
       (4) hold, (3) is a release-cycle soak the suite has not yet shipped in.
       Re-check after the tag following `v0.9.5`.
-- [ ] `check`, `gen`, `doctor`, `catalog` accept `--format json` with a stable,
-      snapshot-tested schema (§3.5).
+- [x] `check`, `gen`, `build`, `doctor`, `examples` accept `--format json` with
+      a schema pinned by `espforge/tests/fixtures/json/schema-1.json` (Phase G;
+      the plan's `catalog` is the CLI's `examples`).
 - [ ] `espforge check --compat` exists and the CHANGELOG documents per-phase
       regeneration.
 - [ ] `AGENTS.md` constraints intact: no version bump, no workflow edit.

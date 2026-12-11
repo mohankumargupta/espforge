@@ -23,6 +23,7 @@ use espforge_examples::{
 };
 
 use super::failure::{Failure, exit_code, user};
+use super::json::Format;
 
 /// The chip a scaffold gets when the example names none.
 const DEFAULT_CHIP: &str = "esp32c3";
@@ -58,7 +59,7 @@ impl NewArgs {
 }
 
 pub fn run(args: NewArgs) -> ExitCode {
-    exit_code(execute(&args))
+    exit_code("new", Format::Human, execute(&args).map(|()| None))
 }
 
 /// The only entry: flags when all three were given, the terminal otherwise.
@@ -409,7 +410,7 @@ mod tests {
         let dir = scratch.path().join("typo");
         assert!(matches!(
             execute(&flags("blinkk", "esp32c3", &dir)),
-            Err(Failure::User)
+            Err(Failure::User(_))
         ));
         assert!(!dir.exists(), "nothing may be written");
     }
@@ -420,7 +421,7 @@ mod tests {
         let dir = scratch.path().join("bad-chip");
         assert!(matches!(
             execute(&flags("blink", "esp99", &dir)),
-            Err(Failure::User)
+            Err(Failure::User(_))
         ));
         assert!(!dir.exists(), "nothing may be written");
     }
@@ -500,7 +501,7 @@ mod tests {
         let dir = scratch.path().join("bad-chip");
         assert!(matches!(
             scaffold("blink", Some("esp99"), &dir),
-            Err(Failure::User)
+            Err(Failure::User(_))
         ));
         assert!(!dir.exists(), "nothing may be written");
     }
@@ -511,7 +512,7 @@ mod tests {
         let dir = scratch.path().join("p4-app");
         assert!(matches!(
             scaffold("blink", Some(chips::NOT_YET_SUPPORTED[0]), &dir),
-            Err(Failure::User)
+            Err(Failure::User(_))
         ));
         assert!(!dir.exists(), "nothing may be written");
     }
@@ -544,7 +545,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("keep.txt"), "mine").unwrap();
 
-        assert!(matches!(scaffold("blink", None, &dir), Err(Failure::User)));
+        assert!(matches!(
+            scaffold("blink", None, &dir),
+            Err(Failure::User(_))
+        ));
         assert!(!dir.join("blink.espf").exists(), "nothing may be written");
     }
 
@@ -552,7 +556,10 @@ mod tests {
     fn an_unknown_example_is_a_user_error() {
         let scratch = tempfile::tempdir().unwrap();
         let dir = scratch.path().join("typo");
-        assert!(matches!(scaffold("blinkk", None, &dir), Err(Failure::User)));
+        assert!(matches!(
+            scaffold("blinkk", None, &dir),
+            Err(Failure::User(_))
+        ));
         assert!(!dir.exists());
     }
 

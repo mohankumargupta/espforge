@@ -6,5 +6,6 @@ pub mod driver;
 pub mod examples;
 pub mod failure;
 pub mod generate;
+pub mod json;
 pub mod new;
 pub mod report;

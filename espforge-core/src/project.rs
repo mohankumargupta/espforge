@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use espforge_diagnostics::Diagnostic;
+use espforge_elements::Meta;
 use espforge_emit::OverlayFile;
 use espforge_emit::codegen::overlay::OverlayError;
 use espforge_emit::project::{ChipError, OverlayFileError};
@@ -50,10 +51,59 @@ impl From<Invalid> for ProjectError {
     }
 }
 
+/// Who a project is, in the machine format's terms.
+///
+/// The binary reports this instead of re-reading `# espforge` from the source:
+/// the settings here are the ones validation actually used, after overrides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    /// The `<project name="...">` spelling, not the crate form.
+    pub name: String,
+    pub chip: String,
+    /// `blocking` or `embassy`.
+    pub runtime: String,
+}
+
+impl Summary {
+    fn of(meta: &Meta) -> Self {
+        Self {
+            name: meta.name.clone(),
+            chip: meta.chip.clone(),
+            runtime: meta.runtime.as_str().to_string(),
+        }
+    }
+}
+
+/// One file a generation wrote: its path relative to `out`, and its digest.
+///
+/// The digest lets an editor compare the project it holds against the one the
+/// generation would write, without reading the output directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenFile {
+    /// Relative path, `/`-separated (`src/generated.rs`).
+    pub path: String,
+    /// Lowercase hex SHA-256 of the bytes written.
+    pub sha256: String,
+}
+
+impl WrittenFile {
+    fn of(path: impl Into<String>, bytes: &[u8]) -> Self {
+        use sha2::{Digest, Sha256};
+
+        let digest = Sha256::digest(bytes);
+        let sha256 = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        Self {
+            path: path.into(),
+            sha256,
+        }
+    }
+}
+
 /// What a successful write produced, for the caller's summary.
 #[derive(Debug)]
 pub struct Written {
     pub crate_name: String,
+    pub summary: Summary,
     /// `note: ...` lines for flags that changed something.
     pub notes: Vec<String>,
     /// `tag -> manifest path` for every project driver the run used.
@@ -61,6 +111,16 @@ pub struct Written {
     /// Reported by `gen` so a loaded driver is never invisible, and empty for
     /// a project that only uses bundled drivers.
     pub drivers: Vec<String>,
+    /// Every file the generation wrote, in write order.
+    pub files: Vec<WrittenFile>,
+}
+
+/// What a successful `check` learned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckReport {
+    pub summary: Summary,
+    /// `note: ...` and `warning: ...` lines the check produced.
+    pub notes: Vec<String>,
 }
 
 /// Generate `source`'s project under `out`, with no flag overrides and the
@@ -158,7 +218,7 @@ fn verify_lock(out: &Path, used: &[UsedDriver]) -> Result<(), ProjectError> {
 /// the next `gen`. Only the write side is skipped.
 ///
 /// Pure apart from reading the user's directory.
-pub fn check(source: &Source, overrides: &Overrides) -> Result<Vec<String>, ProjectError> {
+pub fn check(source: &Source, overrides: &Overrides) -> Result<CheckReport, ProjectError> {
     let manifests = drivers::collect(source, &overrides.driver_dirs).map_err(ProjectError::User)?;
     let checked = pipeline::validate_source(source, overrides, &manifests.sources())?;
     let used = drivers::used(checked.session.schema(), &manifests, &checked.board);
@@ -188,6 +248,7 @@ pub fn check(source: &Source, overrides: &Overrides) -> Result<Vec<String>, Proj
         &overlay,
     )
     .map_err(overlay_error)?;
+    let summary = Summary::of(&checked.meta);
     let mut notes = checked.notes;
     notes.extend(manifests.warnings);
     notes.extend(
@@ -196,7 +257,7 @@ pub fn check(source: &Source, overrides: &Overrides) -> Result<Vec<String>, Proj
             .iter()
             .map(|warning| format!("warning: {warning}")),
     );
-    Ok(notes)
+    Ok(CheckReport { summary, notes })
 }
 
 /// The overlay files pair a generation would read, owned so `check` and
@@ -234,12 +295,29 @@ pub fn write_checked(
 
     // The user's app logic is copied verbatim on every build.
     std::fs::create_dir_all(out.join("src"))?;
-    std::fs::write(out.join("src").join("app.rs"), app)?;
+    std::fs::write(out.join("src").join("app.rs"), &app)?;
 
     // Keep the ESPF source that produced this build in the output, so the
     // generated project always carries the exact document it came from.
     std::fs::create_dir_all(out.join(".espforge"))?;
     std::fs::write(out.join(".espforge").join("source.espf.txt"), &source.text)?;
+
+    let mut files: Vec<WrittenFile> = generated
+        .artifacts
+        .iter()
+        .map(|artifact| WrittenFile::of(&artifact.path, artifact.content.as_bytes()))
+        .collect();
+    files.extend(
+        generated
+            .assets
+            .iter()
+            .map(|asset| WrittenFile::of(&asset.path, &asset.bytes)),
+    );
+    files.push(WrittenFile::of("src/app.rs", &app));
+    files.push(WrittenFile::of(
+        ".espforge/source.espf.txt",
+        source.text.as_bytes(),
+    ));
 
     let mut notes = checked.notes.clone();
     notes.extend(
@@ -250,8 +328,10 @@ pub fn write_checked(
     );
     Ok(Written {
         crate_name: checked.meta.crate_name(),
+        summary: Summary::of(&checked.meta),
         notes,
         drivers: Vec::new(),
+        files,
     })
 }
 
@@ -404,8 +484,16 @@ mod tests {
     #[test]
     fn check_accepts_a_good_project_and_rejects_a_missing_app() {
         let source = resolve_source(None, Some("01.Basics/helloworld"), Path::new(".")).unwrap();
-        let notes = check(&source, &Overrides::default()).unwrap();
-        assert!(notes.is_empty(), "{notes:?}");
+        let report = check(&source, &Overrides::default()).unwrap();
+        assert!(report.notes.is_empty(), "{:?}", report.notes);
+        assert_eq!(
+            report.summary,
+            Summary {
+                name: "hello_world".into(),
+                chip: "esp32c3".into(),
+                runtime: "blocking".into(),
+            }
+        );
 
         // The same spec on disk, with no app logic beside it.
         let dir = tempfile::tempdir().unwrap();

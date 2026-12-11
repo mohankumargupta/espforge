@@ -27,7 +27,7 @@ enum Commands {
     /// List the embedded examples, grouped by category.
     #[command(
         name = "examples",
-        after_help = "Examples:\n  espforge examples\n  espforge examples --list"
+        after_help = "Examples:\n  espforge examples\n  espforge examples --list\n  espforge examples --format json"
     )]
     Examples(commands::examples::ExamplesArgs),
 
@@ -50,7 +50,7 @@ enum Commands {
     /// generate a crate: `espforge build` verifies the generated project.
     #[command(
         name = "check",
-        after_help = "Examples:\n  espforge check\n  espforge check blink\n  espforge check --example blink --chip esp32s3"
+        after_help = "Examples:\n  espforge check\n  espforge check blink\n  espforge check --example blink --chip esp32s3\n  espforge check --format json"
     )]
     Check(commands::check::CheckArgs),
 
@@ -59,7 +59,7 @@ enum Commands {
     /// Flags override the file; a `note:` says when one changes something.
     #[command(
         name = "gen",
-        after_help = "Examples:\n  espforge gen\n  espforge gen hello.espf --chip esp32s3 --option alloc=false\n  espforge gen --example blink --out /tmp/hw"
+        after_help = "Examples:\n  espforge gen\n  espforge gen hello.espf --chip esp32s3 --option alloc=false\n  espforge gen --example blink --out /tmp/hw\n  espforge gen --example blink --out /tmp/hw --format json"
     )]
     Gen(commands::generate::GenArgs),
 
@@ -81,8 +81,11 @@ enum Commands {
     Driver(commands::driver::DriverArgs),
 
     /// Check environment and toolchain readiness for ESP32 development.
-    #[command(name = "doctor", after_help = "Example:\n  espforge doctor")]
-    Doctor,
+    #[command(
+        name = "doctor",
+        after_help = "Examples:\n  espforge doctor\n  espforge doctor --format json"
+    )]
+    Doctor(commands::doctor::DoctorArgs),
 }
 
 fn main() -> ExitCode {
@@ -93,7 +96,7 @@ fn main() -> ExitCode {
         Some(Commands::Gen(args)) => commands::generate::run(args),
         Some(Commands::Build(args)) => commands::build::run(args),
         Some(Commands::Driver(args)) => commands::driver::run(args),
-        Some(Commands::Doctor) => commands::doctor::run(),
+        Some(Commands::Doctor(args)) => commands::doctor::run(args),
         // No subcommand given: show help instead of erroring. The only way
         // `print_help` fails is a closed stdout, which is the shell's problem,
         // not a reason to panic.

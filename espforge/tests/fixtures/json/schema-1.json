@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "espforge --format json, schema 1",
+  "$defs": {
+    "span": {
+      "type": "object",
+      "required": ["start", "end"],
+      "properties": {
+        "start": { "type": "integer" },
+        "end": { "type": "integer" }
+      },
+      "additionalProperties": false
+    },
+    "label": {
+      "type": "object",
+      "required": ["span", "message"],
+      "properties": {
+        "span": { "$ref": "#/$defs/span" },
+        "message": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "edit": {
+      "type": "object",
+      "required": ["span", "text"],
+      "properties": {
+        "span": { "$ref": "#/$defs/span" },
+        "text": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "suggestion": {
+      "type": "object",
+      "required": ["title", "edits"],
+      "properties": {
+        "title": { "type": "string" },
+        "edits": { "type": "array", "items": { "$ref": "#/$defs/edit" } }
+      },
+      "additionalProperties": false
+    },
+    "diagnostic": {
+      "type": "object",
+      "required": ["code", "severity", "message", "labels", "help", "suggestions"],
+      "properties": {
+        "code": { "type": "string" },
+        "severity": { "enum": ["error", "warning", "note"] },
+        "message": { "type": "string" },
+        "labels": { "type": "array", "items": { "$ref": "#/$defs/label" } },
+        "help": { "type": ["string", "null"] },
+        "suggestions": { "type": "array", "items": { "$ref": "#/$defs/suggestion" } }
+      },
+      "additionalProperties": false
+    },
+    "project": {
+      "type": "object",
+      "required": ["name", "chip", "runtime"],
+      "properties": {
+        "name": { "type": "string" },
+        "chip": { "type": "string" },
+        "runtime": { "enum": ["blocking", "embassy"] }
+      },
+      "additionalProperties": false
+    },
+    "file": {
+      "type": "object",
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "type": "string" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      },
+      "additionalProperties": false
+    },
+    "example": {
+      "type": "object",
+      "required": ["key", "category", "name", "title"],
+      "properties": {
+        "key": { "type": "string" },
+        "category": { "type": "string" },
+        "name": { "type": "string" },
+        "title": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "doctor_check": {
+      "type": "object",
+      "required": ["name", "status", "version", "note"],
+      "properties": {
+        "name": { "type": "string" },
+        "status": { "enum": ["ok", "warning", "missing"] },
+        "version": { "type": ["string", "null"] },
+        "note": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "chip_row": {
+      "type": "object",
+      "required": ["name", "arch", "ready", "reason"],
+      "properties": {
+        "name": { "type": "string" },
+        "arch": { "enum": ["xtensa", "riscv"] },
+        "ready": { "type": "boolean" },
+        "reason": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+
+    "check": {
+      "type": "object",
+      "required": ["schema", "command", "ok", "project", "diagnostics", "warnings"],
+      "properties": {
+        "schema": { "const": 1 },
+        "command": { "const": "check" },
+        "ok": { "const": true },
+        "project": { "$ref": "#/$defs/project" },
+        "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } },
+        "warnings": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "check_failed": {
+      "type": "object",
+      "required": ["schema", "command", "ok", "diagnostics"],
+      "properties": {
+        "schema": { "const": 1 },
+        "command": { "const": "check" },
+        "ok": { "const": false },
+        "diagnostics": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/diagnostic" } }
+      },
+      "additionalProperties": false
+    },
+    "gen": {
+      "type": "object",
+      "required": ["schema", "command", "ok", "project", "warnings", "files"],
+      "properties": {
+        "schema": { "const": 1 },
+        "command": { "const": "gen" },
+        "ok": { "const": true },
+        "project": { "$ref": "#/$defs/project" },
+        "warnings": { "type": "array", "items": { "type": "string" } },
+        "files": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/file" } }
+      },
+      "additionalProperties": false
+    },
+    "build": {
+      "type": "object",
+      "required": ["schema", "command", "ok", "project", "warnings", "files", "build"],
+      "properties": {
+        "schema": { "const": 1 },
+        "command": { "const": "build" },
+        "ok": { "const": true },
+        "project": { "$ref": "#/$defs/project" },
+        "warnings": { "type": "array", "items": { "type": "string" } },
+        "files": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/file" } },
+        "build": { "const": "ok" }
+      },
+      "additionalProperties": false
+    },
+    "examples": {
+      "type": "object",
+      "required": ["schema", "command", "ok", "examples"],
+      "properties": {
+        "schema": { "const": 1 },
+        "command": { "const": "examples" },
+        "ok": { "const": true },
+        "examples": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/example" } }
+      },
+      "additionalProperties": false
+    },
+    "doctor": {
+      "type": "object",
+      "required": ["schema", "command", "ok", "checks", "chips"],
+      "properties": {
+        "schema": { "const": 1 },
+        "command": { "const": "doctor" },
+        "ok": { "type": "boolean" },
+        "checks": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/doctor_check" } },
+        "chips": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/chip_row" } }
+      },
+      "additionalProperties": false
+    },
+    "failure": {
+      "type": "object",
+      "required": ["schema", "command", "ok", "error"],
+      "properties": {
+        "schema": { "const": 1 },
+        "command": { "type": "string" },
+        "ok": { "const": false },
+        "error": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "cancelled": {
+      "type": "object",
+      "required": ["schema", "command", "ok", "cancelled"],
+      "properties": {
+        "schema": { "const": 1 },
+        "command": { "type": "string" },
+        "ok": { "const": true },
+        "cancelled": { "const": true }
+      },
+      "additionalProperties": false
+    }
+  }
+}

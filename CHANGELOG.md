@@ -2,6 +2,14 @@
 
 ## 0.9.5 (unreleased)
 
+### Added
+
+- `--format json` on `check`, `gen`, `build`, `doctor` and `examples`. One
+  versioned envelope (`schema: 1`) on stdout, with the project identity, the
+  located `diagnostics` (byte spans, labels, suggestions), and — for `gen` and
+  `build` — every written file's path and SHA-256. The exit code is unchanged,
+  and the shape is pinned by `espforge/tests/fixtures/json/schema-1.json`.
+
 ### Breaking
 
 - v1 driver manifests no longer load. An `element` file that carries

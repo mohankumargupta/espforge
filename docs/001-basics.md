@@ -411,6 +411,34 @@ source of truth, but flags override it for one run — `--chip`, `--runtime`,
 is printed when an override changes something. `--example` replaces the spec
 argument with a bundled example.
 
+### 6.1 Scripted output
+
+`check`, `gen`, `build`, `doctor` and `examples` take `--format json` and write
+one envelope to stdout instead of the terminal report:
+
+```sh
+espforge check --example blink --format json
+espforge gen --example blink --out /tmp/blink --format json | jq '.files[].path'
+```
+
+The exit code is unchanged (0 success, 1 the input is at fault, 2 espforge or
+the OS), so a script can branch on the status and still read the details. The
+envelope is `{ "schema": 1, "command": …, "ok": … }` plus:
+
+| Key | On | What it is |
+|---|---|---|
+| `project` | `check`, `gen`, `build` | `name`, `chip`, `runtime` after overrides |
+| `diagnostics` | `check`, `gen` | `code`, `severity`, `message`, `labels` (each with a byte `span`), `help`, `suggestions` |
+| `warnings` | `check`, `gen`, `build` | the `note:` / `warning:` lines, as strings |
+| `files` | `gen`, `build` | `path` and SHA-256 of every written file |
+| `checks`, `chips` | `doctor` | the environment checks and the per-chip readiness rows |
+| `examples` | `examples` | `key`, `category`, `name`, `title` |
+| `error` | any failure | the one line a human would have seen |
+
+A failing run carries `"ok": false` and either `diagnostics` (located) or
+`error` (one line). The shape is versioned and pinned by
+[`espforge/tests/fixtures/json/schema-1.json`](../espforge/tests/fixtures/json/schema-1.json).
+
 Everything generated is ordinary Cargo:
 
 ```text

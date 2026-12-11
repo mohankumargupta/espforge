@@ -34,6 +34,16 @@ pub enum Runtime {
     Embassy,
 }
 
+impl Runtime {
+    /// The spelling `<runtime type="...">` and the machine format use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Runtime::Blocking => "blocking",
+            Runtime::Embassy => "embassy",
+        }
+    }
+}
+
 /// How one bus is driven: esp-hal `Blocking` or `Async`.
 ///
 /// The scheduler and the bus mode are different decisions. A project may be

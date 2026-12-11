@@ -203,6 +203,35 @@ table below is what `espforge examples` lists:
 | `06.Displays` | `ili9341`, `ssd1306`, `ssd1306_async`, `ssd1306_wifi` |
 
 
+## Machine-readable output
+
+`check`, `gen`, `build`, `doctor` and `examples` take `--format json` and write
+one envelope to stdout, so an editor or a script reads a result without parsing
+the terminal report:
+
+```sh
+espforge check --example blink --format json
+```
+
+```json
+{
+  "schema": 1,
+  "command": "check",
+  "ok": true,
+  "project": { "name": "blink", "chip": "esp32c3", "runtime": "blocking" },
+  "diagnostics": [],
+  "warnings": []
+}
+```
+
+The exit code is unchanged (1 user, 2 internal). A failing run keeps
+`"ok": false` and carries `diagnostics` — `code`, `severity`, `message`,
+`labels` (each with a byte `span`) and `suggestions` — or a one-line `error`.
+`gen` and `build` add `files`: every written path with its SHA-256. The shape is
+pinned by
+[espforge/tests/fixtures/json/schema-1.json](espforge/tests/fixtures/json/schema-1.json);
+adding a key is compatible, renaming one bumps `schema`.
+
 ## License
 
 MIT
