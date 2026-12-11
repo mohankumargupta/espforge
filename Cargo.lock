@@ -1493,6 +1493,7 @@ dependencies = [
  "espforge-diagnostics",
  "espforge-elements",
  "espforge_examples",
+ "proc-macro2",
  "tempfile",
  "toml",
 ]
@@ -1556,6 +1557,7 @@ dependencies = [
  "anyhow",
  "esp-metadata-generated",
  "espf",
+ "espforge-diagnostics",
  "espforge-elements",
  "espforge-schema",
  "espforge_examples",

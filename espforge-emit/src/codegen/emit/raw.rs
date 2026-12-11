@@ -67,10 +67,10 @@ fn emit_uart(cx: &mut EmitCx, board: &Board, resource: &Resource) {
     let tx = gpio(cx, resource.require_pin("tx").pin().0);
     let rx = gpio(cx, resource.require_pin("rx").pin().0);
     let baud = int(resource.require_number("baud"));
-    let framing = resource
-        .framing()
-        .copied()
-        .expect("a uart resource records its framing");
+    let Some(framing) = resource.framing().copied() else {
+        cx.bug(format!("`<{}>` records no UART framing", resource.class()));
+        return;
+    };
     let parity = parity(framing.parity);
     let stop_bits = stop_bits(framing.stop_bits);
     let runtime = runtime_type(board.meta.runtime);

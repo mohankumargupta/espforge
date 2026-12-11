@@ -94,13 +94,13 @@ fn main() -> ExitCode {
         Some(Commands::Build(args)) => commands::build::run(args),
         Some(Commands::Driver(args)) => commands::driver::run(args),
         Some(Commands::Doctor) => commands::doctor::run(),
-        // No subcommand given: show help instead of erroring.
-        None => {
-            Cli::command()
-                .print_help()
-                .expect("rendering help should not fail");
-            ExitCode::SUCCESS
-        }
+        // No subcommand given: show help instead of erroring. The only way
+        // `print_help` fails is a closed stdout, which is the shell's problem,
+        // not a reason to panic.
+        None => match Cli::command().print_help() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
     }
 }
 

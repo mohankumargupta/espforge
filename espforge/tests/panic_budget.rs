@@ -11,6 +11,12 @@
 //! (`#[cfg(test)] mod tests;`), and each remaining file is truncated at its
 //! first standalone `#[cfg(test)]` line, so inline unit tests do not pay rent.
 //!
+//! The count is taken over tokens, not lines, for two reasons. A `quote! { … }`
+//! body is *target* code — it becomes the generated project's `generated.rs` or
+//! `build.rs` — so an `expect` there is not a way this host crate can abort, and
+//! the walk skips those bodies. And a token cannot be fooled by a doc comment or
+//! a string literal that merely mentions `unwrap()`.
+//!
 //! `assert!`/`debug_assert!` are deliberately not counted: those are the
 //! invariants the rewrite keeps. The counted classes are the ones that turn a
 //! user's bad input, or our own bug, into an abort with no `Diagnostic`:
@@ -24,28 +30,19 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+
 /// `(crate directory, production panic sites)`. Shrink-only. Targets per phase
-/// are in `rewrite-solidcraft-principles.md` §4: C takes everything but
+/// are in `rewrite-solidcraft-principles.md` §4: C took every crate but
 /// `espforge-elements`, D takes that one.
 const BUDGET: [(&str, usize); 7] = [
-    ("espf", 1),
+    ("espf", 0),
     ("espforge-diagnostics", 0),
-    ("espforge-schema", 5),
+    ("espforge-schema", 0),
     ("espforge-elements", 45),
     ("espforge-core", 0),
-    // 26 + the two `shared_*` template renders Phase B added (an internal bug
-    // there is a panic until Phase C turns it into `E13xx`).
-    ("espforge-emit", 28),
-    ("espforge", 1),
-];
-
-const SITES: [&str; 6] = [
-    "unwrap()",
-    ".expect(",
-    "panic!(",
-    "unreachable!",
-    "todo!",
-    "unimplemented!",
+    ("espforge-emit", 0),
+    ("espforge", 0),
 ];
 
 fn workspace_root() -> PathBuf {
@@ -64,6 +61,71 @@ fn production_text(path: &Path) -> String {
         Some(at) => text[..at].to_string(),
         None => text,
     }
+}
+
+/// The counted sites in one file's production half.
+///
+/// A file that does not tokenise is a broken source file, and the test says so
+/// with its path rather than guessing at a count.
+fn production_sites(path: &Path, text: &str) -> usize {
+    let stream: TokenStream = text
+        .parse()
+        .unwrap_or_else(|error| panic!("{} is not a token stream: {error}", path.display()));
+    count(&stream.into_iter().collect::<Vec<_>>())
+}
+
+/// Count the sites in one token slice, skipping `quote!` bodies.
+fn count(tokens: &[TokenTree]) -> usize {
+    let mut total = 0;
+    let mut index = 0;
+    while index < tokens.len() {
+        if is_quote(tokens, index) {
+            // Skip `quote`, `!` and the group: they are target code.
+            index += 3;
+            continue;
+        }
+        match &tokens[index] {
+            TokenTree::Group(group) => {
+                total += count(&group.stream().into_iter().collect::<Vec<_>>());
+            }
+            TokenTree::Punct(punct) if punct.as_char() == '.' => {
+                // `.unwrap()` / `.expect(…)`: a method call with a
+                // parenthesised argument list.
+                if let (Some(TokenTree::Ident(method)), Some(TokenTree::Group(args))) =
+                    (tokens.get(index + 1), tokens.get(index + 2))
+                    && args.delimiter() == Delimiter::Parenthesis
+                    && matches!(method.to_string().as_str(), "unwrap" | "expect")
+                {
+                    total += 1;
+                }
+            }
+            TokenTree::Ident(name) => {
+                // `panic!`, `unreachable!`, `todo!`, `unimplemented!`.
+                if matches!(
+                    name.to_string().as_str(),
+                    "panic" | "unreachable" | "todo" | "unimplemented"
+                ) && matches!(
+                    tokens.get(index + 1),
+                    Some(TokenTree::Punct(punct)) if punct.as_char() == '!'
+                ) {
+                    total += 1;
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    total
+}
+
+/// `quote! { … }` (also `quote::quote!`) and the group it takes.
+fn is_quote(tokens: &[TokenTree], index: usize) -> bool {
+    matches!(tokens.get(index), Some(TokenTree::Ident(name)) if name.to_string() == "quote")
+        && matches!(
+            tokens.get(index + 1),
+            Some(TokenTree::Punct(punct)) if punct.as_char() == '!'
+        )
+        && matches!(tokens.get(index + 2), Some(TokenTree::Group(_)))
 }
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -94,10 +156,7 @@ fn sites_by_file(crate_dir: &Path) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
     for file in files {
         let text = production_text(&file);
-        let sites = text
-            .lines()
-            .filter(|line| SITES.iter().any(|site| line.contains(site)))
-            .count();
+        let sites = production_sites(&file, &text);
         if sites > 0 {
             let relative = file
                 .strip_prefix(crate_dir)
@@ -144,10 +203,11 @@ fn production_panic_sites_match_the_budget() {
 
 /// A `pub fn` that promises never to return is a panic with a nicer type.
 ///
-/// The rest of §4's per-function check (no `.expect` inside a `pub fn` body) is
-/// deferred to Phase C, when the aggregate budget above is zero: until then it
-/// would have to duplicate the whole table at function granularity to say
-/// anything the aggregate does not.
+/// §4's other per-function check (no `.expect` inside a `pub fn` body) is
+/// subsumed while the aggregate above is zero, which it now is for every crate
+/// but `espforge-elements`: no function can hide a site the table does not
+/// already count. It becomes meaningful with Phase D, when that last aggregate
+/// reaches zero.
 #[test]
 fn no_public_function_promises_to_never_return() {
     let root = workspace_root();

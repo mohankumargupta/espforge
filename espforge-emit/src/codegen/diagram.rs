@@ -13,11 +13,13 @@ use super::wokwi;
 
 /// The emitted `diagram.json`.
 pub fn build(chip: &Chip) -> Result<String> {
+    let board = wokwi::board(&chip.name)
+        .ok_or_else(|| anyhow::anyhow!("`{}` has no Wokwi board", chip.name))?;
     let diagram = Diagram {
         version: 1,
         editor: "wokwi",
         parts: vec![Part {
-            kind: wokwi::board(&chip.name).to_string(),
+            kind: board.to_string(),
             id: "esp".to_string(),
             top: 0.59,
             left: 0.67,

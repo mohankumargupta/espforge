@@ -97,7 +97,11 @@ fn resolve_token(
     custom_chip: Option<&str>,
 ) -> Result<String> {
     match token {
-        "board" => return Ok(wokwi::board(&board_chip.name).to_string()),
+        "board" => {
+            return wokwi::board(&board_chip.name)
+                .map(str::to_string)
+                .ok_or_else(|| anyhow::anyhow!("`{}` has no Wokwi board", board_chip.name));
+        }
         "serialMonitor" => return Ok(wokwi::SERIAL_MONITOR.to_string()),
         "chip" => {
             return custom_chip

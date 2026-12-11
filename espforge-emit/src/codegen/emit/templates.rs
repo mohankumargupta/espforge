@@ -14,7 +14,10 @@ use proc_macro2::TokenStream;
 /// Render `template` against `resource`.
 ///
 /// `None` means a hole the template names is not available, so the caller
-/// should try its next template (or emit no handle at all).
+/// should try its next template (or emit no handle at all). The filled text
+/// failing to parse is the same answer: that spelling does not apply. Every
+/// template is `syn`-checked at load, so the fallback never hides a malformed
+/// catalogue in practice, while emission still never aborts on one.
 pub(crate) fn render(
     resource: &Resource,
     binding: Option<&ResourceBinding>,
@@ -22,9 +25,7 @@ pub(crate) fn render(
     claims: &mut BTreeSet<String>,
 ) -> Option<TokenStream> {
     let text = fill(template, &mut |hole| value(resource, binding, hole, claims))?;
-    Some(text.parse::<TokenStream>().unwrap_or_else(|error| {
-        panic!("`{template}` does not parse as Rust after filling its holes: {error}")
-    }))
+    text.parse::<TokenStream>().ok()
 }
 
 /// The value one hole names.

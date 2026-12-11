@@ -638,10 +638,11 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
                 None => dependencies.push(dependency.clone()),
             }
         }
-        let first = built
-            .first()
-            .cloned()
-            .expect("a multi-transport driver declares at least two transports");
+        // Every transport above either pushed a recipe or returned with a
+        // diagnostic already recorded, so `built` is never empty here.
+        let Some(first) = built.first().cloned() else {
+            return;
+        };
         (first, built)
     };
 
@@ -2437,11 +2438,10 @@ fn build_recipe(
         }
     }
 
-    let primary = codegen
-        .blocking
-        .as_ref()
-        .or(codegen.asynchronous.as_ref())
-        .expect("one runtime is present");
+    // `build_recipe` refused a codegen block with no runtime above.
+    let Some(primary) = codegen.blocking.as_ref().or(codegen.asynchronous.as_ref()) else {
+        return None;
+    };
     let (ty, ty_span) = primary.ty.clone()?;
     let (constructor, ctor_span) = primary.constructor.clone()?;
 
@@ -2652,7 +2652,8 @@ fn build_recipe(
                 },
             )
         }
-        (None, None) => unreachable!("checked above"),
+        // Refused at the top of `build_recipe`, with a diagnostic.
+        (None, None) => return None,
     };
     async_mode.steps = async_steps;
 

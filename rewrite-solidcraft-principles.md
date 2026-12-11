@@ -335,9 +335,12 @@ Design decisions, with their reasons:
   `E01xx` syntax, `E02xx` project/core, `E03xx` options/attrs,
   `E05xx` peripherals/chips, `E07xx` conflicts, `E08xx` services/TLS,
   `E09xx` devices, `E12xx` substitutions, **`E13xx` internal (new)**.
-- `EmitError::Internal` becomes `E1301` ("espforge bug: <what>; please report"),
-  carrying the source span of the element that provoked it. This is how Gap C
-  removes panics without inventing user errors for internal bugs.
+- `E1301` (`codes::INTERNAL`, "espforge bug: <what>; please report") is the
+  one internal-bug code. Emission records what the catalogue and the lowered
+  board disagreed about, names the class or element, and `generate` refuses to
+  print. It carries no source span yet — the lowered board drops them — so the
+  message names the part instead. This is how Gap C removes panics without
+  inventing user errors for internal bugs.
 - `--format json` on `check`, `gen`, `doctor`, `catalog`; schema versioned:
 
 ```json
@@ -397,18 +400,28 @@ Baseline table at commit 1:
 | `espforge/src` | 1 | 0 | C |
 | `espforge-elements` | 45 | 0 | D |
 
-78 sites total. The count is production-only: files under a `tests/` directory
-and `test_support.rs` are test-only by convention here (`#[cfg(test)] mod
-tests;`), and every other file is truncated at its first standalone
+78 sites total at the start; **Phase C took every crate but
+`espforge-elements` to 0**, so the live table is `espforge-elements` 45 and
+zero everywhere else. The count is production-only: files under a `tests/`
+directory and `test_support.rs` are test-only by convention here (`#[cfg(test)]
+mod tests;`), and every other file is truncated at its first standalone
 `#[cfg(test)]`. `assert!`/`debug_assert!` are not counted — they are the
 invariants the plan keeps. `espforge-core` reaching zero is real, not a
 rounding: its 49 matches all live in inline unit tests, below line 265 of
 `project.rs` and its siblings.
 
+Counting is token-level (`proc-macro2`), not line-level: a `quote! { … }` body
+is target code that becomes the generated project's `generated.rs` or
+`build.rs`, so an `expect` there aborts firmware, not the host, and the walk
+skips those groups. Counting tokens also cannot be fooled by a doc comment or a
+string literal that mentions `unwrap()`. Phase C reached zero under this rule
+with no golden diff at all.
+
 The per-function half of item 3 in Phase 0 ("no `pub fn` body calls `expect`")
-lands in Phase C, when the aggregate is zero; until then it would duplicate
-this table at function granularity to say anything new. The `-> !` half lands
-in Phase 0 because it is exact today (zero).
+is subsumed for the Phase C crates: their aggregate is zero, so no function can
+hide a site, and the check would only restate the table. It becomes meaningful
+with Phase D, when `espforge-elements` reaches zero; the `-> !` half landed in
+Phase 0 because it was exact then (zero).
 
 Rules for the sweep:
 
@@ -636,18 +649,44 @@ Gate 9 (`esp32s3`/xtensa) not run: no Xtensa toolchain installed.
 they are recorded in `panic_budget.rs`, not silently absorbed.
 **Rollback:** revert the single commit; goldens revert with it.
 
-### Phase C — Panic sweep, non-IR crates (3 sessions)
+### Phase C — Panic sweep, non-IR crates (landed)
 
-`espf` (1), `schema` (5), `emit` (28, two of them Phase B's `shared_*`
-renders), CLI (1) → 0, driven by the ratchet so
-each commit lowers the table. `espforge-core` is already at 0 (its matches were
-all inline tests), so this phase is shorter than the greenfield doc assumed.
-Order: `schema` templates before `emit` (the emitter renders them), CLI last (it
-owns `std::process::exit` legitimately — the rule applies to library crates, and
-the ratchet must not count a deliberate exit).
+`espf` (1), `schema` (5), `emit` (28 by the old line count) and the CLI (1) are
+all **0**; `espforge-elements` (45) is everything left for Phase D. The ratchet
+is exact, so each fix lowered the table in the same change.
 
-**Gates:** 1–5, 7. Golden diff expected: none (no text change).
-**Rollback:** per-crate revert; ratchet table moves with it.
+Three rules decided the shape:
+
+1. **The count is token-level, not line-level.** A `quote! { … }` body is
+   target code: `.expect("UART configuration failed")` aborts the generated
+   firmware, not `espforge`. `panic_budget.rs` parses each file with
+   `proc-macro2` and skips `quote!` groups, which also stops comments and
+   string literals that mention `unwrap()` from counting. That is why Phase C
+   reached zero with **no golden diff**: not one emitted byte changed.
+2. **Where emission already has "this spelling does not apply" (`Option`), a
+   filled template that does not parse is that answer.** `templates::render`
+   returns `None` instead of panicking; every template is `syn`-checked at
+   load, so the fallback never hides a malformed catalogue in practice.
+3. **Everything else is an emitter bug, reported once.** `EmitCx::bug` records
+   what the catalogue and the lowered board disagreed about, the emitting call
+   skips that part and keeps walking, and `generate` turns a non-empty list into
+   one `E1301` (`codes::INTERNAL`) error naming the parts and asking for a
+   report. `wokwi::board` returns `Option` and its two callers an `anyhow`
+   error. The embedded schema's load failure is `debug_assert!` plus an empty
+   `Schema::default()`: `espforge-elements`' build script parses the same
+   composed catalogue, so it cannot fail in a shipped binary.
+
+Per crate: `espf`'s `.`-split always has a segment, and the empty slice is now a
+`VALUE_KEY_KIND` diagnostic. `schema` looks the attribute up once (`let Some(declared) =
+…`), makes a multi-transport driver's first recipe a `let … else { return }`,
+and returns `None` from the `(None, None)` runtime arm — all four sites were
+already pre-checked. The CLI returns `ExitCode::FAILURE` on a closed stdout.
+
+**Gates:** 1–4 and 7 green (`cargo test --workspace`; `panic_budget`
+0/0/0/45/0/0/0; `fmt`; `clippy` with pre-existing warnings only). Golden diff:
+**none**, so gate 5 was not rerun — it would compile the same bytes Phase B
+already compiled. Gate 9 still unrun (no Xtensa toolchain).
+**Rollback:** per-crate revert; the ratchet table moves with it.
 
 ### Phase D — Panic sweep, `espforge-elements` (4–6 sessions)
 

@@ -77,15 +77,26 @@ pub const SERVICES_SCHEMA_KDL: &str = include_str!("services.schema.kdl");
 /// the workspace's own tests parse it before it can ever be shipped.
 pub fn schema() -> &'static Schema {
     static SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
-        load_all(&[SCHEMA_KDL, SERVICES_SCHEMA_KDL, PERIPHERALS_SCHEMA_KDL]).unwrap_or_else(
-            |errors| {
-                let mut text = String::from("espf.schema.kdl does not load:");
-                for error in errors {
-                    text.push_str(&format!("\n  {}: {}", error.span.start, error.message));
-                }
-                panic!("{text}")
-            },
-        )
+        match load_all(&[SCHEMA_KDL, SERVICES_SCHEMA_KDL, PERIPHERALS_SCHEMA_KDL]) {
+            Ok(schema) => schema,
+            Err(errors) => {
+                // Unreachable in a shipped binary: `espforge-elements`' build
+                // script parses this same composed schema, so a broken
+                // catalogue cannot reach a user, and the workspace tests parse
+                // it too. A debug build says so loudly; a release build keeps
+                // going with an empty vocabulary instead of aborting a command
+                // that could still report a plain user error.
+                debug_assert!(
+                    false,
+                    "espf.schema.kdl does not load: {:?}",
+                    errors
+                        .iter()
+                        .map(|error| format!("{}: {}", error.span.start, error.message))
+                        .collect::<Vec<_>>()
+                );
+                Schema::default()
+            }
+        }
     });
     &SCHEMA
 }
@@ -2022,14 +2033,14 @@ fn parse_service_field(
         ));
         return;
     }
-    if !attrs.iter().any(|attr| attr.name == name) {
+    let Some(declared) = attrs.iter().find(|attr| attr.name == name) else {
         errors.push(err(
             name_span,
             format!("`<{tag}>` has no attribute `{name}`"),
             "a `field` reads one of the element's own attributes",
         ));
         return;
-    }
+    };
 
     let expr = prop(node, "as", errors).map(|(expr, _)| expr);
     let min = prop_u32(node, "min", errors);
@@ -2051,10 +2062,6 @@ fn parse_service_field(
     let is_const = prop_flag(node, "const");
 
     if is_const {
-        let declared = attrs
-            .iter()
-            .find(|attr| attr.name == name)
-            .expect("the attribute was found above");
         if expr.is_some() {
             errors.push(err(
                 span.clone(),

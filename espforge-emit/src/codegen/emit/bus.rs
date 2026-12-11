@@ -83,28 +83,41 @@ fn codegen_resource<'a>(board: &'a Board, bus: BusId) -> Option<&'a Resource> {
 }
 
 /// The catalogue block for the mode this bus resolves to.
+///
+/// `None` (with the reason recorded on `cx`) when the class declares no
+/// templates or none for the resolved mode: a lowered board and a catalogue
+/// that disagree are an emitter bug, not a user error.
 fn codegen_runtime<'a>(
+    cx: &mut EmitCx,
     resource: &'a Resource,
     bus_mode: BusMode,
-) -> &'a espforge_schema::CodegenRuntime {
+) -> Option<&'a espforge_schema::CodegenRuntime> {
     let wanted = match bus_mode {
         BusMode::Blocking => espforge_schema::CodegenMode::Blocking,
         BusMode::Async => espforge_schema::CodegenMode::Async,
     };
-    resource
-        .codegen
-        .as_ref()
-        .expect("the caller checked the class declares templates")
+    let Some(codegen) = resource.codegen.as_ref() else {
+        cx.bug(format!(
+            "`<{}>` declares no `codegen` templates to emit from",
+            resource.class()
+        ));
+        return None;
+    };
+    match codegen
         .runtimes
         .iter()
         .find(|runtime| runtime.mode == wanted)
-        .unwrap_or_else(|| {
-            panic!(
+    {
+        Some(runtime) => Some(runtime),
+        None => {
+            cx.bug(format!(
                 "`<{}>` has no `{}` codegen block",
                 resource.class(),
                 wanted.word()
-            )
-        })
+            ));
+            None
+        }
+    }
 }
 
 /// Build the bus through its catalogue constructor, once per project, and emit
@@ -113,56 +126,61 @@ fn codegen_runtime<'a>(
 /// The constructors are tried in catalogue order and the first whose holes all
 /// resolve wins: a full-duplex SPI bus names `{pin:miso}` and is skipped when
 /// the element omitted it, leaving the write-only spelling.
-fn build_catalogue_bus(cx: &mut EmitCx, board: &Board, bus: BusId, resource: &Resource) {
-    let runtime = codegen_runtime(resource, board.bus_mode(bus));
+fn build_catalogue_bus(
+    cx: &mut EmitCx,
+    resource: &Resource,
+    runtime: &espforge_schema::CodegenRuntime,
+) {
     let handle = format_ident!("{}_bus", resource.id().rust_name());
     // A pooled class (LEDC's timers) shares one controller block, so the
     // `static` and the `let` that builds it are emitted on first use and
     // deduplicated by their rendered text: the second `<ledc>` adds nothing.
     if let Some(template) = &runtime.shared_storage {
-        let item =
-            super::templates::render(resource, None, template, cx.claims()).unwrap_or_else(|| {
-                panic!(
-                    "the `shared_storage` template for `<{}>` does not fit",
-                    resource.class()
-                )
-            });
+        let Some(item) = super::templates::render(resource, None, template, cx.claims()) else {
+            cx.bug(format!(
+                "the `shared_storage` template for `<{}>` does not fit",
+                resource.class()
+            ));
+            return;
+        };
         if cx.first(&item.to_string()) {
             cx.module_item(item);
         }
     }
     if let Some(template) = &runtime.shared_prelude {
-        let statement = super::templates::render(resource, None, template, cx.claims())
-            .unwrap_or_else(|| {
-                panic!(
-                    "the `shared_prelude` template for `<{}>` does not fit",
-                    resource.class()
-                )
-            });
+        let Some(statement) = super::templates::render(resource, None, template, cx.claims())
+        else {
+            cx.bug(format!(
+                "the `shared_prelude` template for `<{}>` does not fit",
+                resource.class()
+            ));
+            return;
+        };
         if cx.first(&statement.to_string()) {
             cx.device_prelude(statement);
         }
     }
-    let constructor = runtime
+    let Some(constructor) = runtime
         .constructors
         .iter()
         .find_map(|template| super::templates::render(resource, None, template, cx.claims()))
-        .unwrap_or_else(|| {
-            panic!(
-                "no `constructor` template for `<{}>` fits its pins",
-                resource.class()
-            )
-        });
+    else {
+        cx.bug(format!(
+            "no `constructor` template for `<{}>` fits its pins",
+            resource.class()
+        ));
+        return;
+    };
     if cx.device_once(&handle.to_string(), constructor)
         && let Some(storage) = &runtime.storage
     {
-        let item =
-            super::templates::render(resource, None, storage, cx.claims()).unwrap_or_else(|| {
-                panic!(
-                    "the `storage` template for `<{}>` does not fit",
-                    resource.class()
-                )
-            });
+        let Some(item) = super::templates::render(resource, None, storage, cx.claims()) else {
+            cx.bug(format!(
+                "the `storage` template for `<{}>` does not fit",
+                resource.class()
+            ));
+            return;
+        };
         cx.module_item(item);
     }
 }
@@ -176,18 +194,25 @@ pub(crate) fn catalogue_endpoint(
     board: &Board,
     transport: &ResourceBinding,
 ) -> Option<TokenStream> {
-    let resource = codegen_resource(board, transport.bus())?;
-    build_catalogue_bus(cx, board, transport.bus(), resource);
-    let runtime = codegen_runtime(resource, board.bus_mode(transport.bus()));
-    Some(
-        super::templates::render(resource, Some(transport), &runtime.endpoint, cx.claims())
-            .unwrap_or_else(|| {
-                panic!(
-                    "the `endpoint` template for `<{}>` names a value its binding does not carry",
-                    resource.class()
-                )
-            }),
-    )
+    let Some(resource) = codegen_resource(board, transport.bus()) else {
+        cx.bug(format!(
+            "`<{}>` declares no `codegen` templates to emit from",
+            transport.class()
+        ));
+        return None;
+    };
+    let runtime = codegen_runtime(cx, resource, board.bus_mode(transport.bus()))?;
+    build_catalogue_bus(cx, resource, runtime);
+    match super::templates::render(resource, Some(transport), &runtime.endpoint, cx.claims()) {
+        Some(endpoint) => Some(endpoint),
+        None => {
+            cx.bug(format!(
+                "the `endpoint` template for `<{}>` names a value its binding does not carry",
+                resource.class()
+            ));
+            None
+        }
+    }
 }
 
 /// The raw handle a bus no device binds exposes, from its class's templates.
@@ -202,10 +227,10 @@ pub(crate) fn catalogue_raw(
     resource: &Resource,
 ) -> Option<(TokenStream, TokenStream)> {
     codegen_resource(board, bus)?;
-    let runtime = codegen_runtime(resource, board.bus_mode(bus));
+    let runtime = codegen_runtime(cx, resource, board.bus_mode(bus))?;
     let value = super::templates::render(resource, None, runtime.raw.as_deref()?, cx.claims())?;
     let ty = super::templates::render(resource, None, runtime.raw_type.as_deref()?, cx.claims())?;
-    build_catalogue_bus(cx, board, bus, resource);
+    build_catalogue_bus(cx, resource, runtime);
     Some((ty, value))
 }
 
@@ -231,10 +256,10 @@ pub(crate) fn uart_device(cx: &mut EmitCx, board: &Board, bus: BusId) -> TokenSt
     let tx_tokens = gpio(cx, resource.require_pin("tx").pin().0);
     let rx_tokens = gpio(cx, resource.require_pin("rx").pin().0);
     let baud = int(resource.require_number("baud"));
-    let framing = resource
-        .framing()
-        .copied()
-        .expect("a uart resource records its framing");
+    let Some(framing) = resource.framing().copied() else {
+        cx.bug(format!("`<{}>` records no UART framing", resource.class()));
+        return quote! {};
+    };
     let parity = parity(framing.parity);
     let stop_bits = stop_bits(framing.stop_bits);
     cx.device_once(
@@ -326,13 +351,18 @@ fn rmt_endpoint(cx: &mut EmitCx, board: &Board, transport: &ResourceBinding) -> 
                     .with_idle_output_level(#level)
             };
             if let Some(carrier) = transport.carrier() {
-                let (high, low) = espforge_elements::pool::carrier_ticks(
+                let Some((high, low)) = espforge_elements::pool::carrier_ticks(
                     resource.khz(),
                     transport.clk_divider(),
                     carrier.hz,
                     carrier.duty,
-                )
-                .expect("lowering validated the carrier timing");
+                ) else {
+                    cx.bug(format!(
+                        "`<{}>` has a carrier timing lowering did not validate",
+                        resource.class()
+                    ));
+                    return quote! {};
+                };
                 let high = Literal::u16_unsuffixed(high);
                 let low = Literal::u16_unsuffixed(low);
                 config = quote! {

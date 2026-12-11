@@ -25,6 +25,17 @@ use crate::artifact::Artifact;
 /// (startup statements). An element cannot be asked to emit twice.
 pub fn generate(board: &Board, meta: &Meta, opts: &ResolvedOptions) -> Result<Vec<Artifact>> {
     let parts = collect(board);
+    // A bug in the catalogue or in emission itself is one `E1301` error, not a
+    // panic and not a half-written project: the caller prints the message and
+    // the user reports it with the project that triggered it.
+    if !parts.errors.is_empty() {
+        anyhow::bail!(
+            "espforge internal error ({}): {}\n\
+             please report this with the project that produced it",
+            espforge_diagnostics::codes::INTERNAL.as_str(),
+            parts.errors.join("; ")
+        );
+    }
     Ok(vec![
         Artifact::new("build.rs", build_rs(meta)?),
         Artifact::new("src/bin/main.rs", main(board, &parts, meta, opts)?),

@@ -19,6 +19,9 @@ clap = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 toml = { workspace = true }
+# `panic_budget.rs` counts host panic sites over tokens, so it can skip the
+# `quote!` bodies that become target code.
+proc-macro2 = { workspace = true }
 
 [lints]
 workspace = true

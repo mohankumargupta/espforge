@@ -80,6 +80,10 @@ pub struct EmitCx {
     /// The `Peripherals` fields `main()` moves for itself (the radio, the OTA
     /// flash, the scheduler's timer).
     boot: BTreeSet<String>,
+    /// Emitter bugs met while walking the board, in walk order. Emission skips
+    /// the part it could not build and keeps going so the message can name all
+    /// of them; `generate` refuses to print a project with any here.
+    errors: Vec<String>,
     main: MainCtx,
 }
 
@@ -111,6 +115,9 @@ pub struct EmitParts {
     /// The board's `<reserve>` blocks: their handles become `Context` fields
     /// and their types are generated beside `Devices`.
     pub reserves: Vec<espforge_elements::ReserveDecl>,
+    /// Emitter bugs met while walking the board. `generate` turns a non-empty
+    /// list into one `E1301` error instead of printing broken Rust.
+    pub errors: Vec<String>,
 }
 
 impl EmitCx {
@@ -164,6 +171,18 @@ impl EmitCx {
     /// Record one `Peripherals` field `main()` moves for itself.
     pub fn boot_claim(&mut self, name: &str) {
         self.boot.insert(name.to_string());
+    }
+
+    /// Record an emitter bug: the catalogue and the lowered board disagree
+    /// about something emission relies on (a class with no template for the
+    /// resolved mode, a hole that cannot be filled, a pin the recipe names but
+    /// the lowering did not record).
+    ///
+    /// The emitting call skips the part and returns, so the walk still reaches
+    /// every other element and reports all the bugs at once; [`EmitParts`]
+    /// carries the list to `generate`, which refuses to print the project.
+    pub fn bug(&mut self, what: impl Into<String>) {
+        self.errors.push(what.into());
     }
 
     /// One field of the generated `Devices` struct.
@@ -244,6 +263,7 @@ impl EmitCx {
             claims: self.claims.into_iter().collect(),
             boot: self.boot.into_iter().collect(),
             reserves: Vec::new(),
+            errors: self.errors,
         }
     }
 }

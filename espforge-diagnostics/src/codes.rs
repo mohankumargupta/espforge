@@ -260,6 +260,13 @@ codes! {
     SUBSTITUTION_UNDEFINED = "E1202";
     /// A line in `substitutions.env` that is not `KEY=VALUE`.
     SUBSTITUTION_FILE = "E1203";
+
+    /// An internal invariant of the generator does not hold.
+    ///
+    /// The caller is not at fault: a catalogue template and the lowered board
+    /// disagree, or emission named a value the recipe never recorded. The
+    /// message names the part and asks for a report.
+    INTERNAL = "E1301";
 }
 
 #[cfg(test)]
@@ -315,6 +322,7 @@ mod tests {
                         | 801..=808
                         | 901..=913
                         | 1201..=1203
+                        | 1301
                 ),
                 "{} is outside the codes this slice defines",
                 code.as_str()

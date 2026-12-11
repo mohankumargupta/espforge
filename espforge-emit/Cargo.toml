@@ -11,6 +11,9 @@ repository.workspace = true
 [dependencies]
 espforge-elements = { workspace = true }
 espforge-schema = { workspace = true }
+# The `E1301` code an emitter bug is reported under; the catalogue is the
+# one place a code is defined.
+espforge-diagnostics = { workspace = true }
 esp-metadata-generated = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }

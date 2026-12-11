@@ -21,12 +21,11 @@ pub const SERIAL_MONITOR: &str = "$serialMonitor";
 /// Wokwi board id for a chip, read from the one chip registry.
 ///
 /// A chip Wokwi has no dedicated board for names the ESP32 DevKit in its own
-/// registry entry, so this is exhaustive instead of a silent fallback: adding
-/// a chip changes `chips.rs` only.
-pub fn board(chip: &str) -> &'static str {
-    espforge_elements::chips::def(chip)
-        .unwrap_or_else(|| panic!("`{chip}` has no Wokwi board: only a known chip reaches here"))
-        .wokwi_board
+/// registry entry, so `None` means a name the chip registry does not know: a
+/// caller has a fresh `Chip` only for a known chip, and asks
+/// [`Chip::resolve`](super::chip::Chip::resolve) first.
+pub fn board(chip: &str) -> Option<&'static str> {
+    espforge_elements::chips::def(chip).map(|def| def.wokwi_board)
 }
 
 /// The emitted `wokwi.toml`.
@@ -115,10 +114,11 @@ mod tests {
 
     #[test]
     fn the_board_table_matches_the_old_diagram_chain() {
-        assert_eq!(board("esp32c3"), "board-esp32-c3-devkitm-1");
-        assert_eq!(board("esp32"), "board-esp32-devkit-c-v4");
-        assert_eq!(board("esp32s3"), "board-esp32-s3-devkitc-1");
-        assert_eq!(board("esp32c61"), "board-esp32-devkit-c-v4");
+        assert_eq!(board("esp32c3"), Some("board-esp32-c3-devkitm-1"));
+        assert_eq!(board("esp32"), Some("board-esp32-devkit-c-v4"));
+        assert_eq!(board("esp32s3"), Some("board-esp32-s3-devkitc-1"));
+        assert_eq!(board("esp32c61"), Some("board-esp32-devkit-c-v4"));
+        assert_eq!(board("not-a-chip"), None);
     }
 
     #[test]

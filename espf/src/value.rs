@@ -246,26 +246,33 @@ fn insert_at(
     key_span: &Range<usize>,
     val: Spanned<String>,
 ) -> Result<(), Diagnostic> {
-    let (head, rest) = segs.split_first().expect("a key has at least one segment");
-    if rest.is_empty() {
-        return insert_leaf(obj, head, attr, key_span, val);
-    }
-    let entry = obj
-        .fields
-        .entry((*head).to_string())
-        .or_insert_with(|| Value::Object(Object::new(key_span.clone())));
-    match entry {
-        Value::Object(child) => insert_at(child, rest, attr, key_span, val),
-        other => Err(Diagnostic::error(
+    match segs {
+        [] => Err(Diagnostic::error(
             codes::VALUE_KEY_KIND,
             key_span.clone(),
-            format!("`{head}` is both a {} and an object", other.kind()),
-            format!(
-                "`{head}` was already set as a {}, so `{}` cannot treat it as an object",
-                other.kind(),
-                attr.key
-            ),
+            format!("`{}` has no key segment", attr.key),
+            "write a key, as in `a.b=\"1\"`",
         )),
+        [head, rest @ ..] if rest.is_empty() => insert_leaf(obj, head, attr, key_span, val),
+        [head, rest @ ..] => {
+            let entry = obj
+                .fields
+                .entry((*head).to_string())
+                .or_insert_with(|| Value::Object(Object::new(key_span.clone())));
+            match entry {
+                Value::Object(child) => insert_at(child, rest, attr, key_span, val),
+                other => Err(Diagnostic::error(
+                    codes::VALUE_KEY_KIND,
+                    key_span.clone(),
+                    format!("`{head}` is both a {} and an object", other.kind()),
+                    format!(
+                        "`{head}` was already set as a {}, so `{}` cannot treat it as an object",
+                        other.kind(),
+                        attr.key
+                    ),
+                )),
+            }
+        }
     }
 }
 

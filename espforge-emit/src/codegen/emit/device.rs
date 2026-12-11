@@ -29,7 +29,7 @@ pub(super) fn emit_pins(device: &PinsDevice, board: &Board, cx: &mut EmitCx) {
     let name = format_ident!("{}", id.rust_name());
     let ty = &driver.ty;
     let new = &driver.new;
-    let args = constructor_args(driver, None);
+    let args = constructor_args(cx, driver, None);
     let device = Literal::string(id.raw.as_str());
     let fail = fail_tokens(driver, &device);
     let check = if driver.fallible {
@@ -55,12 +55,15 @@ pub(super) fn emit_pins(device: &PinsDevice, board: &Board, cx: &mut EmitCx) {
                     open_drain,
                 } => {
                     let field = format_ident!("pin_{}", name);
-                    let pin = driver
+                    let Some(pin) = driver
                         .pins
                         .iter()
                         .find(|(pin_name, _)| pin_name == name)
                         .map(|(_, claim)| claim.pin().0)
-                        .unwrap_or_else(|| panic!("deferred device `<{tag}>` has no pin `{name}`"));
+                    else {
+                        cx.bug(format!("deferred device `<{tag}>` has no pin `{name}`"));
+                        continue;
+                    };
                     let raw = super::bus::gpio(cx, pin);
                     let gpio = format_ident!("GPIO{}", pin);
                     let peripheral_ty = quote! { esp_hal::peripherals::#gpio<'static> };
@@ -108,8 +111,8 @@ pub(super) fn emit_pins(device: &PinsDevice, board: &Board, cx: &mut EmitCx) {
             }
         } else {
             let local = format_ident!("{}_device", name);
-            let pins = rebuilt_pins(driver);
-            let statements = step_statements(steps, &quote! { #local }, true, &device, &pins);
+            let pins = rebuilt_pins(cx, driver);
+            let statements = step_statements(cx, steps, &quote! { #local }, true, &device, &pins);
             let constructed = if driver.fallible {
                 quote! { #construct #fail }
             } else {
@@ -170,8 +173,14 @@ pub(super) fn emit_pins(device: &PinsDevice, board: &Board, cx: &mut EmitCx) {
         constructed
     } else {
         let local = format_ident!("{}_device", name);
-        let statements =
-            step_statements(steps, &quote! { #local }, false, &device, &BTreeMap::new());
+        let statements = step_statements(
+            cx,
+            steps,
+            &quote! { #local },
+            false,
+            &device,
+            &BTreeMap::new(),
+        );
         cx.device_prelude(quote! {
             #[allow(unused_mut)]
             let mut #local = #constructed;
@@ -247,14 +256,19 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, cx: &mut EmitCx) {
         "rmt" => super::bus::rmt_device(cx, board, transport),
         // Every catalogue class (i2c, spi, and whatever a package adds)
         // builds its bus and endpoint from its `codegen` templates.
-        class => super::bus::catalogue_endpoint(cx, board, transport)
-            .unwrap_or_else(|| panic!("`<{class}>` declares no `codegen` templates to emit from")),
+        _ => {
+            let Some(handle) = super::bus::catalogue_endpoint(cx, board, transport) else {
+                // The reason is already recorded on `cx`.
+                return;
+            };
+            handle
+        }
     };
 
     // The endpoint is the constructor's first argument, unless the manifest
     // wrapped it (`I2CExpander::new({bus_device}, {address})`): then the
     // hole is filled here, where the bus finally exists.
-    let args = constructor_args(driver, Some(&handle));
+    let args = constructor_args(cx, driver, Some(&handle));
 
     // A device constructor is fallible, and the error carries the element
     // id so a boot log names the part that did not answer.
@@ -278,12 +292,12 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, cx: &mut EmitCx) {
         // lines are built now; the driver constructor and its I/O run when
         // the app calls `init()`.
         let factory = format_ident!("{}", factory_name(&name_text));
-        let endpoint_ty = transport.endpoint(async_bus).unwrap_or_else(|| {
-            panic!(
-                "deferred device `<{}>` has no `endpoint` in its driver recipe",
-                tag
-            )
-        });
+        let Some(endpoint_ty) = transport.endpoint(async_bus) else {
+            cx.bug(format!(
+                "deferred device `<{tag}>` has no `endpoint` in its driver recipe"
+            ));
+            return;
+        };
 
         // The factory stores the raw peripheral for each control line and
         // builds its `Output`/`Input`/`Bidirectional` in `init`. Building
@@ -294,7 +308,7 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, cx: &mut EmitCx) {
         // A plain recipe passes the endpoint first; a wrapper recipe
         // splices it into the expression the manifest wrote, and the value
         // it splices is the field the factory stored.
-        let values = bus_values(&quote! { self.endpoint });
+        let values = bus_values(cx, &quote! { self.endpoint });
         let mut call_args = Vec::new();
         // `factory_args` carries both the pins a factory stores and the
         // constants it passes, in the manifest's order.
@@ -309,12 +323,15 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, cx: &mut EmitCx) {
                     open_drain,
                 } => {
                     let field = format_ident!("pin_{}", name);
-                    let pin = driver
+                    let Some(pin) = driver
                         .pins
                         .iter()
                         .find(|(pin_name, _)| pin_name == name)
                         .map(|(_, claim)| claim.pin().0)
-                        .unwrap_or_else(|| panic!("deferred device `<{tag}>` has no pin `{name}`"));
+                    else {
+                        cx.bug(format!("deferred device `<{tag}>` has no pin `{name}`"));
+                        continue;
+                    };
                     let raw = super::bus::gpio(cx, pin);
                     let gpio = format_ident!("GPIO{}", pin);
                     let peripheral_ty = quote! { esp_hal::peripherals::#gpio<'static> };
@@ -375,8 +392,8 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, cx: &mut EmitCx) {
             }
         } else {
             let local = format_ident!("{}_device", name);
-            let pins = rebuilt_pins(driver);
-            let statements = step_statements(steps, &quote! { #local }, true, &device, &pins);
+            let pins = rebuilt_pins(cx, driver);
+            let statements = step_statements(cx, steps, &quote! { #local }, true, &device, &pins);
             let constructed = if driver.fallible {
                 quote! { #construct #fail }
             } else {
@@ -487,8 +504,14 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, cx: &mut EmitCx) {
         constructed
     } else {
         let local = format_ident!("{}_device", name);
-        let statements =
-            step_statements(steps, &quote! { #local }, false, &device, &BTreeMap::new());
+        let statements = step_statements(
+            cx,
+            steps,
+            &quote! { #local },
+            false,
+            &device,
+            &BTreeMap::new(),
+        );
         cx.device_prelude(quote! {
             #[allow(unused_mut)]
             let mut #local = #constructed;
@@ -537,7 +560,11 @@ fn fail_tokens(driver: &Driver, device: &Literal) -> TokenStream {
 /// A plain recipe passes the bus as its own argument at [`Driver::bus_index`].
 /// A wrapper recipe (`I2CExpander::new({bus_device}, {address})`) carries the
 /// hole inside its expression, and this is the one place that fills it.
-fn constructor_args(driver: &Driver, handle: Option<&TokenStream>) -> Vec<TokenStream> {
+fn constructor_args(
+    cx: &mut EmitCx,
+    driver: &Driver,
+    handle: Option<&TokenStream>,
+) -> Vec<TokenStream> {
     let Some(handle) = handle else {
         // A busless device has no endpoint: every argument is its own, and
         // the schema has already refused a `{bus_device}` on one.
@@ -550,7 +577,7 @@ fn constructor_args(driver: &Driver, handle: Option<&TokenStream>) -> Vec<TokenS
             })
             .collect();
     };
-    let values = bus_values(handle);
+    let values = bus_values(cx, handle);
     let mut args: Vec<TokenStream> = driver
         .args
         .iter()
@@ -566,8 +593,16 @@ fn constructor_args(driver: &Driver, handle: Option<&TokenStream>) -> Vec<TokenS
 }
 
 /// The endpoint under the names a constructor argument may hole out.
-fn bus_values(handle: &TokenStream) -> BTreeMap<String, RustExpr> {
-    let endpoint = RustExpr::parse(&handle.to_string()).expect("a bus handle is a Rust expression");
+fn bus_values(cx: &mut EmitCx, handle: &TokenStream) -> BTreeMap<String, RustExpr> {
+    let endpoint = match RustExpr::parse(&handle.to_string()) {
+        Ok(endpoint) => endpoint,
+        Err(_) => {
+            cx.bug(format!(
+                "the bus handle `{handle}` is not a Rust expression"
+            ));
+            return BTreeMap::new();
+        }
+    };
     BTreeMap::from([
         ("bus_device".to_string(), endpoint.clone()),
         ("spi_device".to_string(), endpoint),
@@ -579,7 +614,7 @@ fn bus_values(handle: &TokenStream) -> BTreeMap<String, RustExpr> {
 /// Lowering leaves the pin holes in `Step::factory` as sentinels: only
 /// emission knows the local the device was built into. This fills them with
 /// the line the factory builds from the peripheral it stored.
-fn rebuilt_pins(driver: &Driver) -> BTreeMap<String, RustExpr> {
+fn rebuilt_pins(cx: &mut EmitCx, driver: &Driver) -> BTreeMap<String, RustExpr> {
     let mut values = BTreeMap::new();
     for arg in &driver.factory_args {
         let FactoryArg::Pin {
@@ -608,7 +643,13 @@ fn rebuilt_pins(driver: &Driver) -> BTreeMap<String, RustExpr> {
                 } else {
                     build
                 };
-                RustExpr::parse(&line.to_string()).expect("a rebuilt pin is a Rust expression")
+                match RustExpr::parse(&line.to_string()) {
+                    Ok(expression) => expression,
+                    Err(_) => {
+                        cx.bug(format!("the rebuilt pin `{line}` is not a Rust expression"));
+                        RustExpr::none()
+                    }
+                }
             }
             None => RustExpr::none(),
         };
@@ -627,6 +668,7 @@ fn rebuilt_pins(driver: &Driver) -> BTreeMap<String, RustExpr> {
 /// the call returned, so a typestate `init(self)` becomes the stored value;
 /// a `fallible #false` step has no error to map.
 fn step_statements(
+    cx: &mut EmitCx,
     steps: &[Step],
     receiver: &TokenStream,
     deferred: bool,
@@ -636,8 +678,15 @@ fn step_statements(
     if steps.is_empty() {
         return Vec::new();
     }
-    let receiver =
-        RustExpr::parse(&receiver.to_string()).expect("a device local is a Rust expression");
+    let receiver = match RustExpr::parse(&receiver.to_string()) {
+        Ok(receiver) => receiver,
+        Err(_) => {
+            cx.bug(format!(
+                "the device local `{receiver}` is not a Rust expression"
+            ));
+            return Vec::new();
+        }
+    };
     let mut values = pins.clone();
     values.insert(espforge_schema::STEP_RECEIVER.to_string(), receiver.clone());
     steps
