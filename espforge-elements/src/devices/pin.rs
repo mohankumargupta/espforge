@@ -51,14 +51,15 @@ impl Element for PinRecipeElement {
 
     fn lower<'s>(&self, node: &ParsedNode<'_>, cx: &mut LowerCx<'s>) -> Result<(), Reported> {
         let tag = self.tag.as_str();
-        let element = cx
-            .schema()
-            .element(tag)
-            .unwrap_or_else(|| panic!("`<{tag}>` is not in the schema"));
-        let recipe = element
-            .recipe
-            .as_ref()
-            .expect("a PinRecipeElement is only built for an element with a recipe");
+        let Some(element) = cx.schema().element(tag) else {
+            return Err(cx.internal(
+                node_span(node),
+                format!("`<{tag}>` is not in the session schema"),
+            ));
+        };
+        let Some(recipe) = element.recipe.as_ref() else {
+            return Err(cx.internal(node_span(node), format!("`<{tag}>` is not a pin recipe")));
+        };
         let code = recipe.invalid;
         let pin_attr = recipe.pin.as_str();
 
@@ -163,11 +164,17 @@ impl Element for PinRecipeElement {
         };
 
         // 8. the pin device.
+        let Some(runtime) = RustPath::parse(&recipe.runtime).ok() else {
+            return Err(cx.internal(
+                node_span(node),
+                format!("`<{tag}>` runtime `{}` is not a Rust path", recipe.runtime),
+            ));
+        };
         cx.push_device(Device::Pin(PinDevice {
             id,
             tag: tag.to_string(),
             pin,
-            runtime: runtime_path(&recipe.runtime),
+            runtime,
             kind,
         }));
         Ok(())
@@ -180,19 +187,24 @@ impl PinDevice {
     /// There is one constructor, so a hand-built fixture and the lowering
     /// cannot disagree about the runtime type. The boolean starts at the
     /// schema's default (`false`).
-    pub fn new(tag: &str, id: Ident, pin: ClaimedPin) -> Self {
-        let recipe = recipe_of(tag);
+    ///
+    /// `None` when the bundled schema declares no recipe for `tag`; the schema
+    /// validated the recipe's runtime path at load, so a `None` here is a
+    /// broken schema, not a user's typo.
+    pub fn new(tag: &str, id: Ident, pin: ClaimedPin) -> Option<Self> {
+        let recipe = recipe_of(tag)?;
+        let runtime = RustPath::parse(&recipe.runtime).ok()?;
         let kind = match recipe.direction {
             RecipeDirection::Output => PinDeviceKind::Output { active_low: false },
             RecipeDirection::Input => PinDeviceKind::Input { pull_up: false },
         };
-        Self {
+        Some(Self {
             id,
             tag: tag.to_string(),
             pin,
-            runtime: runtime_path(&recipe.runtime),
+            runtime,
             kind,
-        }
+        })
     }
 }
 
@@ -209,23 +221,9 @@ impl Lowered for PinDevice {
     }
 }
 
-/// The runtime path one pin recipe names.
-///
-/// The schema validated it as a plain path at load; parsing it here is the one
-/// parse a pin device does, and it fails only if the schema is broken.
-fn runtime_path(path: &str) -> RustPath {
-    RustPath::parse(path).expect("a recipe runtime path is a valid Rust path")
-}
-
-/// The recipe `tag` declares in `espf.schema.kdl`.
-fn recipe_of(tag: &str) -> &'static Recipe {
-    let element = schema()
-        .element(tag)
-        .unwrap_or_else(|| panic!("`<{tag}>` is not in espf.schema.kdl"));
-    element
-        .recipe
-        .as_ref()
-        .unwrap_or_else(|| panic!("`<{tag}>` has no recipe in espf.schema.kdl"))
+/// The recipe `tag` declares in `espf.schema.kdl`, when it declares one.
+fn recipe_of(tag: &str) -> Option<&'static Recipe> {
+    schema().element(tag)?.recipe.as_ref()
 }
 
 /// `output` / `input` / `bidirectional`, the wording both sides use.

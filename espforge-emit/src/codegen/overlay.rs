@@ -223,9 +223,9 @@ mod tests {
                 PinUse::Output,
             )
             .expect("pin 18 is free");
-        board
-            .devices
-            .push(Device::Pin(PinDevice::new("led", id, pin)));
+        board.devices.push(Device::Pin(
+            PinDevice::new("led", id, pin).expect("`<led>` is a pin recipe"),
+        ));
         board
     }
 

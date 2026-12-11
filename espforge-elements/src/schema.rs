@@ -66,14 +66,24 @@ pub fn schema() -> &'static Schema {
 
 fn bundled() -> &'static Schema {
     static SCHEMA: OnceLock<Schema> = OnceLock::new();
-    SCHEMA.get_or_init(|| {
-        compose(&[]).unwrap_or_else(|errors| {
-            let mut text = String::from("the composed schema does not load:");
-            for error in errors {
-                text.push_str(&format!("\n  {}: {}", error.span.start, error.message));
-            }
-            panic!("{text}")
-        })
+    SCHEMA.get_or_init(|| match compose(&[]) {
+        Ok(schema) => schema,
+        Err(errors) => {
+            // `espforge-schema`'s build script parses the same composed
+            // catalogue, so a shipped binary cannot reach this. A test build
+            // that does reach it fails here; the release answer is an empty
+            // schema, whose lookups report instead of aborting.
+            debug_assert!(
+                false,
+                "the bundled schema does not load: {}",
+                errors
+                    .iter()
+                    .map(|error| format!("{}: {}", error.span.start, error.message))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            );
+            Schema::default()
+        }
     })
 }
 

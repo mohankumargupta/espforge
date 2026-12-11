@@ -149,6 +149,9 @@ internal bug, not a user error". That is a true statement and still not a
 design: emission already has the vocabulary to say "this template is not
 available" (`render()` returns `Option`), so the panic can become a structured
 `EmitError::Internal` that `check` reports instead of aborting the process.
+Phases C and D closed this: the accessors return `Option`, and the residual
+"should not happen" cases are `E1301` (`codes::INTERNAL`), recorded once and
+reported by `generate` instead of aborting it.
 
 ### 2.4 Gap D — no machine-readable output
 
@@ -401,8 +404,8 @@ Baseline table at commit 1:
 | `espforge-elements` | 45 | 0 | D |
 
 78 sites total at the start; **Phase C took every crate but
-`espforge-elements` to 0**, so the live table is `espforge-elements` 45 and
-zero everywhere else. The count is production-only: files under a `tests/`
+`espforge-elements` to 0, and Phase D took that one**, so the live table is
+zero for `L0`–`L4`. The count is production-only: files under a `tests/`
 directory and `test_support.rs` are test-only by convention here (`#[cfg(test)]
 mod tests;`), and every other file is truncated at its first standalone
 `#[cfg(test)]`. `assert!`/`debug_assert!` are not counted — they are the
@@ -418,10 +421,9 @@ string literal that mentions `unwrap()`. Phase C reached zero under this rule
 with no golden diff at all.
 
 The per-function half of item 3 in Phase 0 ("no `pub fn` body calls `expect`")
-is subsumed for the Phase C crates: their aggregate is zero, so no function can
-hide a site, and the check would only restate the table. It becomes meaningful
-with Phase D, when `espforge-elements` reaches zero; the `-> !` half landed in
-Phase 0 because it was exact then (zero).
+is subsumed for every crate now that the aggregate is zero: no function can
+hide a site, and the check would only restate the table. The `-> !` half landed
+in Phase 0 and stays: it is the one shape a token count cannot see.
 
 Rules for the sweep:
 
@@ -688,20 +690,51 @@ already pre-checked. The CLI returns `ExitCode::FAILURE` on a closed stdout.
 already compiled. Gate 9 still unrun (no Xtensa toolchain).
 **Rollback:** per-crate revert; the ratchet table moves with it.
 
-### Phase D — Panic sweep, `espforge-elements` (4–6 sessions)
+### Phase D — Panic sweep, `espforge-elements` (landed)
 
-1. `Resource::{require_*, missing}` → `Option` accessors (§4 last bullet).
-2. `lower/`, `devices/recipe.rs`, `peripherals/recipe.rs`, `services/recipe.rs`,
-   `attrs.rs`, `dynamic_attrs.rs`, `pool.rs`, `chips.rs`: every site either
-   becomes `Reported`/`Diagnostic` or is deleted by restructuring.
-3. `registry.rs` tests use `unwrap` legitimately → they are `#[cfg(test)]`, the
-   ratchet ignores them by construction.
-4. Keep the diagnostics corpus byte-identical: this phase must not change a
-   single label. Gate 3's corpus test is the referee.
+`espforge-elements` 45 → 0; the ratchet table is zero for every crate. The
+diagnostics corpus is byte-identical and no emitted byte changed, so the
+promised follow-up corpus session was not needed.
 
-**Gates:** 1–5, 7. Golden diff: none. **This is the phase most likely to need
-follow-up diagnostics work; budget one extra session for corpus repairs.**
-**Rollback:** per-area revert.
+Four rules decided the shape:
+
+1. **The accessors are `Option`.** `Resource::{require_peripheral, require_pin,
+   require_number, missing}` and
+   `ResourceBinding::{require_pin, require_slot, missing}` are gone; `khz()`,
+   `channel()` and `clk_divider()` return `Option` too. The 24 test call sites
+   keep the `require_*` spelling through a `#[cfg(test)] impl` at the **end**
+   of `resource.rs`, so a broken fixture still aborts loudly while production
+   cannot; the position matters because the ratchet truncates a file at its
+   first standalone `#[cfg(test)]`, and a test block in the middle would hide
+   the production code below it.
+2. **An emitter reads one group of values and skips the part.** `bus.rs`'s
+   UART builder and RMT endpoint, `raw.rs`'s UART field and `templates.rs`'s
+   `{peripheral}` hole now take `(peripheral, pin, …)` as tuples: a missing
+   value is one `cx.bug(…)` plus a `return`, never a panic. For the template
+   hole `None` already meant "this spelling does not apply".
+3. **Internal disagreement is `E1301`.** New `LowerCx::internal` records
+   "espforge bug: <what>" at a span. It replaces the element-side `expect`s on
+   lookups the session is supposed to guarantee: the element and recipe in
+   `pin.rs`, `devices/recipe.rs`, `services/recipe.rs` and `rmt.rs`; the
+   `peripheral` block and slot tables in `peripherals/recipe.rs`; the
+   `wifi_station` interface; and the "the schema already checked this" values
+   (an unmapped I2C address, an unmapped `arg` value, unparsable endpoint
+   types and attribute literals, an unknown chip instance table, an SPI/RMT
+   bus that records no clock).
+4. **Where a check already existed, the fallback is the check.** `core.rs`'s
+   `type_span()` falls back to the node span instead of `expect`ing the
+   attribute; `accepted_values` returns `Option` and the wording falls back to
+   `a valid value` (what `devices/mod.rs` already emitted); `kind_of`,
+   `recipe_of`, `schema_element`, `decl_of` and `chip_instances` return
+   `Option`; `PinDevice::new` returns `Option<Self>`, and its two in-tree test
+   call sites say which invariant they expect. The bundled schema follows
+   Phase C's `espforge-schema` rule: `debug_assert!` plus `Schema::default()`.
+
+**Gates:** 1–4 and 7 green (`cargo test --workspace`, 32 suites with the
+goldens byte-identical; `panic_budget` 0/0/0/0/0/0/0; `fmt`; `clippy` with
+pre-existing warnings only). Golden diff: **none**, so gate 5 was not rerun —
+it would compile the same bytes. Gate 9 still unrun (no Xtensa toolchain).
+**Rollback:** per-area revert; the ratchet number moves with it.
 
 ### Phase E — Invariants + coverage matrix, goldens still on (2–3 sessions)
 
@@ -807,8 +840,7 @@ The rewrite changes generated text, so it changes users' `src/generated.rs`,
 - [ ] `grep -rn esp_hal espforge-schema/src` → 0 (`.rs` and `.kdl`).
 - [ ] `grep -rn clone_unchecked espforge-emit espforge-schema` → 0; emitted
       `generated.rs`/`main.rs` contain zero `unsafe`.
-- [ ] `panic_budget` table all zeros for `L0`–`L4` (except the CLI's deliberate
-      exit, documented in the table's comment).
+- [x] `panic_budget` table all zeros for `L0`–`L4` (Phase D).
 - [ ] `boundaries.rs` enforces the new `esp_hal` tables in `schema`/`emit`.
 - [ ] `emit_invariants.rs` 15/15; `golden_coverage.rs` 61/61 (if Phase F
       executed, the golden directory is gone and the coverage test stands alone).

@@ -70,10 +70,15 @@ impl Element for Uart {
         // A port the chip does not have cannot be built: `UART2` does not
         // exist on a two-UART part, so refuse it here instead of letting it
         // reach `rustc`.
-        let instance: usize = peripheral
-            .trim_start_matches("UART")
-            .parse()
-            .expect("the rules above produced a UART name");
+        let Ok(instance) = peripheral.trim_start_matches("UART").parse::<usize>() else {
+            return Err(cx.internal(
+                span,
+                format!(
+                    "`<uart id=\"{}\"> uart=\"{peripheral}\" is not a UART name",
+                    id.raw
+                ),
+            ));
+        };
         let available = crate::chips::uart_instances(cx.chip());
         if instance >= available {
             return Err(cx.report(

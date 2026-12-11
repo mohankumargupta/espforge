@@ -63,10 +63,23 @@ fn emit_handle(
 
 fn emit_uart(cx: &mut EmitCx, board: &Board, resource: &Resource) {
     let name = format_ident!("{}", resource.id().rust_name());
-    let peripheral = peripheral_access(cx, resource.require_peripheral());
-    let tx = gpio(cx, resource.require_pin("tx").pin().0);
-    let rx = gpio(cx, resource.require_pin("rx").pin().0);
-    let baud = int(resource.require_number("baud"));
+    let recorded = (
+        resource.peripheral(),
+        resource.pin("tx"),
+        resource.pin("rx"),
+        resource.number("baud"),
+    );
+    let (Some(peripheral), Some(tx), Some(rx), Some(baud)) = recorded else {
+        cx.bug(format!(
+            "`<{}>` is missing a value the UART builder reads",
+            resource.class()
+        ));
+        return;
+    };
+    let peripheral = peripheral_access(cx, peripheral);
+    let tx = gpio(cx, tx.pin().0);
+    let rx = gpio(cx, rx.pin().0);
+    let baud = int(baud);
     let Some(framing) = resource.framing().copied() else {
         cx.bug(format!("`<{}>` records no UART framing", resource.class()));
         return;

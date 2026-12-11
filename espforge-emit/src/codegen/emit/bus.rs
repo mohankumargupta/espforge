@@ -252,10 +252,23 @@ pub(crate) fn uart_device(cx: &mut EmitCx, board: &Board, bus: BusId) -> TokenSt
     let handle = format_ident!("{}_bus", resource.id().rust_name());
     let runtime = runtime_type(board.meta.runtime);
     let bus_ty = quote! { espforge_runtime::UartDevice<#runtime> };
-    let peripheral_tokens = peripheral_access(cx, resource.require_peripheral());
-    let tx_tokens = gpio(cx, resource.require_pin("tx").pin().0);
-    let rx_tokens = gpio(cx, resource.require_pin("rx").pin().0);
-    let baud = int(resource.require_number("baud"));
+    let recorded = (
+        resource.peripheral(),
+        resource.pin("tx"),
+        resource.pin("rx"),
+        resource.number("baud"),
+    );
+    let (Some(peripheral), Some(tx), Some(rx), Some(baud)) = recorded else {
+        cx.bug(format!(
+            "`<{}>` is missing a value the UART builder reads",
+            resource.class()
+        ));
+        return quote! {};
+    };
+    let peripheral_tokens = peripheral_access(cx, peripheral);
+    let tx_tokens = gpio(cx, tx.pin().0);
+    let rx_tokens = gpio(cx, rx.pin().0);
+    let baud = int(baud);
     let Some(framing) = resource.framing().copied() else {
         cx.bug(format!("`<{}>` records no UART framing", resource.class()));
         return quote! {};
@@ -318,10 +331,16 @@ fn rmt_endpoint(cx: &mut EmitCx, board: &Board, transport: &ResourceBinding) -> 
 
     let mode = board.bus_mode(bus);
     let handle = format_ident!("{}_bus", resource.id().rust_name());
-    let peripheral = peripheral_access(cx, resource.require_peripheral());
-    let rate = rate(resource.khz());
-    let clock = resource.khz();
-    let clock = int(clock);
+    let (Some(peripheral), Some(khz)) = (resource.peripheral(), resource.khz()) else {
+        cx.bug(format!(
+            "`<{}>` is missing the RMT block's peripheral or clock",
+            resource.class()
+        ));
+        return quote! {};
+    };
+    let peripheral = peripheral_access(cx, peripheral);
+    let rate = rate(khz);
+    let clock = int(khz);
     let into_async = match mode {
         BusMode::Blocking => quote! {},
         BusMode::Async => quote! { .into_async() },
@@ -334,9 +353,21 @@ fn rmt_endpoint(cx: &mut EmitCx, board: &Board, transport: &ResourceBinding) -> 
         },
     );
 
-    let channel = format_ident!("channel{}", transport.channel());
-    let pin = gpio(cx, transport.require_pin("pin").pin().0);
-    let divider = Literal::u8_unsuffixed(transport.clk_divider());
+    let recorded = (
+        transport.channel(),
+        transport.pin("pin"),
+        transport.clk_divider(),
+    );
+    let (Some(channel), Some(pin), Some(clk_divider)) = recorded else {
+        cx.bug(format!(
+            "`<{}>` channel binding is missing its channel, pin or divider",
+            resource.class()
+        ));
+        return quote! {};
+    };
+    let channel = format_ident!("channel{channel}");
+    let pin = gpio(cx, pin.pin().0);
+    let divider = Literal::u8_unsuffixed(clk_divider);
     let direction = transport.direction();
     let config = match direction {
         RmtDirection::Tx => {
@@ -352,8 +383,8 @@ fn rmt_endpoint(cx: &mut EmitCx, board: &Board, transport: &ResourceBinding) -> 
             };
             if let Some(carrier) = transport.carrier() {
                 let Some((high, low)) = espforge_elements::pool::carrier_ticks(
-                    resource.khz(),
-                    transport.clk_divider(),
+                    khz,
+                    clk_divider,
                     carrier.hz,
                     carrier.duty,
                 ) else {

@@ -47,7 +47,7 @@ fn value(
                 resource.id().rust_name().to_uppercase()
             )),
             "name" => Some(resource.id().rust_name()),
-            "peripheral" => Some(claimed(resource.require_peripheral(), claims)),
+            "peripheral" => resource.peripheral().map(|name| claimed(name, claims)),
             _ => None,
         },
         Some(("pin", name)) => resource

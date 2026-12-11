@@ -126,10 +126,9 @@ pub fn core_from_section<'n, 'a>(
             if chips::is_supported_chip(c) {
                 Some(c)
             } else {
-                let attr = node.get_attr_spanned("type").expect("type attr present");
                 errors.push(Diagnostic::error(
                     codes::CORE_UNKNOWN_CHIP,
-                    attr_span(attr),
+                    type_span(node),
                     "unknown chip",
                     format!(
                         "\"{c}\" is not a supported chip (expected one of: {})",
@@ -141,29 +140,29 @@ pub fn core_from_section<'n, 'a>(
         }
     };
 
-    let runtime = match runtime.map(|n| n.get_attr("type")) {
-        Some(Some("blocking")) => Some(Runtime::Blocking),
-        Some(Some("embassy")) => Some(Runtime::Embassy),
-        Some(Some(other)) => {
-            let node = runtime.unwrap();
-            let attr = node.get_attr_spanned("type").expect("type attr present");
-            errors.push(Diagnostic::error(
-                codes::CORE_UNKNOWN_RUNTIME,
-                attr_span(attr),
-                "unknown runtime",
-                format!("\"{other}\" is not a runtime (expected \"blocking\" or \"embassy\")"),
-            ));
-            None
-        }
-        Some(None) => {
-            errors.push(Diagnostic::error(
-                codes::CORE_RUNTIME_WITHOUT_TYPE,
-                node_span(runtime.unwrap()),
-                "<runtime> is missing its type",
-                "expected <runtime type=\"blocking\" /> or <runtime type=\"embassy\" />",
-            ));
-            None
-        }
+    let runtime = match runtime {
+        Some(node) => match node.get_attr("type") {
+            Some("blocking") => Some(Runtime::Blocking),
+            Some("embassy") => Some(Runtime::Embassy),
+            Some(other) => {
+                errors.push(Diagnostic::error(
+                    codes::CORE_UNKNOWN_RUNTIME,
+                    type_span(node),
+                    "unknown runtime",
+                    format!("\"{other}\" is not a runtime (expected \"blocking\" or \"embassy\")"),
+                ));
+                None
+            }
+            None => {
+                errors.push(Diagnostic::error(
+                    codes::CORE_RUNTIME_WITHOUT_TYPE,
+                    node_span(node),
+                    "<runtime> is missing its type",
+                    "expected <runtime type=\"blocking\" /> or <runtime type=\"embassy\" />",
+                ));
+                None
+            }
+        },
         None => {
             errors.push(short("# espforge needs <runtime type=\"...\" />"));
             None
@@ -176,10 +175,9 @@ pub fn core_from_section<'n, 'a>(
         Some((_, Some("uart"))) => Console::Uart,
         Some((_, Some("jtag-serial"))) => Console::JtagSerial,
         Some((node, Some(other))) => {
-            let attr = node.get_attr_spanned("type").expect("type attr present");
             errors.push(Diagnostic::error(
                 codes::CORE_UNKNOWN_CONSOLE,
-                attr_span(attr),
+                type_span(node),
                 "unknown console",
                 format!("\"{other}\" is not a console (expected \"uart\" or \"jtag-serial\")"),
             ));
@@ -295,6 +293,14 @@ pub fn core_from_section<'n, 'a>(
         )),
         _ => Err(errors),
     }
+}
+
+/// The span of a `<… type="…">` value, or the element's own when the node kept
+/// no spanned attribute (a value is always present where this is called).
+fn type_span(node: &ParsedNode<'_>) -> std::ops::Range<usize> {
+    node.get_attr_spanned("type")
+        .map(attr_span)
+        .unwrap_or_else(|| node_span(node))
 }
 
 /// A `<logger>` value outside its choices, located at the value as written.

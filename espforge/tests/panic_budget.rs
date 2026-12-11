@@ -34,12 +34,12 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 /// `(crate directory, production panic sites)`. Shrink-only. Targets per phase
 /// are in `rewrite-solidcraft-principles.md` §4: C took every crate but
-/// `espforge-elements`, D takes that one.
+/// `espforge-elements`, D took that last one, so the table is all zeros.
 const BUDGET: [(&str, usize); 7] = [
     ("espf", 0),
     ("espforge-diagnostics", 0),
     ("espforge-schema", 0),
-    ("espforge-elements", 45),
+    ("espforge-elements", 0),
     ("espforge-core", 0),
     ("espforge-emit", 0),
     ("espforge", 0),
@@ -204,10 +204,10 @@ fn production_panic_sites_match_the_budget() {
 /// A `pub fn` that promises never to return is a panic with a nicer type.
 ///
 /// §4's other per-function check (no `.expect` inside a `pub fn` body) is
-/// subsumed while the aggregate above is zero, which it now is for every crate
-/// but `espforge-elements`: no function can hide a site the table does not
-/// already count. It becomes meaningful with Phase D, when that last aggregate
-/// reaches zero.
+/// subsumed now that the aggregate above is zero for every crate: no function
+/// can hide a site the table does not already count. Keeping the aggregate
+/// exact is what makes this half redundant by construction rather than by
+/// inspection.
 #[test]
 fn no_public_function_promises_to_never_return() {
     let root = workspace_root();

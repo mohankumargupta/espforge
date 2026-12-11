@@ -142,8 +142,13 @@ impl Element for WifiStationElement {
         let interface = cx
             .schema()
             .element("wifi_station")
-            .and_then(|element| element.provides.clone())
-            .expect("`<wifi_station>` declares the interface it provides");
+            .and_then(|element| element.provides.clone());
+        let Some(interface) = interface else {
+            return Err(cx.internal(
+                node_span(node),
+                "`<wifi_station>` declares no interface".to_string(),
+            ));
+        };
         cx.add_provider(&interface, id.raw.clone());
         cx.push_service(Service::WifiStation(WifiStationService {
             id,

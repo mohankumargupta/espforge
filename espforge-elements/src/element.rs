@@ -255,6 +255,22 @@ impl<'s> LowerCx<'s> {
         Reported
     }
 
+    /// Record one internal bug (`E1301`): the catalogue and the lowering
+    /// disagree about something an element relies on.
+    ///
+    /// The element skips what it cannot express and returns, so the run still
+    /// reaches every other element and reports all the bugs at once. This is
+    /// the panic-free replacement for an `expect` on a value the constructors
+    /// "always" declare.
+    pub fn internal(&mut self, span: Range<usize>, what: impl Into<String>) -> Reported {
+        self.report(
+            codes::INTERNAL,
+            span,
+            format!("espforge bug: {}", what.into()),
+            "this is an espforge bug; please report it with the project that triggered it",
+        )
+    }
+
     /// Record a warning. It does not stop lowering and does not make the
     /// build fail; it rides on the board so the pipeline can print it.
     pub fn warn(

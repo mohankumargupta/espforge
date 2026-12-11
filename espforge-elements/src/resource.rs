@@ -10,7 +10,8 @@
 //! plus its emission; it no longer costs a variant and a `match` arm in every
 //! consumer. The constructors are the one place that knows which named values a
 //! class must carry, so emission reads them through the typed accessors and a
-//! missing one is an internal bug, not a user error.
+//! value a class should have declared but did not is a `None` the emitter
+//! records as its own bug, never a panic.
 
 use std::collections::BTreeMap;
 
@@ -170,12 +171,6 @@ impl Resource {
         self.runtime_feature.as_deref()
     }
 
-    /// The peripheral name, which every emitting class declares.
-    pub fn require_peripheral(&self) -> &str {
-        self.peripheral()
-            .unwrap_or_else(|| self.missing("peripheral"))
-    }
-
     /// The pin this resource owns under `name`.
     pub fn pin(&self, name: &str) -> Option<&ClaimedPin> {
         self.pins.get(name)
@@ -186,19 +181,9 @@ impl Resource {
         self.pins.iter().map(|(name, pin)| (name.as_str(), pin))
     }
 
-    /// The pin under `name`, which the class constructor always declares.
-    pub fn require_pin(&self, name: &str) -> &ClaimedPin {
-        self.pin(name).unwrap_or_else(|| self.missing(name))
-    }
-
     /// The number under `name` (`frequency`, `mode`, `baud`).
     pub fn number(&self, name: &str) -> Option<u32> {
         self.params.get(name).and_then(ResourceParam::number)
-    }
-
-    /// The number under `name`, which the class constructor always declares.
-    pub fn require_number(&self, name: &str) -> u32 {
-        self.number(name).unwrap_or_else(|| self.missing(name))
     }
 
     /// The symbolic value under `name` (`direction`, `idle_level`).
@@ -217,20 +202,6 @@ impl Resource {
     /// The pool that serves `capability`, if the resource has one.
     pub fn slot_spec(&self, capability: &str) -> Option<&SlotSpec> {
         self.slots.iter().find(|spec| spec.capability == capability)
-    }
-
-    /// A named value the class constructor should have declared.
-    fn missing(&self, name: &str) -> ! {
-        debug_assert!(
-            false,
-            "a `{}` resource declares no `{name}`",
-            self.class,
-            name = name
-        );
-        panic!(
-            "resource `<{} id=\"{}\">` declares no `{name}`",
-            self.class, self.id.raw
-        )
     }
 
     /// `<i2c>`: one controller and the two pins it owns.
@@ -331,8 +302,11 @@ impl Resource {
     }
 
     /// The service-clock frequency every class carries in kHz.
-    pub fn khz(&self) -> u32 {
-        self.require_number("frequency")
+    ///
+    /// `None` means this class does not publish one; every emitting class
+    /// does, so a caller records it as an emitter bug rather than guessing.
+    pub fn khz(&self) -> Option<u32> {
+        self.number("frequency")
     }
 }
 
@@ -413,19 +387,9 @@ impl ResourceBinding {
         self.pins.get(name)
     }
 
-    /// The pin under `name`, which the binding constructor always declares.
-    pub fn require_pin(&self, name: &str) -> &ClaimedPin {
-        self.pin(name).unwrap_or_else(|| self.missing(name))
-    }
-
     /// The slot number under `name` (`channel`).
     pub fn slot(&self, name: &str) -> Option<u8> {
         self.slots.get(name).copied()
-    }
-
-    /// The slot number under `name`, which the binding constructor declares.
-    pub fn require_slot(&self, name: &str) -> u8 {
-        self.slot(name).unwrap_or_else(|| self.missing(name))
     }
 
     /// The number under `name` (`address`, `spi_khz`, `spi_mode`, ...).
@@ -477,8 +441,8 @@ impl ResourceBinding {
     }
 
     /// The RMT channel this binding allocated.
-    pub fn channel(&self) -> u8 {
-        self.require_slot("channel")
+    pub fn channel(&self) -> Option<u8> {
+        self.slot("channel")
     }
 
     /// Which way this RMT channel moves pulses.
@@ -494,10 +458,8 @@ impl ResourceBinding {
     }
 
     /// The channel's clock divider.
-    pub fn clk_divider(&self) -> u8 {
-        self.number("clk_divider")
-            .map(|divider| divider as u8)
-            .unwrap_or_else(|| self.missing("clk_divider"))
+    pub fn clk_divider(&self) -> Option<u8> {
+        self.number("clk_divider").map(|divider| divider as u8)
     }
 
     /// A channel's idle output level (TX only).
@@ -521,20 +483,6 @@ impl ResourceBinding {
             hz: self.number("carrier_hz")?,
             duty: self.number("duty")? as u8,
         })
-    }
-
-    /// A named value the binding constructor should have declared.
-    fn missing(&self, name: &str) -> ! {
-        debug_assert!(
-            false,
-            "a `{}` binding declares no `{name}`",
-            self.class,
-            name = name
-        );
-        panic!(
-            "a `<{}>` binding to `{}` declares no `{name}`",
-            self.class, self.bus.0
-        )
     }
 
     /// A device on an I2C bus: the address is part of the connection.
@@ -678,5 +626,49 @@ impl ResourceBinding {
         binding.endpoint = endpoint;
         binding.async_endpoint = async_endpoint;
         binding
+    }
+}
+
+/// Test-only accessors: a fixture knows the value is there, and a missing one
+/// is a broken fixture rather than a user's mistake.
+///
+/// Production code uses `pin()`/`number()`/`peripheral()` and handles the
+/// `None` (emission records it as `E1301`). These live at the end of the file
+/// so the panic ratchet, which truncates a file at its first `#[cfg(test)]`,
+/// never mistakes them for production sites.
+#[cfg(test)]
+impl Resource {
+    /// The peripheral name a fixture declared.
+    pub fn require_peripheral(&self) -> &str {
+        self.peripheral()
+            .expect("a fixture resource declares its peripheral")
+    }
+
+    /// The pin a fixture declared under `name`.
+    pub fn require_pin(&self, name: &str) -> &ClaimedPin {
+        self.pin(name)
+            .unwrap_or_else(|| panic!("a fixture resource declares its `{name}` pin"))
+    }
+
+    /// The number a fixture declared under `name`.
+    pub fn require_number(&self, name: &str) -> u32 {
+        self.number(name)
+            .unwrap_or_else(|| panic!("a fixture resource declares its `{name}`"))
+    }
+}
+
+/// Test-only accessors, for the same reason as [`Resource`]'s above.
+#[cfg(test)]
+impl ResourceBinding {
+    /// The pin a fixture declared under `name`.
+    pub fn require_pin(&self, name: &str) -> &ClaimedPin {
+        self.pin(name)
+            .unwrap_or_else(|| panic!("a fixture binding declares its `{name}` pin"))
+    }
+
+    /// The slot a fixture declared under `name`.
+    pub fn require_slot(&self, name: &str) -> u8 {
+        self.slot(name)
+            .unwrap_or_else(|| panic!("a fixture binding declares its `{name}` slot"))
     }
 }

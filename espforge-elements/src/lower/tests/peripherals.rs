@@ -618,7 +618,7 @@ fn i2c_lowers_to_a_bus() {
     assert_eq!(bus.peripheral(), Some("I2C0"));
     assert_eq!(bus.require_pin("sda").pin().0, 6);
     assert_eq!(bus.require_pin("scl").pin().0, 7);
-    assert_eq!(bus.khz(), 100);
+    assert_eq!(bus.khz().unwrap(), 100);
     assert_eq!(
         board.resources.claim_of(Pin(6)).unwrap().need,
         PinUse::Bidirectional
@@ -728,7 +728,7 @@ fn a_bus_pin_on_a_declared_gpio_points_at_the_gpio() {
 fn an_spi_frequency_in_mhz_is_the_same_clock() {
     let board =
         lower_src(&SPI.replace("frequency=\"100kHz\"", "frequency=\"40MHz\"")).expect("spi lowers");
-    assert_eq!(board.resources.buses()[0].khz(), 40_000);
+    assert_eq!(board.resources.buses()[0].khz().unwrap(), 40_000);
 }
 
 #[test]
@@ -828,7 +828,7 @@ fn rmt_lowers_to_a_bus_and_no_device() {
     let bus = &board.resources.buses()[0];
     assert_eq!(bus.class(), "rmt");
     assert_eq!(bus.peripheral(), Some("RMT"));
-    assert_eq!(bus.khz(), 80_000);
+    assert_eq!(bus.khz().unwrap(), 80_000);
 }
 
 /// The source clock is a chip fact: `esp32h2` counts pulse lengths against
@@ -836,7 +836,7 @@ fn rmt_lowers_to_a_bus_and_no_device() {
 #[test]
 fn the_default_rmt_clock_follows_the_chip() {
     let board = lower_on("esp32h2", RMT).expect("rmt lowers on h2");
-    assert_eq!(board.resources.buses()[0].khz(), 32_000);
+    assert_eq!(board.resources.buses()[0].khz().unwrap(), 32_000);
 }
 
 #[test]
@@ -871,7 +871,7 @@ fn two_rmt_tx_channels_share_one_block() {
             panic!("a raw channel is Device::Rmt");
         };
         assert_eq!(device.transport.direction(), crate::model::RmtDirection::Tx);
-        channels.push(device.transport.channel());
+        channels.push(device.transport.channel().unwrap());
         assert_eq!(
             board
                 .resources
@@ -899,7 +899,7 @@ fn rmt_auto_allocation_skips_a_manually_claimed_channel() {
     let Device::Rmt(auto) = &board.devices[1] else {
         panic!("a raw channel is Device::Rmt");
     };
-    assert_eq!(auto.transport.channel(), 1);
+    assert_eq!(auto.transport.channel().unwrap(), 1);
 }
 
 #[test]
@@ -1024,8 +1024,12 @@ fn the_ws2812_manifest_lowers_to_an_rmt_transport() {
     let transport = &device.transport;
     assert_eq!(transport.class(), "rmt");
     assert_eq!(transport.direction(), crate::model::RmtDirection::Tx);
-    assert_eq!(transport.channel(), 0, "the lowest free TX channel");
-    assert_eq!(transport.clk_divider(), 1);
+    assert_eq!(
+        transport.channel().unwrap(),
+        0,
+        "the lowest free TX channel"
+    );
+    assert_eq!(transport.clk_divider().unwrap(), 1);
     assert_eq!(transport.idle_level(), crate::model::RmtLevel::Low);
     assert_eq!(transport.carrier(), None);
     assert_eq!(board.driver_features(), ["ws2812-rmt"]);

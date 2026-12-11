@@ -37,10 +37,12 @@ impl Element for RmtTx {
 
     fn lower(&self, node: &ParsedNode<'_>, cx: &mut LowerCx<'_>) -> Result<(), Reported> {
         let tag = self.tag();
-        let element = cx
-            .schema()
-            .element(tag)
-            .expect("`<rmt_tx>` is in the bundled schema");
+        let Some(element) = cx.schema().element(tag) else {
+            return Err(cx.internal(
+                node_span(node),
+                format!("`<{tag}>` is not in the session schema"),
+            ));
+        };
         refuse_deferred(cx, node, tag)?;
         let attrs = rmt_tx::Attrs::from_node(node)
             .map_err(|issue| invalid_element(cx, node, tag, element, issue))?;
@@ -79,10 +81,12 @@ impl Element for RmtRx {
 
     fn lower(&self, node: &ParsedNode<'_>, cx: &mut LowerCx<'_>) -> Result<(), Reported> {
         let tag = self.tag();
-        let element = cx
-            .schema()
-            .element(tag)
-            .expect("`<rmt_rx>` is in the bundled schema");
+        let Some(element) = cx.schema().element(tag) else {
+            return Err(cx.internal(
+                node_span(node),
+                format!("`<{tag}>` is not in the session schema"),
+            ));
+        };
         refuse_deferred(cx, node, tag)?;
         let attrs = rmt_rx::Attrs::from_node(node)
             .map_err(|issue| invalid_element(cx, node, tag, element, issue))?;
@@ -165,10 +169,12 @@ fn lower_channel(
             format!("<{tag} id=\"{}\">: {why}", id.raw),
         ));
     };
-    let khz = cx
-        .bus(bus)
-        .map(|resource| resource.khz())
-        .expect("the bus was checked to be an RMT block");
+    let Some(khz) = cx.bus(bus).and_then(|resource| resource.khz()) else {
+        return Err(cx.internal(
+            span,
+            format!("`<{tag}>` binds to an RMT block with no frequency"),
+        ));
+    };
 
     let requested = match attrs.channel {
         Some(channel) if channel <= u32::from(u8::MAX) => Some(channel as u8),
@@ -254,10 +260,14 @@ fn lower_channel(
             "espforge_runtime::AsyncRmtRxEndpoint",
         ),
     };
-    let parse = |text: &str| {
-        RustType::parse(text).unwrap_or_else(|error| {
-            panic!("the runtime endpoint `{text}` is not a Rust type: {error}")
-        })
+    let (Some(endpoint), Some(async_endpoint)) = (
+        RustType::parse(endpoint).ok(),
+        RustType::parse(async_endpoint).ok(),
+    ) else {
+        return Err(cx.internal(
+            node_span(node),
+            format!("`<{tag}>` endpoint types are not Rust types"),
+        ));
     };
 
     cx.push_device(Device::Rmt(RmtChannelDevice {
@@ -271,8 +281,8 @@ fn lower_channel(
             clk_divider,
             attrs.idle_level,
             carrier,
-            Some(parse(endpoint)),
-            Some(parse(async_endpoint)),
+            Some(endpoint),
+            Some(async_endpoint),
         ),
     }));
     Ok(())

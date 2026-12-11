@@ -45,8 +45,21 @@ impl Element for PeripheralElement {
     }
 
     fn lower(&self, node: &ParsedNode<'_>, cx: &mut LowerCx<'_>) -> Result<(), Reported> {
-        let element = schema_element(cx, &self.tag);
-        let decl = decl_of(&element);
+        let Some(element) = schema_element(cx, &self.tag) else {
+            return Err(cx.internal(
+                node_span(node),
+                format!(
+                    "`<{}>` is registered from the periphery catalogue but is not a schema element",
+                    self.tag
+                ),
+            ));
+        };
+        let Some(decl) = element.peripheral.clone() else {
+            return Err(cx.internal(
+                node_span(node),
+                format!("`<{}>` has no `peripheral` catalogue block", element.tag),
+            ));
+        };
         let attrs = crate::dynamic_attrs::coerce(&element, node)
             .map_err(|issue| describe(cx, node, &decl, &element, issue))?;
 
@@ -112,17 +125,22 @@ impl Element for PeripheralElement {
                         }
                     },
                 },
-                ParamKind::Number => {
-                    attrs
-                        .number(&param.attr)
-                        .or(param.default)
-                        .unwrap_or_else(|| {
-                            panic!(
-                                "`{}` declares the `{}` parameter but no value to record",
-                                decl.tag, param.name
-                            )
-                        })
-                }
+                ParamKind::Number => match attrs.number(&param.attr).or(param.default) {
+                    Some(value) => value,
+                    None => {
+                        return Err(cx.report(
+                            codes::PERIPHERAL_INVALID_PARAM,
+                            span,
+                            format!("invalid {} {}", decl.tag, param.name),
+                            format!(
+                                "<{} id=\"{}\"> needs {}=\"...\"",
+                                decl.tag,
+                                resource.id().raw,
+                                param.attr
+                            ),
+                        ));
+                    }
+                },
                 // PWM keeps the period in Hz: 50Hz is a legal servo frame and
                 // not a whole number of kHz.
                 ParamKind::Hz => match attrs.text(&param.attr) {
@@ -242,23 +260,38 @@ impl Element for PeripheralElement {
                 tables.push((&slot.name, numbers));
             }
             for (slot, numbers) in &tables {
-                let capability = decl
-                    .slots
-                    .iter()
-                    .find(|declared| declared.name == *slot)
-                    .map(|declared| declared.capability.as_str())
-                    .expect("the table was collected from a declared slot");
+                let Some(declared) = decl.slots.iter().find(|declared| declared.name == *slot)
+                else {
+                    cx.internal(
+                        span.clone(),
+                        format!(
+                            "`<{}>` collected a `{slot}` table it never declared",
+                            decl.tag
+                        ),
+                    );
+                    continue;
+                };
                 resource
                     .slots
-                    .push(SlotSpec::new(slot, capability, numbers));
+                    .push(SlotSpec::new(slot, &declared.capability, numbers));
             }
             if let Some(unit) = decl.slots.iter().find(|slot| slot.unit) {
-                let numbers = tables
+                let Some(numbers) = tables
                     .iter()
                     .find(|(name, _)| *name == unit.name)
                     .map(|(_, numbers)| numbers.clone())
-                    .expect("the unit slot has a table");
-                let provider = resource.require_peripheral().to_string();
+                else {
+                    return Err(cx.internal(
+                        span.clone(),
+                        format!("`<{}>` has no table for its `{}` unit", decl.tag, unit.name),
+                    ));
+                };
+                let Some(provider) = resource.peripheral().map(str::to_string) else {
+                    return Err(cx.internal(
+                        span.clone(),
+                        format!("`<{}>` records no peripheral", decl.tag),
+                    ));
+                };
                 let pool = SlotPool {
                     prefix: format!("{provider}.{}", unit.name),
                     noun: unit.name.clone(),
@@ -298,23 +331,8 @@ fn parse_bits(raw: &str) -> Option<u32> {
 ///
 /// Cloned because [`LowerCx::schema`] borrows the session while `cx.report`
 /// borrows it mutably; the element is small and lowering runs once per node.
-fn schema_element(cx: &LowerCx<'_>, tag: &str) -> SchemaElement {
-    cx.schema()
-        .element(tag)
-        .unwrap_or_else(|| {
-            panic!(
-                "`<{tag}>` is registered from the periphery catalogue but is not a schema element"
-            )
-        })
-        .clone()
-}
-
-/// The catalogue block the element carries.
-fn decl_of(element: &SchemaElement) -> PeripheralDecl {
-    element
-        .peripheral
-        .clone()
-        .unwrap_or_else(|| panic!("`<{}>` has no `peripheral` catalogue block", element.tag))
+fn schema_element(cx: &LowerCx<'_>, tag: &str) -> Option<SchemaElement> {
+    cx.schema().element(tag).cloned()
 }
 
 /// The owner kind a class claims with.
@@ -382,11 +400,18 @@ fn resolve_peripheral(
         .strip_prefix(&decl.ids.prefix)
         .and_then(|rest| rest.parse::<u8>().ok())
         .filter(|instance| (first..=last).contains(instance));
-    let available = decl
-        .ids
-        .instances
-        .as_deref()
-        .map(|table| chip_instances(cx.chip(), table).max(1));
+    let available = match decl.ids.instances.as_deref() {
+        Some(table) => {
+            let Some(count) = chip_instances(cx.chip(), table) else {
+                return Err(cx.internal(
+                    span.clone(),
+                    format!("`<{}>` names the unknown chip table `{table}`", decl.tag),
+                ));
+            };
+            Some(count.max(1))
+        }
+        None => None,
+    };
 
     if decl.ids.limit == IdLimit::Offered {
         // The chip's own table is the whole answer: an id it does not offer is
@@ -449,12 +474,12 @@ fn peripheral_name(decl: &PeripheralDecl, raw: &str) -> String {
 }
 
 /// The chip table a catalogue `instances` name refers to.
-fn chip_instances(chip: &str, table: &str) -> usize {
+fn chip_instances(chip: &str, table: &str) -> Option<usize> {
     match table {
-        "i2c" => crate::chips::i2c_instances(chip),
-        "spi" => crate::chips::spi_instances(chip),
-        "uart" => crate::chips::uart_instances(chip),
-        other => panic!("`{other}` is not a chip instance table"),
+        "i2c" => Some(crate::chips::i2c_instances(chip)),
+        "spi" => Some(crate::chips::spi_instances(chip)),
+        "uart" => Some(crate::chips::uart_instances(chip)),
+        _ => None,
     }
 }
 
@@ -522,11 +547,15 @@ fn describe(
         // A parameter with its own code (`mode`) keeps its own title and its
         // own list of accepted values; everything else is a pin problem.
         Issue::Invalid { attr, value } => {
-            let Some(param) = decl
-                .params
-                .iter()
-                .find(|param| param.attr == attr && param.code.is_some())
-            else {
+            let Some(param) = decl.params.iter().find(|param| param.attr == attr) else {
+                return cx.report(
+                    decl.invalid_pin,
+                    node_span(node),
+                    format!("invalid {} pin", decl.tag),
+                    pin_problem(decl, id, attr),
+                );
+            };
+            let Some(code) = param.code else {
                 return cx.report(
                     decl.invalid_pin,
                     node_span(node),
@@ -535,13 +564,13 @@ fn describe(
                 );
             };
             cx.report(
-                param.code.expect("the parameter has a code"),
+                code,
                 node_span(node),
                 format!("invalid {} {}", decl.tag, param.name),
                 format!(
                     "<{} id=\"{id}\"> {attr}=\"{value}\" must be {}",
                     decl.tag,
-                    accepted_values(element, attr)
+                    accepted_values(element, attr).unwrap_or_else(|| "a valid value".to_string())
                 ),
             )
         }
@@ -556,21 +585,17 @@ fn describe(
 
 /// The values a parameter accepts, as the element's own `range`/`choices`
 /// spell them (`0, 1, 2 or 3`).
-fn accepted_values(element: &SchemaElement, attr: &str) -> String {
+fn accepted_values(element: &SchemaElement, attr: &str) -> Option<String> {
     let declared = element
         .attrs
         .iter()
-        .find(|declared| declared.name == attr)
-        .unwrap_or_else(|| panic!("`{}` has no `{attr}` attribute", element.tag));
+        .find(|declared| declared.name == attr)?;
     if let Some((low, high)) = declared.range {
         let values: Vec<String> = (low..=high).map(|value| value.to_string()).collect();
-        return or_list(&values);
+        return Some(or_list(&values));
     }
     if let AttrKind::Choice(choices) = &declared.kind {
-        return or_list(choices);
+        return Some(or_list(choices));
     }
-    panic!(
-        "`{}` reports a code for `{attr}`, which declares neither a range nor choices",
-        element.tag
-    );
+    None
 }

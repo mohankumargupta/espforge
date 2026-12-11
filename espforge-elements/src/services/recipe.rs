@@ -43,14 +43,18 @@ impl Element for ServiceRecipeElement {
 
     fn lower<'s>(&self, node: &ParsedNode<'_>, cx: &mut LowerCx<'s>) -> Result<(), Reported> {
         let tag = self.tag.as_str();
-        let element = cx
-            .schema()
-            .element(tag)
-            .unwrap_or_else(|| panic!("`<{tag}>` is not in the schema"));
-        let recipe = element
-            .service_recipe
-            .as_ref()
-            .expect("a ServiceRecipeElement is only built for an element with a service_recipe");
+        let Some(element) = cx.schema().element(tag) else {
+            return Err(cx.internal(
+                node_span(node),
+                format!("`<{tag}>` is not in the session schema"),
+            ));
+        };
+        let Some(recipe) = element.service_recipe.as_ref() else {
+            return Err(cx.internal(
+                node_span(node),
+                format!("`<{tag}>` is not a service recipe"),
+            ));
+        };
 
         // 1. one coercion pass: presence, kind and allowed values, with the
         // schema's defaults filled in.
@@ -100,7 +104,12 @@ impl Element for ServiceRecipeElement {
         let mut config_fields: Vec<(String, RustExpr)> = Vec::new();
         let mut const_field: Option<(String, String)> = None;
         for field in &recipe.fields {
-            let kind = kind_of(element, &field.name);
+            let Some(kind) = kind_of(element, &field.name) else {
+                return Err(cx.internal(
+                    node_span(node),
+                    format!("`<{tag}>` field `{}` is not an attribute", field.name),
+                ));
+            };
             let value = values.spelling(&field.name);
 
             if field.non_empty && value.is_empty() {
@@ -197,11 +206,26 @@ impl Element for ServiceRecipeElement {
         }
 
         // 7. the arguments after the config, in recipe order.
-        let extra_args = recipe
-            .args
-            .iter()
-            .map(|name| literal(&values.spelling(name), kind_of(element, name)))
-            .collect();
+        let mut extra_args = Vec::new();
+        for name in &recipe.args {
+            let Some(kind) = kind_of(element, name) else {
+                return Err(cx.internal(
+                    node_span(node),
+                    format!("`<{tag}>` argument `{name}` is not an attribute"),
+                ));
+            };
+            let argument = literal(&values.spelling(name), kind).map_err(|message| {
+                invalid_syntax(
+                    cx,
+                    node,
+                    tag,
+                    &id,
+                    &format!("the `{name}` argument"),
+                    &message,
+                )
+            })?;
+            extra_args.push(argument);
+        }
 
         let ty = rust_type(
             cx,
@@ -312,25 +336,25 @@ fn generic_path(path: &str, argument: Option<&str>) -> String {
 }
 
 /// The kind the schema declares for `name`.
-fn kind_of<'a>(element: &'a espforge_schema::Element, name: &str) -> &'a AttrKind {
-    &element
+fn kind_of<'a>(element: &'a espforge_schema::Element, name: &str) -> Option<&'a AttrKind> {
+    element
         .attrs
         .iter()
         .find(|attr| attr.name == name)
-        .unwrap_or_else(|| panic!("`<{}>` has no attribute `{name}`", element.tag))
-        .kind
+        .map(|attr| &attr.kind)
 }
 
 /// The Rust expression an attribute's value is written as: a string is a
 /// quoted literal, a `u32` keeps its type (so a cast reads like the
 /// hand-written emitters did), and a flag or a `u8` is a literal.
-fn literal(value: &str, kind: &AttrKind) -> RustExpr {
+///
+/// `Err` is the syntax error the schema validated away at load, so a caller
+/// reports it as a recipe bug rather than panicking.
+fn literal(value: &str, kind: &AttrKind) -> Result<RustExpr, String> {
     match kind {
-        AttrKind::Str => RustExpr::string(value),
-        AttrKind::U32 => {
-            RustExpr::parse(&format!("{value}u32")).expect("a u32 attribute is a Rust literal")
-        }
-        _ => RustExpr::parse(value).expect("the schema validated the attribute value"),
+        AttrKind::Str => Ok(RustExpr::string(value)),
+        AttrKind::U32 => RustExpr::parse(&format!("{value}u32")).map_err(|error| error.to_string()),
+        _ => RustExpr::parse(value).map_err(|error| error.to_string()),
     }
 }
 
@@ -349,7 +373,8 @@ fn expression(
     value: &str,
     kind: &AttrKind,
 ) -> Result<RustExpr, Reported> {
-    let literal = literal(value, kind);
+    let literal = literal(value, kind)
+        .map_err(|message| invalid_syntax(cx, node, tag, id, &field.name, &message))?;
     match &field.expr {
         Some(text) => {
             let template = ServiceExprTemplate::parse(text, &field.name).map_err(|error| {

@@ -58,14 +58,15 @@ impl Element for DriverElement {
 
     fn lower<'s>(&self, node: &ParsedNode<'_>, cx: &mut LowerCx<'s>) -> Result<(), Reported> {
         let tag = self.tag.as_str();
-        let element = cx
-            .schema()
-            .element(tag)
-            .unwrap_or_else(|| panic!("`<{tag}>` is not in the schema"));
-        let recipe = element
-            .driver
-            .as_ref()
-            .expect("a DriverElement is only built for an element with a driver recipe");
+        let Some(element) = cx.schema().element(tag) else {
+            return Err(cx.internal(
+                node_span(node),
+                format!("`<{tag}>` is not in the session schema"),
+            ));
+        };
+        let Some(recipe) = element.driver.as_ref() else {
+            return Err(cx.internal(node_span(node), format!("`<{tag}>` is not a driver recipe")));
+        };
 
         // 1. the schema's own rules: presence, kind, allowed values, defaults.
         //
@@ -97,14 +98,21 @@ impl Element for DriverElement {
         // attributes come from the composite's own (`from=`) or are fixed by
         // the manifest (`value=`), so the spec never writes the part.
         for part in &recipe.parts {
-            let part_element = cx
-                .schema()
-                .element(&part.tag)
-                .unwrap_or_else(|| panic!("`<{}>` is not in the schema", part.tag));
-            let part_recipe = part_element
-                .driver
-                .as_ref()
-                .expect("`compose` is checked against a device recipe at load");
+            let Some(part_element) = cx.schema().element(&part.tag) else {
+                return Err(cx.internal(
+                    node_span(node),
+                    format!(
+                        "composed part `<{}>` is not in the session schema",
+                        part.tag
+                    ),
+                ));
+            };
+            let Some(part_recipe) = part_element.driver.as_ref() else {
+                return Err(cx.internal(
+                    node_span(node),
+                    format!("composed part `<{}>` is not a driver recipe", part.tag),
+                ));
+            };
             let part_id = Ident::new(
                 format!("{}_{}", id.rust_name(), part.tag.replace('-', "_")),
                 id.span.clone(),
@@ -704,7 +712,10 @@ fn lower_recipe<'s>(
         }));
     }
     let Some(bus) = bus else {
-        unreachable!("a bus device resolved its bus above")
+        return Err(cx.internal(
+            node_span(node),
+            format!("`<{tag}>` is not busless but resolved no bus"),
+        ));
     };
 
     // 10b. one concrete bus binding, so emission never has to rediscover the
@@ -743,13 +754,16 @@ fn lower_recipe<'s>(
             let (khz, mode) = match spi_config {
                 Some(config) => (config.khz, config.mode),
                 None => {
-                    let resource = cx.bus(bus).unwrap_or_else(|| {
-                        panic!("`<{tag}>` binds to an SPI bus that was not lowered")
+                    let recorded = cx.bus(bus).and_then(|resource| {
+                        Some((resource.number("frequency")?, resource.number("mode")?))
                     });
-                    (
-                        resource.require_number("frequency"),
-                        resource.require_number("mode") as u8,
-                    )
+                    let Some((khz, mode)) = recorded else {
+                        return Err(cx.internal(
+                            node_span(node),
+                            format!("`<{tag}>` binds to an SPI bus with no clock or mode"),
+                        ));
+                    };
+                    (khz, mode as u8)
                 }
             };
             ResourceBinding::spi(
@@ -858,10 +872,12 @@ fn lower_recipe<'s>(
                     format!("<{tag} id=\"{}\">: {why}", id.raw),
                 ));
             };
-            let khz = cx
-                .bus(bus)
-                .map(|resource| resource.khz())
-                .expect("the bus was checked to be an RMT block");
+            let Some(khz) = cx.bus(bus).and_then(|resource| resource.khz()) else {
+                return Err(cx.internal(
+                    node_span(node),
+                    format!("`<{tag}>` binds to an RMT block with no frequency"),
+                ));
+            };
 
             let requested = match values.number("channel") {
                 Some(channel) if channel <= u32::from(u8::MAX) => Some(channel as u8),
@@ -972,7 +988,12 @@ fn lower_recipe<'s>(
                 endpoint.clone(),
                 async_endpoint.clone(),
             )?,
-            None => unreachable!("the pooled bus `{kind}` was checked against the recipe"),
+            None => {
+                return Err(cx.internal(
+                    node_span(node),
+                    format!("`<{tag}>` binds to a `{kind}` bus with no pool recipe"),
+                ));
+            }
         },
     };
 
@@ -1009,25 +1030,25 @@ fn pooled_binding(
     // Copy what the slot needs out of the resource before `cx` is borrowed
     // mutably to claim the pin and the slot.
     let (provider, slot_name, capability, slots) = {
-        let resource = cx
-            .bus(bus)
-            .unwrap_or_else(|| panic!("`<{tag}>` binds to a `{class}` bus that was not lowered"));
-        let spec = resource
-            .slots
-            .iter()
-            .find(|slot| slot.name == pool.slot)
-            .unwrap_or_else(|| {
-                panic!(
-                    "`<{tag}>` binds to a `{class}` bus that publishes no `{}` pool",
+        let copied = cx.bus(bus).and_then(|resource| {
+            let spec = resource.slots.iter().find(|slot| slot.name == pool.slot)?;
+            Some((
+                resource.peripheral()?.to_string(),
+                spec.name.clone(),
+                spec.capability.clone(),
+                spec.slots.clone(),
+            ))
+        });
+        let Some(copied) = copied else {
+            return Err(cx.internal(
+                node_span(node),
+                format!(
+                    "`<{tag}>` binds to a `{class}` bus with no `{}` pool",
                     pool.slot
-                )
-            });
-        (
-            resource.require_peripheral().to_string(),
-            spec.name.clone(),
-            spec.capability.clone(),
-            spec.slots.clone(),
-        )
+                ),
+            ));
+        };
+        copied
     };
 
     let owner = Owner::new(OwnerKind::Device(tag.to_string()), id.clone());
@@ -1291,15 +1312,22 @@ fn slots(
     let mut factory_values: BTreeMap<String, RustExpr> = BTreeMap::new();
     // `{address}` is the element's. A recipe that maps it turns each address
     // into the crate's own value; without a map it is the 7-bit number.
-    let mapped_address = address.and_then(|address| {
-        recipe.address_map.as_ref().map(|entries| {
-            entries
-                .iter()
-                .find(|(known, _)| *known == address)
-                .map(|(_, text)| text.as_str())
-                .unwrap_or_else(|| panic!("`<{tag}>` has no mapping for address 0x{address:02X}"))
-        })
-    });
+    let mapped_address = match (address, recipe.address_map.as_ref()) {
+        (Some(address), Some(entries)) => {
+            let Some((_, text)) = entries.iter().find(|(known, _)| *known == address) else {
+                return Err(invalid_recipe(
+                    cx,
+                    node,
+                    tag,
+                    id,
+                    "the mapped address",
+                    &format!("no mapping for address 0x{address:02X}"),
+                ));
+            };
+            Some(text.as_str())
+        }
+        _ => None,
+    };
     for arg in &recipe.args {
         // The endpoint does not exist until the bus is emitted: the model
         // inserts it at this argument's position, so lowering skips it.
@@ -1491,20 +1519,21 @@ fn mapped(
     values: &ValidatedAttrs<'_>,
 ) -> Result<MappedValue, Reported> {
     let spelling = bindings.spelling(values, element, &arg.name);
-    let text = arg
-        .map
-        .as_ref()
-        .and_then(|map| {
-            map.iter()
-                .find(|(value, _)| *value == spelling)
-                .map(|(_, expression)| expression.as_str())
-        })
-        .unwrap_or_else(|| {
-            panic!(
-                "`<{}>` has no mapping for {}=\"{spelling}\"",
-                element.tag, arg.name
-            )
-        });
+    let text = arg.map.as_ref().and_then(|map| {
+        map.iter()
+            .find(|(value, _)| *value == spelling)
+            .map(|(_, expression)| expression.as_str())
+    });
+    let Some(text) = text else {
+        return Err(invalid_recipe(
+            cx,
+            node,
+            tag,
+            id,
+            &format!("the value of `{}`", arg.name),
+            &format!("the recipe has no mapping for {}=\"{spelling}\"", arg.name),
+        ));
+    };
     MappedValue::parse(text, needs_type, true).map_err(|message| {
         invalid_recipe(
             cx,
