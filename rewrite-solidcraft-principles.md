@@ -481,8 +481,8 @@ gates-slow: gates
 
 ### 5.1 Golden lifecycle (this is the part the greenfield doc got backwards)
 
-Goldens are **the oracle until Phase F**. They are cheap (byte compare, no cargo),
-they catch everything, and they are auto-updatable:
+Goldens are **the oracle until Phase F** (deferred, §5.3). They are cheap (byte
+compare, no cargo), they catch everything, and they are auto-updatable:
 
 ```sh
 UPDATE_GOLDENS=1 cargo test -p espforge --test golden_projects
@@ -539,6 +539,19 @@ Delete `tests/golden/` only when **all** hold:
 
 If (2) cannot reach 61/61 without hand-written cases for each, that is the signal
 that the goldens were doing real work and the gate is not ready — keep them.
+
+**Evaluated at `701071a` (Phase E), 2026-12-11 — not eligible.** (1), (2) and (4)
+hold; (3) cannot hold yet: the invariants landed in `701071a`, after `v0.9.4`
+(2026-11-29) and before the `v0.9.5` tag, so no tagged release has ever carried
+them. Gates 5 and 6 were measured green on `dev` at `701071a`
+(`golden_projects -- --ignored`, 224 s; `generated_projects_compile --
+--ignored`, 156 s, 45 cases compiled and the one `esp32s3` case skipped by
+name): that is the first sample of the soak, not the soak.
+
+A **release cycle** here is two consecutive tags, both shipped with the
+invariants in the tree. The first such cycle is `v0.9.5` → the tag after it:
+`v0.9.5` ships the suite, the next tag closes the cycle. Phase F becomes
+available after that tag, with `just gates-slow` green at both ends.
 
 ---
 
@@ -806,10 +819,30 @@ toolchain). Gate 9 still unrun.
 **Rollback:** revert; the test files and the two dev-dependencies are the whole
 diff.
 
-### Phase F — Retire the goldens (1 session, decision gate)
+### Phase F — Retire the goldens (decision gate: deferred, keep them)
 
-Only if §5.3's four conditions hold. Otherwise stop and keep them; the plan is
-still successful without this phase.
+**Decision at `701071a`: keep the goldens.** Three of §5.3's four conditions
+hold today — every invariant green (1), `golden_coverage.rs` at 61/61 (2), and
+the four device shapes asserted on the artefacts the comparator reads (4, see
+Phase E). Condition 3 is a soak, and a soak cannot be short-circuited: the
+invariants arrived in `701071a`, after `v0.9.4` and before the `0.9.5` tag, so
+they have never shipped inside a release. Gates 5 and 6 were re-measured green
+at `701071a` (`golden_projects -- --ignored`: 61 trees byte-identical, 224 s;
+`generated_projects_compile -- --ignored`: 156 s, 45 cases compiled, the one
+`esp32s3` case skipped by name). That is the first sample of the cycle, and the
+plan counts cycles, not samples.
+
+Re-open this phase after the tag that follows `v0.9.5`, once one full cycle has
+run with the suite green at both ends. Then: delete `espforge/tests/golden/`
+(823 files over 61 trees), drop `golden_projects.rs` and the `just goldens` /
+`UPDATE_GOLDENS` procedure, and let `golden_coverage.rs` plus the archetype
+compile carry the gate — the coverage test already fails when a cell loses its
+archetype case or its invariant. Update §5.1, §9 and `CHANGELOG.md` in that same
+commit. What this phase must *not* do is delete the goldens while condition 3
+is unmet: the point of §5.3 is that retirement is evidence, not tidiness.
+
+**Gate:** no diff, no test change. The decision itself is the deliverable.
+**Rollback:** none needed — nothing was removed.
 
 ### Phase G — Machine output (2 sessions)
 
@@ -903,6 +936,9 @@ The rewrite changes generated text, so it changes users' `src/generated.rs`,
 - [x] `emit_invariants.rs` 15/15; `golden_coverage.rs` 61/61 (Phase E; if Phase
       F is executed, the golden directory is gone and the coverage test stands
       alone).
+- [ ] Phase F (goldens retired): **deferred at `701071a`** — §5.3(1), (2) and
+      (4) hold, (3) is a release-cycle soak the suite has not yet shipped in.
+      Re-check after the tag following `v0.9.5`.
 - [ ] `check`, `gen`, `doctor`, `catalog` accept `--format json` with a stable,
       snapshot-tested schema (§3.5).
 - [ ] `espforge check --compat` exists and the CHANGELOG documents per-phase
