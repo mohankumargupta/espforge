@@ -166,7 +166,8 @@ command module and should not be interleaved with the panic sweep.
 chip" one data block, cross-checked against `esp-metadata-generated` at test
 time (already a dependency of `elements` and `emit`). Real value, low risk,
 **gated** behind Phase E's entry criteria (§6.6) because it buys maintainability,
-not correctness.
+not correctness. **Landed as Phase H:** `espforge-schema/src/chips.kdl` is now
+the one writer and `chips.rs` projects it.
 
 ### 2.6 What is explicitly *not* a gap
 
@@ -910,6 +911,67 @@ Entry criteria (all): Phases B–D landed, `chips.rs` unchanged since Phase B, a
 two chips, keep `chips.rs` and record why — data that is wrong is worse than
 data that is scattered.
 
+**Landed.** The catalogue is `espforge-schema/src/chips.kdl`: `format_version 2`
+once, one `chip` block per part.
+
+```kdl
+chip "esp32c3" {
+    description "RISC-V single-core, Wi-Fi 4 + BLE 5"
+    wokwi_board "board-esp32-c3-devkitm-1"
+    pins total=22 flash="11,12,13,14,15,16,17" strapping="2,8,9"
+    ledc timers=4 channels=6 max_duty_bits=14
+    rmt tx="0,1" rx="2,3" base_mhz=80
+}
+```
+
+Pin lists are comma-separated and an absent list is an empty one. An absent
+`ledc`/`rmt`/`pcnt` block is the old `None` arm written down per block, not per
+`match` arm: `esp32c5`, `esp32c61`, `esp32s31` and `esp32p4` each have at least
+one table nobody has verified, and the file says which. `target`, `arch`,
+`usb_serial_jtag`, the controller counts and block presence are deliberately
+absent, though the sketch listed them: `esp-metadata` answers each of them, so
+writing them down would be the second copy this phase exists to remove.
+
+The loader is `espforge-schema/src/chips.rs` (`CHIPS_KDL`, `load`, `all`,
+`get`), parsed once in a `LazyLock` under the Phase C/D rule for bundled data:
+`debug_assert!` plus an empty catalogue in a release build.
+`espforge-elements/build.rs` loads it too, so a malformed block fails the build
+instead of reaching a binary. The projection in `espforge-elements/src/chips.rs`
+builds `ChipDef` once, borrowed from the catalogue's static data; `defs`, `def`,
+`caps`, `rmt_caps`, `ledc_caps`, `slot_table`, `has_peripheral` and the instance
+counters keep their signatures, so no caller changed. `ChipDef` gained `ledc`
+and `pcnt_units`, which deleted the two hand-written `match` arms, and the pin
+table (≈170 lines) became a 40-line projection. `NOT_YET_SUPPORTED` stays.
+
+**The gate's verdict.** Run against the pre-existing Rust table, the cross-check
+compared all eleven chips with `esp-metadata` and found exactly one
+disagreement: `esp32p4.ledc_channels` (table 8 — `esp-metadata` has
+`soc_has_ledc` but no `ledc_channel_count` for that part). The check therefore
+skips a fact `esp-metadata` does not report and fails on every fact it does; no
+chip is exempted by name. One chip is under the two-chip skip criterion, so the
+catalogue was extracted.
+
+**Deviation from the sketch:** pins stay in `chips.kdl` rather than being read
+from `Chip::pins()`, which 0.5.3 *does* expose at run time (the old comment said
+it did not). Reading them at run time means filtering `limitations` into owned
+`Vec<u8>`s, which either changes `PinCaps`' public shape (`&'static` slices,
+`Copy`) or leaks; the cross-check gives the same guarantee at test time, so this
+is a checked copy, not a second source of truth: all four `pins` fields are
+compared (with `flash` as the union of esp-metadata's `spi_*`/`octal_*` bus
+restrictions), and they agree on all eleven parts. `the_documented_pin_counts_match`
+was deleted (it was a third copy of the counts) and replaced by
+`every_metadata_chip_has_a_catalogue_block` and `every_pcnt_count_has_a_block`.
+
+**Gates:** 1–4 and 7 green (`cargo test --workspace`; the `chips` suites are 23
+tests in `elements` and 3 in `schema`, the cross-check among them; `fmt`;
+`clippy` on both crates with pre-existing warnings only). Golden diff: **none** —
+the projection serves the same bytes — so gate 5 was not rerun. Gate 9 still
+unrun.
+
+**Rollback:** revert; `chips.kdl`, `espforge-schema/src/chips.rs`, the
+projection in `espforge-elements/src/chips.rs` and the build-script load are the
+whole diff.
+
 ### Phase I — Deferred, entry-criteria-gated (2–4 sessions each, not required)
 
 | Item | Entry criteria | Why deferred |
@@ -956,7 +1018,7 @@ The rewrite changes generated text, so it changes users' `src/generated.rs`,
 | Invariant suite cannot cover 61/61 → goldens can't be retired | Medium | Low | `golden_coverage.rs` output | Keep goldens; Phase F is optional by design |
 | Phase A runtime API churn breaks hand-written app code | Medium | Medium | user reports; `--compat` output | Deprecated compat fns (§7.5) |
 | Xtensa never verified because it is local-only | High | Medium | an `esp32s3` user hits it | Gate 9 at every phase close, recorded as a line in the phase commit message |
-| Chip catalogue (Phase H) disagrees with `esp-metadata-generated` | Medium | Low | cross-check test | Skip criterion; keep `chips.rs` |
+| Chip catalogue (Phase H) disagrees with `esp-metadata-generated` | Medium | Low | cross-check test | Skip criterion; keep the Rust table. Landed: one metadata gap (`esp32p4` LEDC), no bad number |
 | Scope creep back into "rewrite `espf`/`schema`/`elements`" | Medium | High | a phase diff touching >50% of a crate it did not target | Phase diffs are auditable by crate; §2.6 lists what is out of bounds |
 
 ---
@@ -1026,6 +1088,7 @@ phase. Budget the wall-clock, not the diff size.
    which must return `Diagnostic` (§3.5).
 4. **Phase G:** `--format json` global flag or per-command? Recommendation:
    per-command with a shared `Output` type, so `espforge --help` stays readable.
-5. **Phase H:** does `doctor` need facts `chips.kdl` cannot express (reset
-   reasons, flash size)? If so, keep those in `chips.rs` and let the catalogue own
-   only the silicon tables it can cross-check.
+5. **Phase H (answered):** `doctor` needs no fact the catalogue cannot express.
+   It reads the toolchain and target environment, and the chip rows it prints are
+   `defs()` plus `NOT_YET_SUPPORTED`; reset reasons and flash size belong to the
+   user's `<board>`, not to the silicon table.

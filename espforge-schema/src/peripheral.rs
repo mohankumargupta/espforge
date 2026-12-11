@@ -33,9 +33,9 @@
 /// The chip slot tables a `slot` may name.
 ///
 /// The parser is where the name is validated, so the list lives here. The
-/// numbers behind each table come from `espforge-elements/src/chips.rs`, which
-/// this crate cannot reach; `chips::the_slot_tables_match_the_schema` asserts
-/// that the two lists are identical.
+/// numbers behind each table come from `chips.kdl`, projected by
+/// `espforge-elements/src/chips.rs`; that crate asserts this list and its own are
+/// identical (`the_slot_tables_match_the_schema`).
 pub const SLOT_TABLES: &[&str] = &["ledc_timers", "ledc_channels", "pcnt_units"];
 
 use std::ops::Range;

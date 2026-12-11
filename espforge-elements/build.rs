@@ -41,6 +41,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../espforge-schema/src/espf.schema.kdl");
     println!("cargo:rerun-if-changed=../espforge-schema/src/services.schema.kdl");
     println!("cargo:rerun-if-changed=../espforge-schema/src/peripherals.kdl");
+    println!("cargo:rerun-if-changed=../espforge-schema/src/chips.kdl");
     println!("cargo:rerun-if-changed=../espforge-schema/src/lib.rs");
     for (path, _) in espforge_schema::DRIVER_MANIFESTS {
         println!("cargo:rerun-if-changed=../{path}");
@@ -65,6 +66,16 @@ fn main() {
         }
         panic!("{text}")
     });
+
+    // The chip catalogue is data the crate projects at run time. Loading it
+    // here means a broken block fails the build instead of reaching a release
+    // binary as an empty chip registry.
+    if let Err(errors) = espforge_schema::chips::load(espforge_schema::chips::CHIPS_KDL) {
+        panic!(
+            "espforge-schema/src/chips.kdl does not load:\n  {}",
+            errors.join("\n  ")
+        );
+    }
 
     for tag in HAND_WRITTEN {
         assert!(

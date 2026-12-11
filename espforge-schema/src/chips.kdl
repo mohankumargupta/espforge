@@ -1,0 +1,118 @@
+// The chip catalogue: one `chip` block per part espforge can target.
+//
+// These are the facts esp-hal cannot derive for us: the pin table, the Wokwi
+// board, the one-line description, the RMT channel map, the LEDC numbers and
+// the PCNT unit count. Everything `esp-metadata-generated` can answer itself
+// (instance counts, block presence, the target triple, Xtensa vs RISC-V) is
+// read from that crate instead, so a new part with a third UART needs no edit
+// here.
+//
+// A block that leaves out `ledc`, `rmt` or `pcnt` is a deliberate "no verified
+// table yet": a guessed number compiles and fails on hardware. `esp32c5`,
+// `esp32c61` and `esp32s31` advertise RMT in esp-metadata but have no verified
+// channel map; `esp32c5`/`esp32c61` have no LEDC block, `esp32s31` has no
+// verified channel count, and `esp32p4` has no verified PCNT units (its driver
+// is off). Their names also sit in `espforge-elements`' `NOT_YET_SUPPORTED`
+// where espforge cannot build for them yet.
+//
+// `pins` lists only the restricted pins: `input_only` (no output driver),
+// `flash` (wired to the flash/PSRAM bus: driving one corrupts the bus the CPU
+// executes from) and `strapping` (a reset-time boot mode). An absent list is an
+// empty one; a list is a comma-separated set of pin numbers.
+//
+// `espforge-elements` projects this file onto its `ChipDef`, and its
+// `the_tables_agree_with_esp_metadata` test compares every block with
+// `esp-metadata-generated`. A disagreement fails the test rather than shipping:
+// data that is wrong is worse than data that is scattered.
+
+format_version 2
+
+chip "esp32" {
+    description "Xtensa dual-core, Wi-Fi + Bluetooth Classic/BLE"
+    wokwi_board "board-esp32-devkit-c-v4"
+    pins total=40 input_only="34,35,36,37,38,39" flash="6,7,8,9,10,11,16,17" strapping="0,2,5,12,15"
+    ledc timers=4 channels=8 max_duty_bits=20
+    rmt tx="0,1,2,3,4,5,6,7" rx="0,1,2,3,4,5,6,7" base_mhz=80
+    pcnt units=8
+}
+
+chip "esp32c2" {
+    description "RISC-V single-core, Wi-Fi 4 + BLE 5 (entry-level)"
+    wokwi_board "board-esp32-devkit-c-v4"
+    pins total=21 flash="11,12,13,14,15,16,17" strapping="8,9"
+    ledc timers=4 channels=6 max_duty_bits=14
+}
+
+chip "esp32c3" {
+    description "RISC-V single-core, Wi-Fi 4 + BLE 5"
+    wokwi_board "board-esp32-c3-devkitm-1"
+    pins total=22 flash="11,12,13,14,15,16,17" strapping="2,8,9"
+    ledc timers=4 channels=6 max_duty_bits=14
+    rmt tx="0,1" rx="2,3" base_mhz=80
+}
+
+chip "esp32c5" {
+    description "RISC-V single-core, dual-band Wi-Fi 6 + BLE 5 + 802.15.4"
+    wokwi_board "board-esp32-devkit-c-v4"
+    pins total=29 flash="15,16,17,18,19,20,21,22" strapping="2,3,7,25,26,27,28"
+    pcnt units=4
+}
+
+chip "esp32c6" {
+    description "RISC-V single-core, Wi-Fi 6 + BLE 5 + 802.15.4"
+    wokwi_board "board-esp32-c6-devkitc-1"
+    pins total=31 flash="24,25,26,27,28,29,30" strapping="4,5,8,9,15"
+    ledc timers=4 channels=6 max_duty_bits=14
+    rmt tx="0,1" rx="2,3" base_mhz=80
+    pcnt units=4
+}
+
+chip "esp32c61" {
+    description "RISC-V single-core, Wi-Fi 6 + BLE 5 + 802.15.4"
+    wokwi_board "board-esp32-devkit-c-v4"
+    pins total=30 flash="14,15,16,17,18,19,20,21" strapping="3,4,7,8,9"
+}
+
+chip "esp32h2" {
+    description "RISC-V single-core, BLE 5 + 802.15.4 (no Wi-Fi)"
+    wokwi_board "board-esp32-h2-devkitm-1"
+    pins total=28 flash="6,7" strapping="8,9,25"
+    ledc timers=4 channels=6 max_duty_bits=14
+    // ESP32-H2's default RMT source is XTAL, a 32MHz crystal, not the 80MHz
+    // APB clock every other RMT-capable chip counts against.
+    rmt tx="0,1" rx="2,3" base_mhz=32
+    pcnt units=4
+}
+
+chip "esp32p4" {
+    description "RISC-V dual-core, Wi-Fi 6 + BLE 5 + Ethernet (not supported yet)"
+    wokwi_board "board-esp32-devkit-c-v4"
+    pins total=55 strapping="32,33,34,35,36,37,38"
+    // ESP32-P4 has the LEDC block, but esp-metadata reports no channel count
+    // for it, so the table below is esp-hal's and stays unverified here.
+    ledc timers=4 channels=8 max_duty_bits=14
+}
+
+chip "esp32s2" {
+    description "Xtensa single-core, Wi-Fi 4, USB-OTG"
+    wokwi_board "board-esp32-s2-devkitm-1"
+    pins total=47 flash="26,27,28,29,30,31,32,33,34,35,36,37" strapping="0,45,46"
+    ledc timers=4 channels=8 max_duty_bits=14
+    rmt tx="0,1,2,3" rx="0,1,2,3" base_mhz=80
+    pcnt units=4
+}
+
+chip "esp32s3" {
+    description "Xtensa dual-core, Wi-Fi 4 + BLE 5, USB-OTG"
+    wokwi_board "board-esp32-s3-devkitc-1"
+    pins total=49 flash="26,27,28,29,30,31,32,33,34,35,36,37" strapping="0,3,45,46"
+    ledc timers=4 channels=8 max_duty_bits=14
+    rmt tx="0,1,2,3" rx="4,5,6,7" base_mhz=80
+    pcnt units=4
+}
+
+chip "esp32s31" {
+    description "RISC-V dual-core, Wi-Fi 6 + BLE 5.4 + 802.15.4 + Ethernet"
+    wokwi_board "board-esp32-devkit-c-v4"
+    pins total=62 flash="26,27,28,30,31,32" strapping="27,28,36,37,38,39,40,60,61"
+}

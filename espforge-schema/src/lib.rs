@@ -34,6 +34,7 @@ use kdl::{KdlDocument, KdlEntry, KdlNode};
 use std::ops::Range;
 use std::sync::LazyLock;
 
+pub mod chips;
 mod driver;
 pub mod manifests;
 mod peripheral;
