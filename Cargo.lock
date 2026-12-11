@@ -1494,6 +1494,8 @@ dependencies = [
  "espforge-elements",
  "espforge_examples",
  "proc-macro2",
+ "serde_json",
+ "syn 3.0.8",
  "tempfile",
  "toml",
 ]

@@ -5,330 +5,106 @@
 //! structure those bytes are supposed to have, so Phase F can retire the
 //! goldens on evidence rather than on confidence.
 //!
-//! Phase 0 scope (`rewrite-solidcraft-principles.md` §5.2): invariants 1–7.
-//! Invariants 1 and 2 are the two that Phase B removes, so they are
-//! *shrink-only counts*: growth fails, and so does a drop that was not banked
-//! in the table. Invariants 3–7 are exact and must be true today and after.
+//! The checks themselves live in `support/invariants.rs`, because
+//! `golden_coverage.rs` asks the same checks which cells they assert. This file
+//! is the runner: one test per invariant, so a failure names the property that
+//! broke rather than "the suite".
 //!
-//! Parsing is textual on purpose: the goldens are the emitted text, and a
-//! textual assertion fails on the exact bytes a reviewer would see. Phase B
-//! replaces the brace walks with `syn` once the shapes stop moving.
+//! Invariants 1 and 2 were shrink-only counts in Phase 0 and Phase B took them
+//! to zero; they are exact now. The rest are exact and were true before this
+//! suite existed.
+
+#[path = "support/goldens.rs"]
+mod goldens;
+#[path = "support/invariants.rs"]
+mod invariants;
 
 use std::collections::BTreeSet;
-use std::fs;
-use std::path::{Path, PathBuf};
 
-fn golden_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
-}
+use invariants::{Class, INVARIANTS, SUITE_INVARIANTS};
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("the test lives one directory below the workspace root")
-        .to_path_buf()
-}
-
-/// `(slug, directory)`, sorted by slug so a failure names a case, not an index.
-fn goldens() -> Vec<(String, PathBuf)> {
-    let root = golden_root();
-    let mut out: Vec<(String, PathBuf)> = fs::read_dir(&root)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", root.display()))
-        .map(|entry| {
-            let path = entry.expect("readable directory entry").path();
-            let slug = path
-                .file_name()
-                .expect("a golden directory has a name")
-                .to_string_lossy()
-                .to_string();
-            (slug, path)
-        })
-        .filter(|(_, path)| path.is_dir())
-        .collect();
-    out.sort();
-    out
-}
-
-fn read(dir: &Path, relative: &str) -> Option<String> {
-    fs::read_to_string(dir.join(relative)).ok()
-}
-
-/// The text between the first `{` at or after `header`, and its matching `}`.
-fn block_after<'a>(text: &'a str, header: &str) -> Option<&'a str> {
-    let start = text.find(header)?;
-    let open = start + text[start..].find('{')?;
-    brace_body(&text[open..])
-}
-
-fn brace_body(text: &str) -> Option<&str> {
-    let mut depth = 0usize;
-    for (index, ch) in text.char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&text[1..index]);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn emitted() -> impl Iterator<Item = (String, String)> {
-    goldens().into_iter().flat_map(|(slug, dir)| {
-        ["src/generated.rs", "src/bin/main.rs"]
-            .into_iter()
-            .filter_map(move |file| read(&dir, file).map(|text| (format!("{slug}/{file}"), text)))
-    })
-}
-
-fn count_all(needle: &str) -> usize {
-    emitted()
-        .map(|(_, text)| text.matches(needle).count())
-        .sum()
-}
-
-// Invariant 1. The HAL seam is closed: emitted code takes every peripheral by
-// value, so no `unsafe` token survives in what a project compiles.
-#[test]
-fn emitted_code_carries_no_unsafe_tokens() {
-    let found = count_all("unsafe");
-    assert_eq!(
-        found, 0,
-        "`unsafe` in emitted code: {found}. Peripherals move by value; a clone \
-         or a steal here is an ownership regression."
+fn assert_invariant(number: usize) {
+    let invariant = INVARIANTS
+        .iter()
+        .find(|invariant| invariant.number == number)
+        .expect("the invariant table is numbered 1..=14");
+    let failures = invariants::failures(invariant);
+    assert!(
+        failures.is_empty(),
+        "invariant {} ({}) is violated:\n{}",
+        invariant.number,
+        invariant.title,
+        failures.join("\n")
     );
 }
 
-// Invariant 2. There is no registry funnel left: no `PeripheralRegistry`, no
-// `registry.peripherals` field access, no `clone_unchecked`.
+macro_rules! invariant_tests {
+    ($($number:literal => $name:ident,)*) => {
+        $(
+            #[test]
+            fn $name() {
+                assert_invariant($number);
+            }
+        )*
+    };
+}
+
+invariant_tests! {
+    1 => invariant_01_emitted_code_carries_no_unsafe_tokens,
+    2 => invariant_02_emitted_code_does_not_clone_raw_peripherals,
+    3 => invariant_03_every_bound_resource_has_exactly_one_storage,
+    4 => invariant_04_the_station_is_built_before_the_client,
+    5 => invariant_05_every_deferred_factory_reads_every_field,
+    6 => invariant_06_deferred_devices_are_wrapped_by_the_runtime,
+    7 => invariant_07_every_manifest_names_runtime_features_that_exist,
+    8 => invariant_08_every_constructed_part_is_a_declared_field,
+    9 => invariant_09_every_diagram_pin_is_claimed,
+    10 => invariant_10_partitions_exist_exactly_for_ota,
+    11 => invariant_11_runtime_features_are_exactly_what_is_used,
+    12 => invariant_12_device_macro_matches_the_runtime_wrapper,
+    13 => invariant_13_esp_hal_paths_stay_in_main,
+    14 => invariant_14_every_emitted_call_is_a_complete_expression,
+}
+
+// 15. Diagnostics → exit code mapping is total. It is not a per-node
+// property, so it runs once against the catalogue instead of per golden:
+// `E…` is a user error (exit 1), `W…` a warning (exit 0), and exactly one
+// `E13xx` is the internal failure (exit 2). The corpus test pins the wording;
+// this pins the classification.
 #[test]
-fn emitted_code_does_not_clone_raw_peripherals() {
-    for needle in [
-        "clone_unchecked",
-        "registry.peripherals",
-        "PeripheralRegistry",
-    ] {
-        let found = count_all(needle);
-        assert_eq!(
-            found, 0,
-            "`{needle}` in emitted code: {found}. Device construction must take \
-             peripherals by value, not clone them out of a registry."
+fn invariant_15_every_diagnostic_code_has_one_exit_class() {
+    let failures = invariants::diagnostic_exit_classes();
+    assert!(
+        failures.is_empty(),
+        "the diagnostic catalogue has no total exit classification:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// The plan's "15/15" is a claim about the suite, so it is asserted: the table
+/// is numbered 1..=14, invariant 15 is the one suite-level check, and all four
+/// artefact classes have an owner.
+#[test]
+fn the_suite_states_all_fifteen_invariants() {
+    let numbers: Vec<usize> = INVARIANTS
+        .iter()
+        .map(|invariant| invariant.number)
+        .collect();
+    assert_eq!(
+        numbers,
+        (1..=INVARIANTS.len()).collect::<Vec<_>>(),
+        "the invariant table must be numbered consecutively"
+    );
+    assert_eq!(
+        INVARIANTS.len() + SUITE_INVARIANTS,
+        15,
+        "§5.2 lists fifteen invariants; the table plus the suite-level one must total fifteen"
+    );
+    let classes: BTreeSet<Class> = INVARIANTS.iter().map(|invariant| invariant.class).collect();
+    for class in [Class::Rust, Class::Cargo, Class::Wokwi, Class::Partitions] {
+        assert!(
+            classes.contains(&class),
+            "no invariant owns the {class:?} artefact class"
         );
     }
-}
-
-// Invariant 3.
-#[test]
-fn every_bound_resource_has_exactly_one_storage() {
-    let mut failures = Vec::new();
-    for (slug, dir) in goldens() {
-        let Some(text) = read(&dir, "src/generated.rs") else {
-            continue;
-        };
-        let names: Vec<&str> = text
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("static "))
-            .filter_map(|line| line.split_once(':').map(|(name, _)| name.trim()))
-            .collect();
-        let mut seen = BTreeSet::new();
-        for name in names {
-            if !seen.insert(name.to_string()) {
-                failures.push(format!("  {slug}: {name} declared twice"));
-            }
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "a storage static is declared more than once:\n{}",
-        failures.join("\n")
-    );
-}
-
-// Invariant 4.
-#[test]
-fn the_station_is_built_before_the_client_that_borrows_it() {
-    let mut failures = Vec::new();
-    for (slug, dir) in goldens() {
-        let Some(text) = read(&dir, "src/generated.rs") else {
-            continue;
-        };
-        let Some(services) = block_after(&text, "impl Services") else {
-            continue;
-        };
-        let clients: Vec<usize> = ["Client::new_in(", "Client::new("]
-            .into_iter()
-            .filter_map(|needle| services.find(needle))
-            .collect();
-        let Some(&client) = clients.iter().min() else {
-            continue;
-        };
-        let Some(station) = services.find("WifiStation::new(") else {
-            failures.push(format!("  {slug}: a client is built with no station"));
-            continue;
-        };
-        if station > client {
-            failures.push(format!(
-                "  {slug}: the client is constructed before `WifiStation::new`"
-            ));
-        }
-        if !services[client..].contains("home.") {
-            failures.push(format!(
-                "  {slug}: the client does not read the station it was built after"
-            ));
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "station/client construction order is wrong:\n{}",
-        failures.join("\n")
-    );
-}
-
-// Invariant 5.
-#[test]
-fn every_deferred_factory_reads_every_field() {
-    let mut failures = Vec::new();
-    for (slug, dir) in goldens() {
-        let Some(text) = read(&dir, "src/generated.rs") else {
-            continue;
-        };
-        for chunk in text.split("pub struct ").skip(1) {
-            let name: String = chunk
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            if !name.ends_with("Factory") {
-                continue;
-            }
-            let Some(fields) = block_after(chunk, &name) else {
-                failures.push(format!("  {slug}: {name} has no body"));
-                continue;
-            };
-            let fields: Vec<&str> = fields
-                .lines()
-                .filter_map(|line| {
-                    let line = line.trim();
-                    let (field, _) = line.split_once(':')?;
-                    (!field.contains(char::is_whitespace)).then_some(field)
-                })
-                .collect();
-            let impl_header = format!("DeferredInit for {name}");
-            let Some(init) = block_after(&text, &impl_header) else {
-                failures.push(format!("  {slug}: {name} has no DeferredInit impl"));
-                continue;
-            };
-            for field in fields {
-                if !init.contains(&format!("self.{field}")) {
-                    failures.push(format!("  {slug}: {name}::init never reads `self.{field}`"));
-                }
-            }
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "a factory dropped one of its endpoint fields:\n{}",
-        failures.join("\n")
-    );
-}
-
-// Invariant 6.
-#[test]
-fn deferred_devices_are_wrapped_by_the_runtime() {
-    let mut failures = Vec::new();
-    for (slug, dir) in goldens() {
-        let Some(text) = read(&dir, "src/generated.rs") else {
-            continue;
-        };
-        let Some(devices) = block_after(&text, "pub struct Devices") else {
-            failures.push(format!("  {slug}: no `Devices` struct"));
-            continue;
-        };
-        let embassy = slug.ends_with(".embassy");
-        for field in devices.split("pub ").skip(1) {
-            let Some((name, ty)) = field.split_once(':') else {
-                continue;
-            };
-            let name = name.trim();
-            if !ty.contains("Deferred") {
-                continue;
-            }
-            if embassy && !(ty.contains("AsyncMutex<") && ty.contains("AsyncDeferred<")) {
-                failures.push(format!(
-                    "  {slug}: embassy deferred `{name}` is not an AsyncMutex<AsyncDeferred<..>>"
-                ));
-            }
-            if !embassy && (ty.contains("AsyncMutex") || !ty.contains("Deferred<")) {
-                failures.push(format!(
-                    "  {slug}: blocking deferred `{name}` took an async wrapper"
-                ));
-            }
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "a deferred device has the wrong wrapper:\n{}",
-        failures.join("\n")
-    );
-}
-
-// Invariant 7, golden-level half: every manifest is a manifest, and every
-// runtime feature it asks for exists. The merge behaviour itself
-// (`Cargo.extra.toml` keys preserved, managed keys restored) is unit-tested in
-// `espforge-emit/src/codegen/cargo.rs`; this catches a generated manifest that
-// a user could not have written by hand.
-#[test]
-fn every_manifest_matches_the_runtime_it_links() {
-    let runtime = fs::read_to_string(workspace_root().join("espforge-runtime/Cargo.toml"))
-        .expect("the runtime manifest exists");
-    let runtime: toml::Value = toml::from_str(&runtime).expect("the runtime manifest parses");
-    let known: BTreeSet<&str> = runtime["features"]
-        .as_table()
-        .expect("the runtime declares `[features]`")
-        .keys()
-        .map(String::as_str)
-        .collect();
-
-    let mut failures = Vec::new();
-    for (slug, dir) in goldens() {
-        let Some(text) = read(&dir, "Cargo.toml") else {
-            failures.push(format!("  {slug}: no Cargo.toml"));
-            continue;
-        };
-        let manifest: toml::Value = match toml::from_str(&text) {
-            Ok(manifest) => manifest,
-            Err(error) => {
-                failures.push(format!("  {slug}: Cargo.toml does not parse: {error}"));
-                continue;
-            }
-        };
-        if manifest["package"]["name"].as_str().is_none() {
-            failures.push(format!("  {slug}: no `[package] name`"));
-        }
-        let Some(runtime_dep) = manifest["dependencies"]["espforge-runtime"].as_table() else {
-            failures.push(format!("  {slug}: does not depend on the runtime"));
-            continue;
-        };
-        for feature in runtime_dep
-            .get("features")
-            .and_then(|features| features.as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(|feature| feature.as_str())
-        {
-            if !known.contains(feature) {
-                failures.push(format!(
-                    "  {slug}: asks for runtime feature `{feature}`, which does not exist"
-                ));
-            }
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "a generated manifest is not linkable:\n{}",
-        failures.join("\n")
-    );
 }

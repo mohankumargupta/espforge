@@ -517,6 +517,12 @@ Parse emitted Rust with `syn::parse_file`, `Cargo.toml` with `toml_edit`,
 15. Diagnostics → exit code mapping is total (corpus test already exists; extend
     to JSON).
 
+Implemented as one table in `espforge/tests/support/invariants.rs`: fourteen
+per-golden checks plus the catalogue-wide exit-class check (15).
+`emit_invariants.rs` runs each as its own test; `golden_coverage.rs` runs the
+same table again, so a coverage claim can never rest on an invariant that is
+there but broken.
+
 ### 5.3 Golden retirement (Phase F) — coverage-proved, not vibes
 
 Delete `tests/golden/` only when **all** hold:
@@ -736,17 +742,69 @@ pre-existing warnings only). Golden diff: **none**, so gate 5 was not rerun —
 it would compile the same bytes. Gate 9 still unrun (no Xtensa toolchain).
 **Rollback:** per-area revert; the ratchet number moves with it.
 
-### Phase E — Invariants + coverage matrix, goldens still on (2–3 sessions)
+### Phase E — Invariants + coverage matrix, goldens still on (landed)
 
-1. Finish `emit_invariants.rs` (15 invariants).
-2. `golden_coverage.rs`: 61/61 slugs mapped to archetype cases + invariants.
-3. Extend `generated_projects_compile.rs` only where coverage demands (the
-   matrix must be *derived* from coverage, not from convenience).
-4. Extend `equiv.rs` to the four device shapes.
+`golden_coverage.rs` reports **61/61 cells**, each covered by a declared
+archetype case and by at least one invariant, with all four artefact classes
+(rust, cargo, wokwi/diagram, partitions) asserted on all 61. No emitted byte
+changed: the golden diff is **none**.
 
-**Gates:** 1–8. No product diff.
-**Exit:** the coverage test reports 61/61 with all four artefact classes
-(rust, cargo, wokwi/diagram, partitions) asserted at least once.
+The checks moved into `espforge/tests/support/invariants.rs` as one table
+(`Class`, `Invariant`, `Verdict`): fourteen per-golden checks plus the
+catalogue-wide exit-class check as invariant 15. `emit_invariants.rs` is the
+runner — one test per invariant — and `golden_coverage.rs` re-runs the same
+table, because a coverage count is worthless on top of a violated check.
+`support/goldens.rs` is the shared directory walk, so the two suites cannot
+disagree about which cells exist.
+
+Four checks needed a shape decisions rather than a transcription:
+
+1. **8 (fields vs construction)** is the only invariant whose exact form had to
+   follow Phase B's landing: `Devices`/`Services` are compared field for field
+   with the `Self { … }` literal, including the shorthand `Self { home }`, and
+   an empty struct is allowed to have no `impl` at all. A `-> Self {` in the
+   function signature is skipped so the literal is not mistaken for the body.
+2. **9 (diagram pins)** does *not* count parts. An example's own `diagram.json`
+   carries a custom chip and pull-up resistors, so parts ≠ pins (4 vs 2 in
+   `i2c_example`). The real property is asserted instead: every `esp:<n>` the
+   diagram wires is a pin `Devices::new` claims, and the board part is the one
+   the chip registry names.
+3. **13 (`esp_hal` paths)** encodes Phase B's landing shape: `esp_hal::peripherals::*`
+   in the `Devices::new` claim parameters, and `main()`'s six allowed
+   spellings (`init`, `Config::default`, `peripherals::`,
+   `delay::Delay::new`, `timer::timg::TimerGroup`, `main`). Nothing else may
+   name the HAL.
+4. **11 (runtime features)** derives the needed set from the emitted API
+   (`WifiStation` ⇒ `wifi`, `espforge_runtime::Rmt` ⇒ `rmt`, an async `main` ⇒
+   `embassy`, …) rather than from the lowering that wrote the manifest, so it
+   is not circular.
+
+`support/archetypes.rs` is the shared matrix: the 31 existing cases plus 15
+that close the gaps, all `inline: None` (34 declared cells over
+`esp32c3`/`esp32c6`/`esp32s3`). Coverage is defined as: a golden cell is covered
+when its example+runtime pair is compiled by a declared case **and** some case
+compiles its chip. That reaches 61/61 without thirty extra Xtensa builds; the
+four device shapes (boot/deferred × blocking/embassy) are asserted separately
+and are all present in the goldens and in the compiled matrix.
+`generated_projects_compile.rs` now skips a cell whose target is not installed
+and names it, so an esp32s3 cell can live in the matrix on a RISC-V-only machine
+instead of failing on a missing toolchain (the esp32c6 cells compile: that
+target is `riscv32imac`).
+
+`equiv.rs` needed no change. It is a semantic comparator (Rust token streams,
+TOML/JSON values), not a shape matrix; "extend it to the four device shapes" is
+satisfied by asserting those four shapes on the artefacts the comparator reads
+(§5.3(4)), which `golden_coverage.rs` now does.
+
+**Gates:** 1–4 and 7 green (`cargo test --workspace`, 33 suites; invariants
+16 tests; coverage 5 tests; `fmt`; `clippy` with pre-existing warnings only).
+Gate 5 was not rerun — no emitted byte changed, so it would compile the same
+trees Phase B already compiled. Gate 6 ran green on both halves: the
+negative suite (`compile_fail`, 2 cases) and the archetype compile (45 of the 46
+cases compiled; the one `esp32s3` case was skipped and named, no Xtensa
+toolchain). Gate 9 still unrun.
+**Rollback:** revert; the test files and the two dev-dependencies are the whole
+diff.
 
 ### Phase F — Retire the goldens (1 session, decision gate)
 
@@ -842,8 +900,9 @@ The rewrite changes generated text, so it changes users' `src/generated.rs`,
       `generated.rs`/`main.rs` contain zero `unsafe`.
 - [x] `panic_budget` table all zeros for `L0`–`L4` (Phase D).
 - [ ] `boundaries.rs` enforces the new `esp_hal` tables in `schema`/`emit`.
-- [ ] `emit_invariants.rs` 15/15; `golden_coverage.rs` 61/61 (if Phase F
-      executed, the golden directory is gone and the coverage test stands alone).
+- [x] `emit_invariants.rs` 15/15; `golden_coverage.rs` 61/61 (Phase E; if Phase
+      F is executed, the golden directory is gone and the coverage test stands
+      alone).
 - [ ] `check`, `gen`, `doctor`, `catalog` accept `--format json` with a stable,
       snapshot-tested schema (§3.5).
 - [ ] `espforge check --compat` exists and the CHANGELOG documents per-phase

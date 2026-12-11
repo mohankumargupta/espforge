@@ -19,6 +19,10 @@ clap = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 toml = { workspace = true }
+# `emit_invariants.rs` parses emitted Rust instead of pattern-matching it, and
+# reads `diagram.json` for the Wokwi pin assertion.
+syn = { workspace = true }
+serde_json = { workspace = true }
 # `panic_budget.rs` counts host panic sites over tokens, so it can skip the
 # `quote!` bodies that become target code.
 proc-macro2 = { workspace = true }
