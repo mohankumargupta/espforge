@@ -10,11 +10,12 @@ use espf::diag::node_span;
 use espforge_diagnostics::codes;
 use linkme::distributed_slice;
 
-use crate::attrs::Issue;
 use crate::element::{Element, LowerCx, Reported, Section};
 use crate::generated::uart::{Attrs, Parity as SchemaParity, StopBits as SchemaStopBits};
-use crate::model::{Bus, Framing, Owner, OwnerKind, Parity, Pin, PinUse, StopBits};
 use crate::registry::ELEMENTS;
+use crate::wording::attribute_problem;
+use espforge_ir::model::{Framing, Owner, OwnerKind, Parity, Pin, PinUse, StopBits};
+use espforge_ir::resource::Resource;
 
 /// The `<uart>` element.
 pub struct Uart;
@@ -27,8 +28,22 @@ impl Element for Uart {
         "uart"
     }
 
-    fn lower(&self, node: &ParsedNode<'_>, cx: &mut LowerCx<'_>) -> Result<(), Reported> {
-        let attrs = Attrs::from_node(node).map_err(|issue| describe(cx, node, issue))?;
+    fn lower<'s>(
+        &self,
+        node: &ParsedNode<'_>,
+        definition: &'s espforge_schema::Element,
+        cx: &mut LowerCx<'s>,
+    ) -> Result<(), Reported> {
+        let attrs = Attrs::from_node(node).map_err(|issue| {
+            attribute_problem(
+                cx,
+                node,
+                "uart",
+                definition,
+                |_| codes::UART_INVALID_PIN,
+                issue,
+            )
+        })?;
         let id = cx.checked_ident(node, Section::Peripherals)?;
         let span = node_span(node);
 
@@ -69,11 +84,16 @@ impl Element for Uart {
         // A port the chip does not have cannot be built: `UART2` does not
         // exist on a two-UART part, so refuse it here instead of letting it
         // reach `rustc`.
-        let instance: usize = peripheral
-            .trim_start_matches("UART")
-            .parse()
-            .expect("the rules above produced a UART name");
-        let available = crate::chips::uart_instances(cx.chip());
+        let Ok(instance) = peripheral.trim_start_matches("UART").parse::<usize>() else {
+            return Err(cx.internal(
+                span,
+                format!(
+                    "`<uart id=\"{}\"> uart=\"{peripheral}\" is not a UART name",
+                    id.raw
+                ),
+            ));
+        };
+        let available = espforge_ir::chips::uart_instances(cx.chip());
         if instance >= available {
             return Err(cx.report(
                 codes::UART_INVALID_PERIPHERAL,
@@ -107,13 +127,13 @@ impl Element for Uart {
         let tx = claim_bus_pin(cx, attrs.tx.value, owner.clone(), span.clone())?;
         let rx = claim_bus_pin(cx, attrs.rx.value, owner, span)?;
 
-        cx.add_bus(Bus::Uart {
+        cx.add_bus(Resource::uart(
             id,
             peripheral,
             tx,
             rx,
-            baud: attrs.baud_rate.value,
-            framing: Framing {
+            attrs.baud_rate.value,
+            Framing {
                 parity: match attrs.parity.value {
                     SchemaParity::None => Parity::None,
                     SchemaParity::Even => Parity::Even,
@@ -124,7 +144,7 @@ impl Element for Uart {
                     SchemaStopBits::N2 => StopBits::Two,
                 },
             },
-        });
+        ));
         Ok(())
     }
 }
@@ -134,29 +154,7 @@ fn claim_bus_pin(
     pin: u8,
     owner: Owner,
     span: std::ops::Range<usize>,
-) -> Result<crate::model::ClaimedPin, Reported> {
+) -> Result<espforge_ir::model::ClaimedPin, Reported> {
     cx.claim_pin(Pin(pin), owner, span, PinUse::Unspecified)
         .map_err(|refusal| refusal.report(cx))
-}
-
-/// This element's wording for a schema-level problem.
-fn describe(cx: &mut LowerCx<'_>, node: &ParsedNode<'_>, issue: Issue<'_>) -> Reported {
-    let id = node.id.as_ref();
-    match issue {
-        Issue::Unknown { attr, known } => cx.report(
-            codes::ATTR_UNKNOWN,
-            crate::attrs::key_span_of(node, attr),
-            "unknown attribute",
-            format!(
-                "<uart id=\"{id}\"> {}",
-                crate::attrs::unknown_attr(attr, known)
-            ),
-        ),
-        Issue::Missing { attr } | Issue::Invalid { attr, .. } => cx.report(
-            codes::UART_INVALID_PIN,
-            node_span(node),
-            "invalid uart pin",
-            format!("<uart id=\"{id}\"> needs a numeric {attr}=\"...\""),
-        ),
-    }
 }

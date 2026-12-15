@@ -9,8 +9,11 @@ categories.workspace = true
 repository.workspace = true
 
 [dependencies]
-espforge-elements = { workspace = true }
+espforge-ir = { workspace = true }
 espforge-schema = { workspace = true }
+# The `E1301` code an emitter bug is reported under; the catalogue is the
+# one place a code is defined.
+espforge-diagnostics = { workspace = true }
 esp-metadata-generated = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
@@ -23,5 +26,15 @@ prettyplease = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
+# The emission tests lower a source string through `espforge-elements`, and
+# read the shared IR through it; production code names only `espforge-ir` and
+# `espforge-schema`.
+espforge-elements = { workspace = true }
 tempfile = { workspace = true }
 espforge_examples = { workspace = true }
+# The emission tests lower a source string; `espf` is the parser, the layer
+# below both crates.
+espf = { workspace = true }
+
+[lints]
+workspace = true

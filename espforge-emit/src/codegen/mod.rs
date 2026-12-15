@@ -1,22 +1,27 @@
-//! The typed codegen: one file plan, one backend per source.
+//! The typed codegen: one file plan, one named builder per file.
 //!
-//! [`plan::FilePlan`] is the single list of emitted files and their owners;
-//! [`generate`] walks it and asks one backend per [`plan::Source`] for the
-//! content. [`equiv`] is the semantic comparator used while debugging a golden
+//! [`plan::FilePlan`] is the single list of emitted files and their builders;
+//! [`generate`] walks it and calls each file's named function for the
+//! content. [`emit`] is the one place a `Board` becomes Rust tokens: every
+//! device and service field, bus constructor and startup statement is built
+//! there. [`equiv`] is the semantic comparator used while debugging a golden
 //! diff.
 
 use anyhow::{Context, Result};
-use espforge_elements::{Board, Meta, ResolvedOptions};
+use espforge_ir::{Board, Meta, ResolvedOptions};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use crate::artifact::Artifact;
+use crate::instantiate::EmitPlan;
 use crate::runtime_source::RuntimeSource;
-use plan::{FilePlan, Source};
+use plan::{BuildContext, FilePlan};
 
 pub mod cargo;
 pub mod chip;
 pub mod config;
 pub mod diagram;
+pub mod emit;
 pub mod equiv;
 pub mod overlay;
 pub mod partitions;
@@ -31,43 +36,100 @@ pub mod wokwi;
 /// The Rust backend resolves its own chip for `build.rs`; the data backends
 /// share one [`chip::Chip`], so `esp-metadata-generated` is consulted twice per
 /// build rather than once per file.
+///
+/// `source_dir` is the directory the `.espf` lives in: the Cargo backend
+/// resolves each driver dependency's relative `path` against it.
 pub fn generate(
     board: &Board,
     meta: &Meta,
     opts: &ResolvedOptions,
+    plan: &EmitPlan,
     runtime: &RuntimeSource,
+    source_dir: Option<&Path>,
 ) -> Result<Vec<Artifact>> {
     let chip = chip::Chip::resolve(&meta.chip)?;
-    let rust: BTreeMap<String, String> = rust::generate(board, meta, opts)?
+    let rust: BTreeMap<String, String> = rust::generate(board, meta, opts, plan)?
         .into_iter()
         .map(|artifact| (artifact.path, artifact.content))
         .collect();
 
-    let plan = FilePlan::for_project(opts);
-    let mut artifacts = Vec::with_capacity(plan.files.len());
-    for file in &plan.files {
-        let content = match file.source {
-            Source::Rust => rust
-                .get(file.out_path)
-                .with_context(|| format!("the Rust backend has no `{}`", file.out_path))?
-                .clone(),
-            Source::Cargo => cargo::manifest(meta, opts, runtime, &chip, board)?,
-            Source::CargoConfig => config::cargo_config(opts, &chip)?,
-            Source::EspConfig => config::esp_config(meta),
-            Source::Toolchain => config::toolchain(&chip)?,
-            Source::Wokwi => wokwi::build(meta, &chip)?,
-            Source::Diagram => diagram::build(&chip)?,
-            Source::Partitions => partitions::build(meta),
-        };
+    let context = BuildContext {
+        board,
+        meta,
+        opts,
+        plan,
+        runtime,
+        chip: &chip,
+        rust: &rust,
+        source_dir,
+    };
+    let files = FilePlan::for_project(opts);
+    let mut artifacts = Vec::with_capacity(files.files.len());
+    for file in &files.files {
+        let content = (file.build)(&context, file.out_path)?;
         artifacts.push(Artifact::new(file.out_path, content));
     }
     Ok(artifacts)
 }
 
+/// The four Rust files, produced once by [`rust::generate`] and looked up
+/// here by output path.
+fn firmware(ctx: &BuildContext<'_>, out_path: &'static str) -> Result<String> {
+    ctx.rust
+        .get(out_path)
+        .with_context(|| format!("the Rust backend has no `{out_path}`"))
+        .cloned()
+}
+
+/// `Cargo.toml`.
+fn manifest(ctx: &BuildContext<'_>, _out_path: &'static str) -> Result<String> {
+    cargo::manifest_at(
+        ctx.meta,
+        ctx.opts,
+        ctx.runtime,
+        ctx.chip,
+        ctx.board,
+        ctx.plan,
+        ctx.source_dir,
+    )
+}
+
+/// `.cargo/config.toml`.
+fn cargo_config(ctx: &BuildContext<'_>, _out_path: &'static str) -> Result<String> {
+    config::cargo_config(ctx.opts, ctx.chip)
+}
+
+/// `.cargo/esp-config.toml`.
+fn esp_config(ctx: &BuildContext<'_>, _out_path: &'static str) -> Result<String> {
+    Ok(config::esp_config(ctx.meta))
+}
+
+/// `rust-toolchain.toml`.
+fn toolchain(ctx: &BuildContext<'_>, _out_path: &'static str) -> Result<String> {
+    config::toolchain(ctx.chip)
+}
+
+/// `wokwi.toml`.
+fn wokwi(ctx: &BuildContext<'_>, _out_path: &'static str) -> Result<String> {
+    wokwi::build(ctx.meta, ctx.chip)
+}
+
+/// `diagram.json`.
+fn diagram(ctx: &BuildContext<'_>, _out_path: &'static str) -> Result<String> {
+    diagram::build(ctx.chip)
+}
+
+/// `partitions.csv`.
+fn partitions(ctx: &BuildContext<'_>, _out_path: &'static str) -> Result<String> {
+    Ok(partitions::build(ctx.meta))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use espforge_elements::{Answers, Console, DerivedInputs, Runtime, resolve};
+    use espforge_elements::resolve;
+    use espforge_ir::model::{Console, Runtime};
+    use espforge_ir::options::{Answers, DerivedInputs};
 
     /// A project with no hardware: enough for the dispatcher and the data
     /// backends, which do not read devices.
@@ -84,10 +146,9 @@ mod tests {
         let opts = resolve(&meta, &Answers::empty(0..0), &DerivedInputs::default()).unwrap();
         let board = Board {
             meta: meta.clone(),
-            resources: espforge_elements::ResourceGraph::default(),
+            resources: espforge_ir::model::ResourceGraph::default(),
             devices: Vec::new(),
             services: Vec::new(),
-            warnings: Vec::new(),
         };
         (board, meta, opts)
     }
@@ -95,7 +156,9 @@ mod tests {
     #[test]
     fn every_planned_file_is_produced() {
         let (board, meta, opts) = hello();
-        let generated = generate(&board, &meta, &opts, &RuntimeSource::Published).unwrap();
+        let plan = EmitPlan::default();
+        let generated =
+            generate(&board, &meta, &opts, &plan, &RuntimeSource::Published, None).unwrap();
         let paths: Vec<&str> = generated.iter().map(|a| a.path.as_str()).collect();
         let plan = FilePlan::for_project(&opts);
         let planned: Vec<&str> = plan.paths().collect();
@@ -105,7 +168,9 @@ mod tests {
     #[test]
     fn the_generated_files_parse() {
         let (board, meta, opts) = hello();
-        let generated = generate(&board, &meta, &opts, &RuntimeSource::Published).unwrap();
+        let plan = EmitPlan::default();
+        let generated =
+            generate(&board, &meta, &opts, &plan, &RuntimeSource::Published, None).unwrap();
         for artifact in &generated {
             match artifact.path.as_str() {
                 "diagram.json" => {
@@ -130,10 +195,14 @@ mod tests {
         // The plan asks for all four Rust files; `rust::generate` must supply
         // them. This pins the contract the dispatcher relies on.
         let (board, meta, opts) = hello();
-        let rust = rust::generate(&board, &meta, &opts).unwrap();
+        let rust = rust::generate(&board, &meta, &opts, &EmitPlan::default()).unwrap();
         let paths: Vec<&str> = rust.iter().map(|a| a.path.as_str()).collect();
         let plan = FilePlan::for_project(&opts);
-        for file in plan.files.iter().filter(|f| f.source == Source::Rust) {
+        for file in plan
+            .files
+            .iter()
+            .filter(|f| std::ptr::fn_addr_eq(f.build, firmware as plan::FileBuilder))
+        {
             assert!(paths.contains(&file.out_path), "missing {}", file.out_path);
         }
     }

@@ -8,15 +8,24 @@ use std::process::ExitCode;
 use clap::Args;
 use espforge_examples::ExampleInfo;
 
+use super::json::{self, Format, FormatArgs};
+
 #[derive(Args, Debug, Clone, Default)]
 pub struct ExamplesArgs {
     /// Print only the example short names, one per line (machine-readable)
     #[arg(long, short)]
     pub list: bool,
+    #[command(flatten)]
+    pub output: FormatArgs,
 }
 
 pub fn run(args: ExamplesArgs) -> ExitCode {
     let examples = espforge_examples::list();
+
+    if args.output.format == Format::Json {
+        json::print(&json::examples(&examples));
+        return ExitCode::SUCCESS;
+    }
 
     if args.list {
         for example in &examples {

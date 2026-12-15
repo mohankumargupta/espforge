@@ -1,0 +1,14 @@
+# espforge
+  <project name="pwm_fade" />
+  <chip type="esp32c3" />
+  <runtime type="blocking" />
+
+# peripherals
+  <ledc id="pwm_leds" frequency="24kHz" resolution="8bit" />
+  <ledc id="pwm_servos" frequency="50Hz" resolution="14bit" />
+
+# devices
+  <pwm_led id="status" bus="$pwm_leds" pin="4" duty="25" />
+  <pwm_led id="servo" bus="$pwm_servos" pin="5" duty="7" />
+
+# services

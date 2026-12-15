@@ -10,20 +10,16 @@ repository.workspace = true
 
 [build-dependencies]
 # The Attrs generator reads the same composed schema the crate interprets at
-# runtime: the core vocabulary from `espforge-schema`, the devices from
-# `espforge-drivers`. Neither depends on this crate, so there is no cycle.
+# runtime, all of it from `espforge-schema`. That crate depends on nothing
+# above it, so there is no cycle.
 espforge-schema = { workspace = true }
-espforge-drivers = { workspace = true }
 
 [dependencies]
 espf = { workspace = true }
 espforge-diagnostics = { workspace = true }
+espforge-ir = { workspace = true }
 espforge-schema = { workspace = true }
-# The `# devices` half of the schema rides with the drivers it describes.
-espforge-drivers = { workspace = true }
-esp-metadata-generated = { workspace = true }
 linkme = { workspace = true }
-quote = { workspace = true }
-proc-macro2 = { workspace = true }
-# `syn` answers one question the rule needs: is this spelling a Rust keyword?
-syn = { workspace = true }
+
+[lints]
+workspace = true

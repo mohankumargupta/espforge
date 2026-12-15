@@ -213,6 +213,24 @@ fn is_tighter(candidate: &Window, other: &Window) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Two manifests naming incompatible crates is a conflict whichever one
+        /// is read first: merging cannot depend on file order.
+        #[test]
+        fn overlap_is_symmetric(left in any::<String>(), right in any::<String>()) {
+            prop_assert_eq!(overlap(&left, &right), overlap(&right, &left));
+        }
+
+        /// Combining two requirements keeps one of the two spellings, never a
+        /// third one the user did not write.
+        #[test]
+        fn the_stricter_spelling_is_one_of_the_two(left in any::<String>(), right in any::<String>()) {
+            let chosen = stricter(&left, &right);
+            prop_assert!(chosen == left || chosen == right);
+        }
+    }
 
     #[test]
     fn near_versions_inside_one_caret_window_overlap() {

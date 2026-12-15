@@ -4,7 +4,10 @@
 //! values win, when a `note:` is owed, and what counts as an unknown chip or a
 //! malformed option. That split is why the library has no `clap` dependency.
 
-use espforge_elements::{Answers, Console, Meta, OptValue, Origin, Runtime, Schema, chips};
+use espforge_elements::{Schema, apply_flag};
+use espforge_ir::chips;
+use espforge_ir::model::{Console, Meta, Runtime};
+use espforge_ir::options::{Answers, OptValue, Origin};
 
 /// What a user asked for on the command line. `None` means "whatever the file
 /// says"; an empty `options` list means no `--option` was given.
@@ -107,7 +110,7 @@ impl Overrides {
             let (name, value) = raw
                 .split_once('=')
                 .ok_or_else(|| format!("--option expects NAME=VALUE, got \"{raw}\""))?;
-            if let Some(prev) = answers.apply_flag(schema, name, value)? {
+            if let Some(prev) = apply_flag(answers, schema, name, value)? {
                 if matches!(prev.origin, Origin::Espf(_))
                     && prev.value != answers.values[name].value
                 {
@@ -206,7 +209,7 @@ mod tests {
     fn option_flag_overrides_the_espf_with_a_note() {
         let schema = schema();
         let mut answers = Answers::empty(0..0);
-        answers.apply_flag(schema, "alloc", "true").unwrap();
+        apply_flag(&mut answers, schema, "alloc", "true").unwrap();
         // pretend that came from the file
         answers.values.get_mut("alloc").unwrap().origin = Origin::Espf(0..1);
         let overrides = Overrides {

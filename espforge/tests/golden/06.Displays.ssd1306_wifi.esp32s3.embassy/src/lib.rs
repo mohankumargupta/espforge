@@ -9,20 +9,6 @@ macro_rules! device {
         $ctx .devices. $name .lock(). await
     };
 }
-/// Backward compatibility alias for `device!`
-#[macro_export]
-macro_rules! async_device {
-    ($ctx:expr, $name:ident) => {
-        $crate::device!($ctx, $name)
-    };
-}
-/// Backward compatibility alias for `device!`
-#[macro_export]
-macro_rules! component {
-    ($ctx:expr, $name:ident) => {
-        $crate::device!($ctx, $name)
-    };
-}
 /// Access a service from the `Context`. Usage: `service!(ctx, wifi)`
 #[macro_export]
 macro_rules! service {
@@ -40,7 +26,7 @@ macro_rules! signal {
     };
 }
 pub mod app;
-pub use generated::{Devices, PeripheralRegistry, Services};
+pub use generated::{Devices, Services};
 /// The whole context the app receives.
 pub struct Context {
     pub logger: espforge_runtime::Logger,

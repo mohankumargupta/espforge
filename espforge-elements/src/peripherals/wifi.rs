@@ -9,12 +9,13 @@ use espf::diag::node_span;
 use espforge_diagnostics::codes;
 use linkme::distributed_slice;
 
-use crate::attrs::Issue;
-use crate::chips;
+use espforge_ir::chips;
+use espforge_ir::model::{Owner, OwnerKind};
+
 use crate::element::{Element, LowerCx, Reported, Section};
 use crate::generated::wifi::Attrs;
-use crate::model::{Owner, OwnerKind};
 use crate::registry::ELEMENTS;
+use crate::wording::attribute_problem;
 
 /// The `<wifi>` element.
 pub struct Wifi;
@@ -27,8 +28,23 @@ impl Element for Wifi {
         "wifi"
     }
 
-    fn lower(&self, node: &ParsedNode<'_>, cx: &mut LowerCx<'_>) -> Result<(), Reported> {
-        let _ = Attrs::from_node(node).map_err(|issue| describe(cx, node, issue))?;
+    fn lower<'s>(
+        &self,
+        node: &ParsedNode<'_>,
+        definition: &'s espforge_schema::Element,
+        cx: &mut LowerCx<'s>,
+    ) -> Result<(), Reported> {
+        let _ = Attrs::from_node(node).map_err(|issue| {
+            // Only an id can be wrong; the radio itself is checked below.
+            attribute_problem(
+                cx,
+                node,
+                "wifi",
+                definition,
+                |_| codes::WIFI_INVALID_ID,
+                issue,
+            )
+        })?;
         let id = cx.checked_ident(node, Section::Peripherals)?;
         let span = node_span(node);
 
@@ -46,27 +62,5 @@ impl Element for Wifi {
 
         cx.add_radio(id.raw);
         Ok(())
-    }
-}
-
-/// This element's wording for a schema-level problem: only an id can be wrong.
-fn describe(cx: &mut LowerCx<'_>, node: &ParsedNode<'_>, issue: Issue<'_>) -> Reported {
-    let id = node.id.as_ref();
-    match issue {
-        Issue::Unknown { attr, known } => cx.report(
-            codes::ATTR_UNKNOWN,
-            crate::attrs::key_span_of(node, attr),
-            "unknown attribute",
-            format!(
-                "<wifi id=\"{id}\"> {}",
-                crate::attrs::unknown_attr(attr, known)
-            ),
-        ),
-        Issue::Missing { attr } | Issue::Invalid { attr, .. } => cx.report(
-            codes::WIFI_INVALID_ID,
-            node_span(node),
-            "invalid wifi",
-            format!("<wifi id=\"{id}\"> needs an {attr}=\"...\""),
-        ),
     }
 }

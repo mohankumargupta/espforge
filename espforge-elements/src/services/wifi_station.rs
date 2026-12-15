@@ -9,17 +9,16 @@
 //! and the password's character length (there is no length `range` kind, and
 //! adding one for two attributes is not worth a schema feature).
 
+use crate::element::{Element, LowerCx, Reported, Section, is_rust_ident};
+use crate::generated::wifi_station::{Attrs, Auth};
+use crate::registry::ELEMENTS;
+use crate::services::span_of;
+use crate::wording::attribute_problem;
 use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espforge_diagnostics::codes;
+use espforge_ir::model::{Ident, Service};
 use linkme::distributed_slice;
-use quote::{format_ident, quote};
-
-use crate::attrs::Issue;
-use crate::element::{Element, EmitCx, LowerCx, Lowered, Reported, Section, is_rust_ident};
-use crate::generated::wifi_station::{Attrs, Auth};
-use crate::model::{Board, Ident, Service};
-use crate::registry::ELEMENTS;
 
 /// The `<wifi_station>` element.
 pub struct WifiStationElement;
@@ -32,8 +31,22 @@ impl Element for WifiStationElement {
         "wifi_station"
     }
 
-    fn lower(&self, node: &ParsedNode<'_>, cx: &mut LowerCx<'_>) -> Result<(), Reported> {
-        let attrs = Attrs::from_node(node).map_err(|issue| describe(cx, node, issue))?;
+    fn lower<'s>(
+        &self,
+        node: &ParsedNode<'_>,
+        definition: &'s espforge_schema::Element,
+        cx: &mut LowerCx<'s>,
+    ) -> Result<(), Reported> {
+        let attrs = Attrs::from_node(node).map_err(|issue| {
+            attribute_problem(
+                cx,
+                node,
+                "wifi_station",
+                definition,
+                |_| codes::COMPONENT_INVALID_WIFI,
+                issue,
+            )
+        })?;
         let id = cx.checked_ident(node, Section::Services)?;
         let radio = Ident::new(attrs.wifi.name, span_of(node, "wifi"));
 
@@ -143,8 +156,13 @@ impl Element for WifiStationElement {
         let interface = cx
             .schema()
             .element("wifi_station")
-            .and_then(|element| element.provides.clone())
-            .expect("`<wifi_station>` declares the interface it provides");
+            .and_then(|element| element.provides.clone());
+        let Some(interface) = interface else {
+            return Err(cx.internal(
+                node_span(node),
+                "`<wifi_station>` declares no interface".to_string(),
+            ));
+        };
         cx.add_provider(&interface, id.raw.clone());
         cx.push_service(Service::WifiStation(WifiStationService {
             id,
@@ -156,116 +174,6 @@ impl Element for WifiStationElement {
     }
 }
 
-/// The password as the generated Rust writes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Password {
-    /// An open network: the runtime sees an empty password.
-    Open,
-    /// A literal, compiled into the firmware verbatim.
-    Literal(String),
-}
-
-impl Password {
-    /// The tokens the constructor argument is written with.
-    fn tokens(&self) -> proc_macro2::TokenStream {
-        match self {
-            Password::Open => quote! { "" },
-            Password::Literal(text) => quote! { #text },
-        }
-    }
-}
-
-/// One lowered `<wifi_station>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WifiStationService {
-    pub id: Ident,
-    /// The `<wifi>` radio it rides on.
-    pub radio: Ident,
-    pub ssid: String,
-    pub password: Password,
-}
-
-impl Lowered for WifiStationService {
-    fn id(&self) -> &Ident {
-        &self.id
-    }
-
-    fn emit(&self, _board: &Board, cx: &mut EmitCx) {
-        let name = format_ident!("{}", self.id.rust_name());
-        let ssid = &self.ssid;
-        let password = self.password.tokens();
-
-        // The station's own stack-resource pool, at module scope: two stations
-        // must not share one `StaticCell`.
-        let storage = format_ident!("__{}_STORAGE", self.id.rust_name().to_uppercase());
-        cx.module_item(quote! {
-            static #storage: espforge_runtime::WifiStorage = espforge_runtime::WifiStorage::new();
-        });
-        // A station is a service provider: `Services::new` builds it into a
-        // local first, so its clients can call `home.stack()`, then moves the
-        // local into the struct.
-        cx.service_prelude(quote! {
-            let #name = espforge_runtime::WifiStation::new(
-                espforge_runtime::WifiConfig {
-                    ssid: #ssid,
-                    password: #password,
-                },
-                &#storage,
-            );
-        });
-        cx.service_field(quote! {
-            pub #name: espforge_runtime::WifiStation,
-        });
-        cx.service_init(quote! {
-            #name,
-        });
-
-        // The radio needs the scheduler and the heap, so it starts from main
-        // after `esp_rtos::start` and after `Services::new` built it.
-        let services = cx.main().services.clone();
-        let registry = cx.main().registry.clone();
-        let spawner = cx.main().spawner.clone();
-        cx.startup(quote! {
-            #services
-                .#name
-                .start(#registry.peripherals.WIFI, &#spawner)
-                .expect("wifi start failed");
-        });
-    }
-}
-
-/// The value span of one attribute on `node`, or the node itself.
-fn span_of(node: &ParsedNode<'_>, attr: &str) -> std::ops::Range<usize> {
-    node.get_attr_spanned(attr)
-        .map(|a| a.val_offset..a.val_offset + a.val.len())
-        .unwrap_or_else(|| node_span(node))
-}
-
-/// This element's wording for a schema-level problem.
-fn describe(cx: &mut LowerCx<'_>, node: &ParsedNode<'_>, issue: Issue<'_>) -> Reported {
-    let id = node.id.as_ref();
-    let (code, title, message, span) = match issue {
-        Issue::Missing { attr } => (
-            codes::COMPONENT_INVALID_WIFI,
-            "invalid wifi_station".to_string(),
-            format!("<wifi_station id=\"{id}\"> is missing `{attr}`"),
-            node_span(node),
-        ),
-        Issue::Invalid { attr, value } => (
-            codes::COMPONENT_INVALID_WIFI,
-            "invalid wifi_station".to_string(),
-            format!("<wifi_station id=\"{id}\"> has an invalid {attr}=\"{value}\""),
-            node_span(node),
-        ),
-        Issue::Unknown { attr, known } => (
-            codes::ATTR_UNKNOWN,
-            "unknown attribute".to_string(),
-            format!(
-                "<wifi_station id=\"{id}\"> {}",
-                crate::attrs::unknown_attr(attr, known)
-            ),
-            crate::attrs::key_span_of(node, attr),
-        ),
-    };
-    cx.report(code, span, title, message)
-}
+/// The password and the lowered service record are data: they live in
+/// `espforge-ir`.
+pub use espforge_ir::services::wifi_station::{Password, WifiStationService};

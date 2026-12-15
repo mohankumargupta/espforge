@@ -9,11 +9,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
-use espforge_core::project;
+use espforge_core::project::{self, CheckReport};
 use espforge_core::source::resolve_source;
+use serde_json::Value;
 
 use super::answers::AnswerArgs;
 use super::failure::{Failure, exit_code, failed, user};
+use super::json::{self, Format, FormatArgs};
 use super::report;
 
 /// Everything `gen` reads and validates, and nothing it writes.
@@ -30,13 +32,35 @@ pub struct CheckArgs {
     pub driver_dir: Vec<PathBuf>,
     #[command(flatten)]
     pub answers: AnswerArgs,
+    #[command(flatten)]
+    pub output: FormatArgs,
 }
 
 pub fn run(args: CheckArgs) -> ExitCode {
-    exit_code(execute(&args))
+    let format = args.output.format;
+    exit_code(
+        "check",
+        format,
+        execute(&args).map(|checked| finished(&checked, format)),
+    )
 }
 
-pub fn execute(args: &CheckArgs) -> Result<(), Failure> {
+/// Print a passing check, in the format the caller asked for.
+fn finished(checked: &CheckReport, format: Format) -> Option<Value> {
+    match format {
+        Format::Human => {
+            report::notes(&checked.notes);
+            println!(
+                "check: '{}' is valid; `espforge build` verifies the generated project",
+                checked.summary.name
+            );
+            None
+        }
+        Format::Json => Some(json::check(&checked.summary, &checked.notes)),
+    }
+}
+
+pub fn execute(args: &CheckArgs) -> Result<CheckReport, Failure> {
     let source = resolve_source(
         args.file.as_deref(),
         args.example.as_deref(),
@@ -45,13 +69,7 @@ pub fn execute(args: &CheckArgs) -> Result<(), Failure> {
     .map_err(user)?;
     let mut overrides = args.answers.overrides();
     overrides.driver_dirs = args.driver_dir.clone();
-    let notes = project::check(&source, &overrides).map_err(|e| failed(e, &source))?;
-    report::notes(&notes);
-    println!(
-        "check: '{}' is valid; `espforge build` verifies the generated project",
-        source.name
-    );
-    Ok(())
+    project::check(&source, &overrides).map_err(|e| failed(e, &source))
 }
 
 #[cfg(test)]
@@ -65,7 +83,9 @@ mod tests {
             example: Some("blink".into()),
             ..Default::default()
         };
-        assert!(execute(&args).is_ok());
+        let report = execute(&args).unwrap();
+        assert_eq!(report.summary.chip, "esp32c3");
+        assert_eq!(report.summary.runtime, "blocking");
     }
 
     #[test]
@@ -78,7 +98,7 @@ mod tests {
             file: Some(file),
             ..Default::default()
         };
-        assert!(matches!(execute(&args), Err(Failure::User)));
+        assert!(matches!(execute(&args), Err(Failure::Diagnostics(_))));
     }
 
     #[test]
@@ -91,7 +111,7 @@ mod tests {
             },
             ..Default::default()
         };
-        assert!(matches!(execute(&args), Err(Failure::User)));
+        assert!(matches!(execute(&args), Err(Failure::User(_))));
     }
 
     #[test]
@@ -104,6 +124,21 @@ mod tests {
             file: Some(file),
             ..Default::default()
         };
-        assert!(matches!(execute(&args), Err(Failure::User)));
+        assert!(matches!(execute(&args), Err(Failure::User(_))));
+    }
+
+    /// The machine format gets the project identity the human line prints.
+    #[test]
+    fn the_json_payload_names_the_project() {
+        let args = CheckArgs {
+            example: Some("blink".into()),
+            ..Default::default()
+        };
+        let checked = execute(&args).unwrap();
+        let value = finished(&checked, Format::Json).expect("json mode has a payload");
+        assert_eq!(value["command"], "check");
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["project"]["chip"], "esp32c3");
+        assert_eq!(value["diagnostics"], serde_json::json!([]));
     }
 }

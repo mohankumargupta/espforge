@@ -1,0 +1,13 @@
+# Shrink-only list of `allow(dead_code)` in the workspace.
+#
+# `cargo test -p espforge --test dead_code_allowlist` fails when a new one
+# appears (fix the warning instead) or when a file's count changes without this
+# file changing. Editing this file is the review point: an entry may only be
+# removed or lowered.
+#
+# path<TAB>occurrences
+espforge-drivers/src/ws2812.rs	2
+espforge-runtime/src/hw/rmt.rs	2
+# Not a suppression in this crate: it is emitted into every generated
+# project's `src/lib.rs`, so removing it means changing the generator.
+espforge-emit/src/codegen/rust.rs	1

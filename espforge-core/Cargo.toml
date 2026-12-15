@@ -13,6 +13,7 @@ espforge-schema = { workspace = true }
 espf = { workspace = true }
 espforge-diagnostics = { workspace = true }
 espforge-elements = { workspace = true }
+espforge-ir = { workspace = true }
 espforge-emit = { workspace = true }
 espforge_examples = { workspace = true }
 anyhow = { workspace = true }
@@ -25,4 +26,6 @@ tar = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-espforge-drivers = { workspace = true }
+
+[lints]
+workspace = true

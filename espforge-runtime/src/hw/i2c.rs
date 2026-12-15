@@ -74,6 +74,14 @@ impl embedded_hal::i2c::Error for I2cError {
 /// and a bare `RefCell` is neither.
 type BusCell = critical_section::Mutex<RefCell<I2c<'static, Blocking>>>;
 
+/// The blocking I2C device endpoint a manifest names in `type`/`endpoint`.
+///
+/// A `.kdl` manifest never spells `esp_hal`: the shared-bus adapter's generic
+/// type is an esp-hal detail, so the two spellings a deferred factory needs get
+/// one stable name here.
+pub type BlockingI2cEndpoint =
+    embedded_hal_bus::i2c::CriticalSectionDevice<'static, I2c<'static, Blocking>>;
+
 pub struct I2cBus {
     inner: &'static BusCell,
 }

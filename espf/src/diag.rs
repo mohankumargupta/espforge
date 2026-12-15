@@ -33,9 +33,19 @@ pub fn node_span(node: &crate::context::ParsedNode) -> Range<usize> {
 }
 
 /// A diagnostic pointing at an attribute's value (`key="<value>"`).
+///
+/// The stored span, not one recomputed from `val`: a substituted value is
+/// longer than the `env:NAME` it came from, and the span stays on the marker.
 pub fn attr_span(attr: &crate::context::TagAttribute) -> Range<usize> {
-    let start = attr.val_offset;
-    start..start + attr.val.len()
+    attr.val_span.clone()
+}
+
+/// A diagnostic pointing at the value of `attr` on `node`, or at the node
+/// when it has no such attribute.
+pub fn attr_val_span(node: &crate::context::ParsedNode, attr: &str) -> Range<usize> {
+    node.get_attr_spanned(attr)
+        .map(attr_span)
+        .unwrap_or_else(|| node_span(node))
 }
 
 /// A diagnostic pointing at an attribute's key (`<key>="value"`).

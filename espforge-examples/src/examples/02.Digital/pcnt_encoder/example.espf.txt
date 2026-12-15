@@ -1,0 +1,13 @@
+# espforge
+  <project name="pcnt_encoder" />
+  <chip type="esp32c6" />
+  <runtime type="blocking" />
+
+# peripherals
+  <pcnt id="pcnt0" />
+
+# devices
+  <pulse_counter id="flow" bus="$pcnt0" pin="4" />
+  <rotary_encoder id="knob" bus="$pcnt0" pin_a="5" pin_b="6" />
+
+# services

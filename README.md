@@ -5,11 +5,13 @@ generates an esp32 `no_std` esp-hal based rust project with the tedious boilerpl
 care of.
 
 ## Features
-- instead of esphome style yaml, use a custom format that combines markdown headers
+- using spec inspired by esphome yaml, avoid boilerplate by
+writing custom format that combines markdown headers
   with xml self-closing tags (see espf file format https://github.com/mohankumargupta/espforge/tree/main/docs/003-espf-file-format.md)
 - Pre-built components and devices that sit on top of esphal https://github.com/esp-rs/esp-hal
 - Supports both bare-metal blocking execution and async execution using the embassy framework.
 - Wokwi integration and working examples
+- extend support for external drivers without changing espforge
 
 ## Essence of espforge - blink example
 
@@ -56,6 +58,9 @@ espforge build
 ```
 
 then you should have an esp32 no_std rust project ready to go.
+
+If you want to see the examples in this repo in action, or see the generated code, 
+click [here](https://github.com/mohankumargupta/espforge-extras)
 
 ## How `espforge` Works
 
@@ -120,11 +125,6 @@ my-esp-app/
 > **Path discovery rules:** When you run `espforge check`, `gen`, or `build` with no path argument, `espforge` looks for the single `.espf` or `.espf.txt` file in the current directory, and looks for app logic at `src/app.rs` first, then `app/rust/app.rs`.
 
 ---
-
-If you want to see the examples in this repo in action, click [here](https://github.com/mohankumargupta/espforge_wokwi)
-
-If you want to see the generated rust no_std examples look like,
-click [here](https://github.com/mohankumargupta/espforge-extras/tree/main/espforge-examples-generated)
 
 ## Drivers(advanced)
 
@@ -202,6 +202,35 @@ table below is what `espforge examples` lists:
 | `05.Networking` | `http_client`, `https_client`, `ntp`, `wifi_station`, `ws_client`, `wss_client` |
 | `06.Displays` | `ili9341`, `ssd1306`, `ssd1306_async`, `ssd1306_wifi` |
 
+
+## Machine-readable output
+
+`check`, `gen`, `build`, `doctor` and `examples` take `--format json` and write
+one envelope to stdout, so an editor or a script reads a result without parsing
+the terminal report:
+
+```sh
+espforge check --example blink --format json
+```
+
+```json
+{
+  "schema": 1,
+  "command": "check",
+  "ok": true,
+  "project": { "name": "blink", "chip": "esp32c3", "runtime": "blocking" },
+  "diagnostics": [],
+  "warnings": []
+}
+```
+
+The exit code is unchanged (1 user, 2 internal). A failing run keeps
+`"ok": false` and carries `diagnostics` — `code`, `severity`, `message`,
+`labels` (each with a byte `span`) and `suggestions` — or a one-line `error`.
+`gen` and `build` add `files`: every written path with its SHA-256. The shape is
+pinned by
+[espforge/tests/fixtures/json/schema-1.json](espforge/tests/fixtures/json/schema-1.json);
+adding a key is compatible, renaming one bumps `schema`.
 
 ## License
 

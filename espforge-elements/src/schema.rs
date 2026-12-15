@@ -1,11 +1,11 @@
 //! The composed schema: the core vocabulary, its services and the drivers'
 //! own devices — plus, at runtime, a project's own driver manifests.
 //!
-//! `espforge-schema` owns `espf.schema.kdl` and the `services.schema.kdl`
-//! beside it; `espforge-drivers` owns `drivers.schema.kdl` beside its drivers.
-//! Neither crate reaches into the other's package, so both stay publishable:
-//! composing is this crate's job, and every consumer here goes through a
-//! [`Session`] rather than parsing its own subset.
+//! `espforge-schema` owns `espf.schema.kdl`, the `services.schema.kdl` beside
+//! it and the bundled driver manifests in `manifests/`. The target driver crate
+//! is not involved, so both stay publishable: composing is this crate's job,
+//! and every consumer here goes through a [`Session`] rather than parsing its
+//! own subset.
 //!
 //! A project may add driver manifests (`drivers/*.kdl`, `--driver-dir`). Those
 //! are read once per run and composed into a [`Session`]: the schema is a value
@@ -18,13 +18,15 @@
 //! the same for every project.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use espforge_schema::Schema;
 
 use crate::devices::pin::PinRecipeElement;
-use crate::devices::recipe::DeviceRecipeElement;
+use crate::devices::recipe::DriverElement;
 use crate::element::Element;
+use crate::peripherals::recipe::PeripheralElement;
 use crate::registry;
 use crate::services::recipe::ServiceRecipeElement;
 
@@ -40,9 +42,13 @@ fn bundled_sources() -> Vec<(String, String)> {
             "bundled services.schema.kdl".to_string(),
             espforge_schema::SERVICES_SCHEMA_KDL.to_string(),
         ),
+        (
+            "bundled peripherals.kdl".to_string(),
+            espforge_schema::PERIPHERALS_SCHEMA_KDL.to_string(),
+        ),
     ];
     sources.extend(
-        espforge_drivers::MANIFESTS
+        espforge_schema::DRIVER_MANIFESTS
             .iter()
             .map(|(label, text)| (format!("bundled {label}"), (*text).to_string())),
     );
@@ -61,14 +67,24 @@ pub fn schema() -> &'static Schema {
 
 fn bundled() -> &'static Schema {
     static SCHEMA: OnceLock<Schema> = OnceLock::new();
-    SCHEMA.get_or_init(|| {
-        compose(&[]).unwrap_or_else(|errors| {
-            let mut text = String::from("the composed schema does not load:");
-            for error in errors {
-                text.push_str(&format!("\n  {}: {}", error.span.start, error.message));
-            }
-            panic!("{text}")
-        })
+    SCHEMA.get_or_init(|| match compose(&[]) {
+        Ok(schema) => schema,
+        Err(errors) => {
+            // `espforge-schema`'s build script parses the same composed
+            // catalogue, so a shipped binary cannot reach this. A test build
+            // that does reach it fails here; the release answer is an empty
+            // schema, whose lookups report instead of aborting.
+            debug_assert!(
+                false,
+                "the bundled schema does not load: {}",
+                errors
+                    .iter()
+                    .map(|error| format!("{}: {}", error.span.start, error.message))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            );
+            Schema::default()
+        }
     })
 }
 
@@ -92,13 +108,10 @@ pub fn compose(extra: &[(String, String)]) -> Result<Schema, Vec<espforge_schema
 /// borrows from the schema.
 pub struct Session {
     schema: Cow<'static, Schema>,
-    /// One interpreter per schema element that declares a recipe, in schema
-    /// order.
-    pin_recipes: Vec<PinRecipeElement>,
-    /// One interpreter per schema element that declares a `device_recipe`.
-    device_recipes: Vec<DeviceRecipeElement>,
-    /// One interpreter per schema element that declares a `service_recipe`.
-    service_recipes: Vec<ServiceRecipeElement>,
+    /// One implementation per tag: a hand-written element from the registry,
+    /// or an interpreter this session built from its schema. One table, so a
+    /// tag has one door and the dispatcher needs one lookup.
+    elements: BTreeMap<String, Box<dyn Element>>,
 }
 
 impl Session {
@@ -118,31 +131,32 @@ impl Session {
     }
 
     fn from_schema(schema: Cow<'static, Schema>) -> Self {
-        let pin_recipes = schema
-            .elements
-            .iter()
-            .filter(|element| element.recipe.is_some())
-            .filter(|element| matches!(element.section.as_str(), "peripherals" | "devices"))
-            .map(|element| PinRecipeElement::new(element.tag.clone()))
-            .collect();
-        let device_recipes = schema
-            .elements
-            .iter()
-            .filter(|element| element.device_recipe.is_some())
-            .map(|element| DeviceRecipeElement::new(element.tag.clone()))
-            .collect();
-        let service_recipes = schema
-            .elements
-            .iter()
-            .filter(|element| element.service_recipe.is_some())
-            .map(|element| ServiceRecipeElement::new(element.tag.clone()))
-            .collect();
-        Self {
-            schema,
-            pin_recipes,
-            device_recipes,
-            service_recipes,
+        let mut elements: BTreeMap<String, Box<dyn Element>> = BTreeMap::new();
+        for element in &schema.elements {
+            let implementation: Option<Box<dyn Element>> = if element.recipe.is_some()
+                && matches!(element.section.as_str(), "peripherals" | "devices")
+            {
+                Some(Box::new(PinRecipeElement::new(element.tag.clone())))
+            } else if element.driver.is_some() {
+                Some(Box::new(DriverElement::new(element.tag.clone())))
+            } else if element.service_recipe.is_some() {
+                Some(Box::new(ServiceRecipeElement::new(element.tag.clone())))
+            } else if element.peripheral.is_some() {
+                Some(Box::new(PeripheralElement::new(element.tag.clone())))
+            } else {
+                None
+            };
+            if let Some(implementation) = implementation {
+                elements.insert(element.tag.clone(), implementation);
+            }
         }
+        // A hand-written element wins over a recipe of the same tag. The
+        // coherence test refuses that pair, so this only keeps the registry
+        // the visible door when a broken schema slips through.
+        for registered in registry::elements() {
+            elements.insert(registered.tag().to_string(), Box::new(*registered));
+        }
+        Self { schema, elements }
     }
 
     /// The schema this run lowers against.
@@ -150,48 +164,10 @@ impl Session {
         &self.schema
     }
 
-    /// The pin interpreters this session built, in schema order.
-    pub fn pin_recipes(&self) -> &[PinRecipeElement] {
-        &self.pin_recipes
-    }
-
-    /// The device interpreters this session built, in schema order.
-    pub fn device_recipes(&self) -> &[DeviceRecipeElement] {
-        &self.device_recipes
-    }
-
-    /// The service interpreters this session built, in schema order.
-    pub fn service_recipes(&self) -> &[ServiceRecipeElement] {
-        &self.service_recipes
-    }
-
-    /// The registered element for `tag`, if any: a hand-written element first,
-    /// then this session's pin recipe, then its device recipe, then its service
-    /// recipe.
+    /// The implementation for `tag`, if any: a hand-written element or the
+    /// recipe interpreter this session built.
     pub fn element(&self, tag: &str) -> Option<&dyn Element> {
-        if let Some(registered) = registry::elements()
-            .iter()
-            .copied()
-            .find(|element| element.tag() == tag)
-        {
-            return Some(registered);
-        }
-        self.pin_recipes
-            .iter()
-            .find(|element| element.tag() == tag)
-            .map(|element| element as &dyn Element)
-            .or_else(|| {
-                self.device_recipes
-                    .iter()
-                    .find(|element| element.tag() == tag)
-                    .map(|element| element as &dyn Element)
-            })
-            .or_else(|| {
-                self.service_recipes
-                    .iter()
-                    .find(|element| element.tag() == tag)
-                    .map(|element| element as &dyn Element)
-            })
+        self.elements.get(tag).map(|element| element.as_ref())
     }
 
     /// The tags that can appear in `section`: schema elements with an
@@ -226,10 +202,7 @@ mod tests {
                 .element(tag)
                 .unwrap_or_else(|| panic!("`<{tag}>` is in the composed schema"));
             assert_eq!(element.section, "devices");
-            assert!(
-                element.device_recipe.is_some(),
-                "`<{tag}>` is a device recipe"
-            );
+            assert!(element.driver.is_some(), "`<{tag}>` is a device recipe");
             assert!(
                 element.source.as_deref().is_some(),
                 "`<{tag}>` records the source it came from"
@@ -246,16 +219,16 @@ mod tests {
         }
         assert_eq!(
             composed.elements.len(),
-            core_schema().elements.len() + 13,
+            core_schema().elements.len() + espforge_schema::DRIVER_MANIFESTS.len(),
             "the bundled driver elements are the only addition"
         );
     }
 
     #[test]
-    fn a_device_recipe_reads_its_bus_and_slots() {
+    fn a_driver_reads_its_bus_and_slots() {
         let schema = schema();
         let ssd1306 = schema.element("ssd1306").unwrap();
-        let recipe = ssd1306.device_recipe.as_ref().unwrap();
+        let recipe = ssd1306.driver.as_ref().unwrap();
         assert_eq!(recipe.bus, "i2c");
         assert_eq!(recipe.feature, "ssd1306");
         assert_eq!(recipe.kind, "display");
@@ -272,7 +245,7 @@ mod tests {
 
         // The SPI display takes its bus and templates its control lines.
         let ili9341 = schema.element("ili9341").unwrap();
-        let recipe = ili9341.device_recipe.as_ref().unwrap();
+        let recipe = ili9341.driver.as_ref().unwrap();
         assert_eq!(recipe.bus, "spi");
         assert_eq!(recipe.address, espforge_schema::AddressNeed::None);
         let pins: Vec<&str> = recipe
@@ -300,7 +273,7 @@ mod tests {
     #[test]
     fn the_sensor_recipe_names_no_dependency() {
         let scd4x = schema().element("scd4x").unwrap();
-        assert!(scd4x.device_recipe.as_ref().unwrap().deps.is_empty());
+        assert!(scd4x.driver.as_ref().unwrap().deps.is_empty());
     }
 
     /// The SCD4x answers at one address only, and the schema is the single
@@ -309,7 +282,7 @@ mod tests {
     fn the_sensor_recipe_fixes_its_address() {
         let scd4x = schema().element("scd4x").unwrap();
         assert_eq!(
-            scd4x.device_recipe.as_ref().unwrap().address,
+            scd4x.driver.as_ref().unwrap().address,
             espforge_schema::AddressNeed::Fixed(0x62)
         );
     }
@@ -319,15 +292,15 @@ mod tests {
     #[test]
     fn a_manifest_only_driver_names_an_external_crate() {
         let sht31 = schema().element("sht31").unwrap();
-        let recipe = sht31.device_recipe.as_ref().unwrap();
+        let recipe = sht31.driver.as_ref().unwrap();
         assert_eq!(recipe.feature, "", "no `espforge-drivers` feature");
         assert_eq!(recipe.address, espforge_schema::AddressNeed::Any);
         assert_eq!(recipe.address_allowed, Some((0x44, 0x45)));
         assert_eq!(
             sht31
-                .package
+                .implementation
                 .as_ref()
-                .map(|package| package.package.as_str()),
+                .map(|dependency| dependency.package.as_str()),
             Some("embedded-sht3x"),
             "the implementation crate is the external one"
         );
@@ -353,16 +326,12 @@ mod tests {
                 .any(|arg| arg.name == "delay"),
             "the crate's third argument is the runtime delay"
         );
-        // The deferred mode needs the endpoint, and the only honest spelling of
-        // a real bus endpoint is a generic type.
+        // The deferred mode needs the endpoint. A manifest names the runtime's
+        // stable alias, never the generic esp-hal type behind it.
         let endpoint = recipe.endpoint.as_deref().expect("an endpoint");
-        assert!(
-            endpoint.contains("CriticalSectionDevice<'static"),
-            "the endpoint names the bus helper's own type: {endpoint}"
-        );
-        assert!(
-            endpoint.contains("esp_hal::i2c::master::I2c<'static, esp_hal::Blocking>>"),
-            "the endpoint is generic over the bus: {endpoint}"
+        assert_eq!(
+            endpoint, "espforge_runtime::BlockingI2cEndpoint",
+            "the endpoint is the runtime's own name"
         );
         let init = sht31
             .attrs
@@ -389,7 +358,7 @@ mod tests {
     #[test]
     fn a_uart_manifest_only_driver_names_an_external_crate() {
         let mhz19b = schema().element("mhz19b").unwrap();
-        let recipe = mhz19b.device_recipe.as_ref().unwrap();
+        let recipe = mhz19b.driver.as_ref().unwrap();
         assert_eq!(recipe.bus, "uart");
         assert_eq!(recipe.kind, "sensor");
         assert_eq!(recipe.feature, "", "no `espforge-drivers` feature");
@@ -397,9 +366,9 @@ mod tests {
         assert_eq!(recipe.address, espforge_schema::AddressNeed::None);
         assert_eq!(
             mhz19b
-                .package
+                .implementation
                 .as_ref()
-                .map(|package| package.package.as_str()),
+                .map(|dependency| dependency.package.as_str()),
             Some("edrv-mhz19"),
             "the implementation crate is the external one"
         );
@@ -419,16 +388,16 @@ mod tests {
         assert_eq!(recipe.new, "edrv_mhz19::blocking::MHZ19::new");
         assert_eq!(
             recipe.endpoint.as_deref(),
-            Some("espforge_runtime::UartDevice<esp_hal::Blocking>"),
+            Some("espforge_runtime::BlockingUartEndpoint"),
             "the deferred factory stores the port the bus helper returns"
         );
         assert_eq!(
             recipe.async_mode.ty.as_deref(),
-            Some("edrv_mhz19::MHZ19<espforge_runtime::UartDevice<esp_hal::Async>>")
+            Some("edrv_mhz19::MHZ19<espforge_runtime::AsyncUartEndpoint>")
         );
         assert_eq!(
             recipe.async_mode.endpoint.as_deref(),
-            Some("espforge_runtime::UartDevice<esp_hal::Async>")
+            Some("espforge_runtime::AsyncUartEndpoint")
         );
         assert!(
             !recipe.async_mode.awaits,
@@ -456,19 +425,20 @@ mod tests {
     #[test]
     fn a_project_manifest_joins_the_composition() {
         let manifest = "\
-element \"demo\" section=\"devices\" {
+driver \"demo\" {
+    format_version 2
     summary \"A test driver\"
-    device_recipe {
-        bus \"i2c\"
-        feature \"demo\"
-        kind \"sensor\"
-        type \"demo::Demo\"
-        new \"demo::Demo::new\"
-        needs_address
+    category \"sensor\"
+    bus \"i2c\" {
+        address
     }
-    attr \"id\" kind=\"ident\" required=#true
-    attr \"bus\" kind=\"ref\" to=\"i2c\" required=#true
-    attr \"address\" kind=\"hex\" required=#true
+    codegen {
+        feature \"demo\"
+        runtime \"blocking\" {
+            type \"demo::Demo\"
+            constructor \"demo::Demo::new({bus_device}, {address})\"
+        }
+    }
     example \"minimal\" #\"<demo id=\"d\" bus=\"$i2c0\" address=\"0x10\" />\"#
 }
 "
@@ -477,7 +447,7 @@ element \"demo\" section=\"devices\" {
         let demo = composed.element("demo").expect("the project driver loaded");
         assert_eq!(demo.source.as_deref(), Some("drivers/demo.kdl"));
         assert_eq!(
-            demo.device_recipe.as_ref().unwrap().feature,
+            demo.driver.as_ref().unwrap().feature,
             "demo",
             "a package-less manifest keeps the bundled feature form"
         );
@@ -488,12 +458,12 @@ element \"demo\" section=\"devices\" {
     fn a_duplicate_tag_names_both_sources() {
         let manifest = |summary: &str| {
             format!(
-                "element \"demo\" section=\"devices\" {{\n    summary \"{summary}\"\n    \
-                 device_recipe {{\n        bus \"i2c\"\n        feature \"demo\"\n        kind \"sensor\"\n        \
-                 type \"demo::Demo\"\n        new \"demo::Demo::new\"\n    }}\n    \
-                 attr \"id\" kind=\"ident\" required=#true\n    \
-                 attr \"bus\" kind=\"ref\" to=\"i2c\" required=#true\n    \
-                 example \"minimal\" #\"<demo id=\"d\" bus=\"$i2c0\" />\"#\n}}\n"
+                "driver \"demo\" {{\n    format_version 2\n    summary \"{summary}\"\n    \
+                 category \"sensor\"\n    bus \"i2c\" {{\n        address\n    }}\n    \
+                 codegen {{\n        feature \"demo\"\n        runtime \"blocking\" {{\n            \
+                 type \"demo::Demo\"\n            \
+                 constructor \"demo::Demo::new({{bus_device}}, {{address}})\"\n        }}\n    }}\n    \
+                 example \"minimal\" #\"<demo id=\"d\" bus=\"$i2c0\" address=\"0x10\" />\"#\n}}\n"
             )
         };
         let errors = compose(&[
@@ -559,12 +529,12 @@ element \"demo\" section=\"devices\" {
     /// A minimal project driver, so a session can be built without a fixture.
     fn demo(tag: &str) -> String {
         format!(
-            "element \"{tag}\" section=\"devices\" {{\n    summary \"A test driver\"\n    \
-             device_recipe {{\n        bus \"i2c\"\n        feature \"{tag}\"\n        kind \"sensor\"\n        \
-             type \"demo::Demo\"\n        new \"demo::Demo::new\"\n    }}\n    \
-             attr \"id\" kind=\"ident\" required=#true\n    \
-             attr \"bus\" kind=\"ref\" to=\"i2c\" required=#true\n    \
-             example \"minimal\" #\"<{tag} id=\"d\" bus=\"$i2c0\" />\"#\n}}\n"
+            "driver \"{tag}\" {{\n    format_version 2\n    summary \"A test driver\"\n    \
+             category \"sensor\"\n    bus \"i2c\" {{\n        address\n    }}\n    \
+             codegen {{\n        feature \"{tag}\"\n        runtime \"blocking\" {{\n            \
+             type \"demo::Demo\"\n            \
+             constructor \"demo::Demo::new({{bus_device}}, {{address}})\"\n        }}\n    }}\n    \
+             example \"minimal\" #\"<{tag} id=\"d\" bus=\"$i2c0\" address=\"0x10\" />\"#\n}}\n"
         )
     }
 }

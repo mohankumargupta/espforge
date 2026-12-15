@@ -3,7 +3,10 @@
 A driver manifest describes one `<tag />`: the arguments a user may write, the
 bus it binds to, and the Rust type and constructor `espforge` emits into
 `src/generated.rs`. Bundled manifests live in `espforge-drivers/manifests/`; a
-project may also supply its own. Every manifest is `format_version 2`.
+project may also supply its own. Every manifest is `format_version 2`: an
+`element` file that still carries `device_recipe`, `crate` or `expose` is
+rejected with a "removed v1 driver format" error naming that node, and §1 is
+the shape to write instead.
 
 The file has two halves. The **ESPF side** (`bus`, `pin`, `attr`, `dependency`)
 says what the element looks like and what it needs. The **Rust side**
@@ -686,8 +689,8 @@ rejection, a `compile_fail` case.
 
 ## 10. Not supported yet
 
-These are deliberately absent; `plandriverfixes.md` tracks them and their
-order.
+These are deliberately absent. The order they would land in was tracked by
+`plandriverfixes.md`, which now lives only in git history.
 
 - **CS-less SPI.** `cs_via` accepts only `"pin_or_ref"`, and `cs` is always a
   required attribute. `ws2812b`/`apa102` over SPI need a CS-less bus endpoint.

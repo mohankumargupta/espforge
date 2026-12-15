@@ -10,20 +10,21 @@
 use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espforge_diagnostics::codes;
-use espforge_schema::RustType;
 use linkme::distributed_slice;
-use quote::{format_ident, quote};
 
-use crate::chips::rmt_caps;
-use crate::devices::{invalid_element, invalid_id, span_of};
-use crate::element::{Element, EmitCx, LowerCx, Lowered, Reported, Section, is_rust_ident};
+use crate::devices::{invalid_id, span_of};
+use crate::element::{Element, LowerCx, Reported, Section, is_rust_ident};
 use crate::generated::{rmt_rx, rmt_tx};
-use crate::model::{
-    Board, Bus, Carrier, Device, Ident, Owner, OwnerKind, Pin, PinUse, RmtChannelDevice,
-    RmtDirection, RmtLevel, RmtTransport, Runtime,
+use espforge_ir::model::{
+    Carrier, Device, Ident, Owner, OwnerKind, Pin, PinUse, ResourceBinding, RmtChannelDevice,
+    RmtDirection, RmtLevel,
 };
+use espforge_ir::pool::carrier_ticks;
+use espforge_schema::chips::rmt_caps;
+
+use crate::pool::allocate_rmt_channel;
 use crate::registry::ELEMENTS;
-use crate::rmt::{allocate_rmt_channel, carrier_ticks};
+use crate::wording::attribute_problem;
 
 /// The `<rmt_tx>` element.
 pub struct RmtTx;
@@ -36,15 +37,23 @@ impl Element for RmtTx {
         "rmt_tx"
     }
 
-    fn lower(&self, node: &ParsedNode<'_>, cx: &mut LowerCx<'_>) -> Result<(), Reported> {
+    fn lower<'s>(
+        &self,
+        node: &ParsedNode<'_>,
+        _definition: &'s espforge_schema::Element,
+        cx: &mut LowerCx<'s>,
+    ) -> Result<(), Reported> {
         let tag = self.tag();
-        let element = cx
-            .schema()
-            .element(tag)
-            .expect("`<rmt_tx>` is in the bundled schema");
+        let Some(element) = cx.schema().element(tag) else {
+            return Err(cx.internal(
+                node_span(node),
+                format!("`<{tag}>` is not in the session schema"),
+            ));
+        };
         refuse_deferred(cx, node, tag)?;
-        let attrs = rmt_tx::Attrs::from_node(node)
-            .map_err(|issue| invalid_element(cx, node, tag, element, issue))?;
+        let attrs = rmt_tx::Attrs::from_node(node).map_err(|issue| {
+            attribute_problem(cx, node, tag, element, |_| codes::DEVICE_INVALID, issue)
+        })?;
         let idle_level = match attrs.idle_level.value {
             rmt_tx::IdleLevel::Low => RmtLevel::Low,
             rmt_tx::IdleLevel::High => RmtLevel::High,
@@ -78,15 +87,23 @@ impl Element for RmtRx {
         "rmt_rx"
     }
 
-    fn lower(&self, node: &ParsedNode<'_>, cx: &mut LowerCx<'_>) -> Result<(), Reported> {
+    fn lower<'s>(
+        &self,
+        node: &ParsedNode<'_>,
+        _definition: &'s espforge_schema::Element,
+        cx: &mut LowerCx<'s>,
+    ) -> Result<(), Reported> {
         let tag = self.tag();
-        let element = cx
-            .schema()
-            .element(tag)
-            .expect("`<rmt_rx>` is in the bundled schema");
+        let Some(element) = cx.schema().element(tag) else {
+            return Err(cx.internal(
+                node_span(node),
+                format!("`<{tag}>` is not in the session schema"),
+            ));
+        };
         refuse_deferred(cx, node, tag)?;
-        let attrs = rmt_rx::Attrs::from_node(node)
-            .map_err(|issue| invalid_element(cx, node, tag, element, issue))?;
+        let attrs = rmt_rx::Attrs::from_node(node).map_err(|issue| {
+            attribute_problem(cx, node, tag, element, |_| codes::DEVICE_INVALID, issue)
+        })?;
         lower_channel(
             node,
             cx,
@@ -130,7 +147,13 @@ fn lower_channel(
     let span = node_span(node);
 
     let bus = match cx.bus_by_name(&attrs.bus) {
-        Some(bus) if matches!(cx.bus(bus), Some(Bus::Rmt { .. })) => bus,
+        Some(bus)
+            if cx
+                .bus(bus)
+                .is_some_and(|resource| resource.class() == "rmt") =>
+        {
+            bus
+        }
         _ => {
             return Err(cx.report(
                 codes::DEVICE_INVALID,
@@ -145,7 +168,7 @@ fn lower_channel(
     };
 
     let Some(caps) = rmt_caps(cx.chip()) else {
-        let why = if crate::chips::has_rmt(cx.chip()) {
+        let why = if espforge_ir::chips::has_rmt(cx.chip()) {
             format!(
                 "espforge has no verified RMT channel table for {} yet",
                 cx.chip()
@@ -160,9 +183,11 @@ fn lower_channel(
             format!("<{tag} id=\"{}\">: {why}", id.raw),
         ));
     };
-    let khz = match cx.bus(bus) {
-        Some(Bus::Rmt { khz, .. }) => *khz,
-        _ => unreachable!("the bus was checked to be an RMT block"),
+    let Some(khz) = cx.bus(bus).and_then(|resource| resource.khz()) else {
+        return Err(cx.internal(
+            span,
+            format!("`<{tag}>` binds to an RMT block with no frequency"),
+        ));
     };
 
     let requested = match attrs.channel {
@@ -249,26 +274,21 @@ fn lower_channel(
             "espforge_runtime::AsyncRmtRxEndpoint",
         ),
     };
-    let parse = |text: &str| {
-        RustType::parse(text).unwrap_or_else(|error| {
-            panic!("the runtime endpoint `{text}` is not a Rust type: {error}")
-        })
-    };
 
     cx.push_device(Device::Rmt(RmtChannelDevice {
         id,
         tag: tag.to_string(),
-        transport: RmtTransport {
+        transport: ResourceBinding::rmt(
             bus,
             channel,
             direction,
             pin,
             clk_divider,
-            idle_level: attrs.idle_level,
+            attrs.idle_level,
             carrier,
-            endpoint: Some(parse(endpoint)),
-            async_endpoint: Some(parse(async_endpoint)),
-        },
+            Some(endpoint.to_string()),
+            Some(async_endpoint.to_string()),
+        ),
     }));
     Ok(())
 }
@@ -307,29 +327,4 @@ fn invalid_value(
         format!("invalid {tag}"),
         format!("<{tag} id=\"{}\"> {attr} {expected}", id.raw),
     )
-}
-
-impl Lowered for RmtChannelDevice {
-    fn id(&self) -> &Ident {
-        &self.id
-    }
-
-    fn emit(&self, board: &Board, cx: &mut EmitCx) {
-        let name = format_ident!("{}", self.id.rust_name());
-        let endpoint = crate::bus_emit::rmt_channel(cx, board, self);
-        let asynchronous = board.meta.runtime == Runtime::Embassy;
-        let ty = match (self.transport.direction, asynchronous) {
-            (RmtDirection::Tx, false) => quote! { espforge_runtime::BlockingRmtTxEndpoint },
-            (RmtDirection::Tx, true) => quote! { espforge_runtime::AsyncRmtTxEndpoint },
-            (RmtDirection::Rx, false) => quote! { espforge_runtime::BlockingRmtRxEndpoint },
-            (RmtDirection::Rx, true) => quote! { espforge_runtime::AsyncRmtRxEndpoint },
-        };
-        if asynchronous {
-            cx.device_field(quote! { pub #name: espforge_runtime::AsyncMutex<#ty>, });
-            cx.device_init(quote! { #name: espforge_runtime::AsyncMutex::new(#endpoint), });
-        } else {
-            cx.device_field(quote! { pub #name: #ty, });
-            cx.device_init(quote! { #name: #endpoint, });
-        }
-    }
 }

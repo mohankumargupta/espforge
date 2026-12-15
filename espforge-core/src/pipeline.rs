@@ -10,9 +10,10 @@ use espf::diag::junk_diagnostics;
 use espf::parser::{Parsed, parse_espf};
 use espforge_diagnostics::{Diagnostic, Diagnostics};
 use espforge_elements::{
-    Answers, Board, DerivedInputs, Meta, ResolvedOptions, Session, core_from_section, lower,
-    resolve,
+    Session, answers_from_node, core_from_section, derived_inputs, lower, resolve,
 };
+use espforge_ir::model::{Board, Meta};
+use espforge_ir::options::{Answers, ResolvedOptions};
 
 use crate::answers::Overrides;
 use crate::source::Source;
@@ -163,8 +164,8 @@ fn validate_parsed<'a>(
     let header = parsed.header_offsets["espforge"];
     let espforge_nodes = &parsed.sections["espforge"];
     let (mut meta, opt_node) = core_from_section(header, espforge_nodes)?;
-    let mut answers = Answers::from_node(session.schema(), opt_node, header..header)?;
-    let derived = DerivedInputs::from_nodes(espforge_nodes, &parsed.sections["peripherals"]);
+    let mut answers = answers_from_node(session.schema(), opt_node, header..header)?;
+    let derived = derived_inputs(espforge_nodes, &parsed.sections["peripherals"]);
 
     // 3. Overrides win over the file; collect a note when they change
     // something.
@@ -176,7 +177,7 @@ fn validate_parsed<'a>(
     let resolved = resolve(&meta, &answers, &derived)?;
 
     // 5. Lower the hardware onto the board, collecting every problem.
-    let board = lower(
+    let lowered = lower(
         meta.clone(),
         &parsed.sections["peripherals"],
         &parsed.sections["devices"],
@@ -184,9 +185,9 @@ fn validate_parsed<'a>(
         &session,
     )?;
 
-    // 6. Board warnings ride on the notes the CLI already prints, so a warning
-    // never needs its own channel.
-    for warning in &board.warnings {
+    // 6. Lowering warnings ride on the notes the CLI already prints, so a
+    // warning never needs its own channel.
+    for warning in &lowered.warnings {
         notes.push(format!(
             "⚠️  {}: {} [{}]",
             warning.severity.as_str(),
@@ -201,7 +202,7 @@ fn validate_parsed<'a>(
         meta,
         answers,
         resolved,
-        board,
+        board: lowered.board,
         notes,
     })
 }
@@ -252,11 +253,11 @@ mod tests {
         assert!(
             c.board
                 .resources
-                .claim_of(espforge_elements::Pin(18))
+                .claim_of(espforge_ir::model::Pin(18))
                 .is_some()
         );
         // Same defaults as helloworld, which spells them out.
-        assert_eq!(c.meta.console, espforge_elements::Console::Uart);
+        assert_eq!(c.meta.console, espforge_ir::model::Console::Uart);
         assert!(c.resolved.is_on("unstable-hal"));
         assert!(c.resolved.is_on("alloc"));
         assert!(c.resolved.is_on("wokwi"));
@@ -357,7 +358,7 @@ mod tests {
         assert!(
             c.board
                 .resources
-                .claim_of(espforge_elements::Pin(18))
+                .claim_of(espforge_ir::model::Pin(18))
                 .is_some()
         );
     }
@@ -408,7 +409,7 @@ mod tests {
         let c = validate_with_dir(&src, &Overrides::default(), &[], Some(dir.path()))
             .ok()
             .expect("the station resolves its credentials");
-        let espforge_elements::Service::WifiStation(station) = &c.board.services[0] else {
+        let espforge_ir::model::Service::WifiStation(station) = &c.board.services[0] else {
             panic!("the service is a wifi station");
         };
         assert_eq!(station.ssid, "Lab");

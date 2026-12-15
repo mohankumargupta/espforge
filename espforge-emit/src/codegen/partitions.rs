@@ -7,7 +7,7 @@
 //! `partitions.csv` beside the `.espf`; the overlay layer replaces this file
 //! verbatim.
 
-use espforge_elements::Meta;
+use espforge_ir::Meta;
 
 /// The CSV header, exactly as `espflash` writes its own template.
 const HEADER: &str = "# Name,   Type, SubType,  Offset,   Size,     Flags\n";
@@ -44,15 +44,15 @@ pub fn build(meta: &Meta) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use espforge_elements::{FlashSize, OtaMeta};
+    use espforge_ir::model::{FlashSize, OtaMeta};
 
     fn meta(flash_size: FlashSize) -> Meta {
         Meta {
             name: "ota demo".into(),
             description: None,
             chip: "esp32c3".into(),
-            runtime: espforge_elements::Runtime::Blocking,
-            console: espforge_elements::Console::Uart,
+            runtime: espforge_ir::model::Runtime::Blocking,
+            console: espforge_ir::model::Console::Uart,
             ota: Some(OtaMeta {
                 flash_size,
                 rollback: true,

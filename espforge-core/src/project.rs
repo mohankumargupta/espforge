@@ -11,7 +11,11 @@ use std::path::{Path, PathBuf};
 use espforge_diagnostics::Diagnostic;
 use espforge_emit::OverlayFile;
 use espforge_emit::codegen::overlay::OverlayError;
-use espforge_emit::project::{ChipError, OverlayFileError};
+use espforge_emit::instantiate::UnfilledHoles;
+use espforge_emit::project::{
+    ChipError, DriverDependencyConflict, OverlayFileError, PackagePathError,
+};
+use espforge_ir::model::Meta;
 
 use crate::answers::Overrides;
 use crate::drivers::{self, UsedDriver};
@@ -50,10 +54,59 @@ impl From<Invalid> for ProjectError {
     }
 }
 
+/// Who a project is, in the machine format's terms.
+///
+/// The binary reports this instead of re-reading `# espforge` from the source:
+/// the settings here are the ones validation actually used, after overrides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    /// The `<project name="...">` spelling, not the crate form.
+    pub name: String,
+    pub chip: String,
+    /// `blocking` or `embassy`.
+    pub runtime: String,
+}
+
+impl Summary {
+    fn of(meta: &Meta) -> Self {
+        Self {
+            name: meta.name.clone(),
+            chip: meta.chip.clone(),
+            runtime: meta.runtime.as_str().to_string(),
+        }
+    }
+}
+
+/// One file a generation wrote: its path relative to `out`, and its digest.
+///
+/// The digest lets an editor compare the project it holds against the one the
+/// generation would write, without reading the output directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenFile {
+    /// Relative path, `/`-separated (`src/generated.rs`).
+    pub path: String,
+    /// Lowercase hex SHA-256 of the bytes written.
+    pub sha256: String,
+}
+
+impl WrittenFile {
+    fn of(path: impl Into<String>, bytes: &[u8]) -> Self {
+        use sha2::{Digest, Sha256};
+
+        let digest = Sha256::digest(bytes);
+        let sha256 = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        Self {
+            path: path.into(),
+            sha256,
+        }
+    }
+}
+
 /// What a successful write produced, for the caller's summary.
 #[derive(Debug)]
 pub struct Written {
     pub crate_name: String,
+    pub summary: Summary,
     /// `note: ...` lines for flags that changed something.
     pub notes: Vec<String>,
     /// `tag -> manifest path` for every project driver the run used.
@@ -61,6 +114,16 @@ pub struct Written {
     /// Reported by `gen` so a loaded driver is never invisible, and empty for
     /// a project that only uses bundled drivers.
     pub drivers: Vec<String>,
+    /// Every file the generation wrote, in write order.
+    pub files: Vec<WrittenFile>,
+}
+
+/// What a successful `check` learned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckReport {
+    pub summary: Summary,
+    /// `note: ...` and `warning: ...` lines the check produced.
+    pub notes: Vec<String>,
 }
 
 /// Generate `source`'s project under `out`, with no flag overrides and the
@@ -89,8 +152,6 @@ pub fn generate_with(
     if let Some(dir) = lock_dir {
         verify_lock(dir, &used)?;
     }
-    drivers::resolve_package_paths(&mut checked.board, source_dir(source))
-        .map_err(ProjectError::User)?;
     let mut written = write_checked(source, &checked, out, runtime_path)?;
     written.drivers = used
         .iter()
@@ -115,6 +176,11 @@ pub fn generate_with(
 /// Why rendering failed: an overlay file the user wrote that cannot be used is
 /// the user's input, not an internal failure.
 fn overlay_error(e: anyhow::Error) -> ProjectError {
+    // A value the spec wrote that no recipe could fill: located, so the caller
+    // renders it like any other spec error.
+    if let Some(unfilled) = e.downcast_ref::<UnfilledHoles>() {
+        return ProjectError::Spec(unfilled.problems().to_vec());
+    }
     if let Some(overlay) = e.downcast_ref::<OverlayError>() {
         return ProjectError::User(overlay.to_string());
     }
@@ -123,6 +189,14 @@ fn overlay_error(e: anyhow::Error) -> ProjectError {
     }
     if let Some(extra) = e.downcast_ref::<OverlayFileError>() {
         return ProjectError::User(extra.to_string());
+    }
+    // Two manifests name one crate with different sources: the user picks one.
+    if let Some(conflict) = e.downcast_ref::<DriverDependencyConflict>() {
+        return ProjectError::User(conflict.to_string());
+    }
+    // A dependency's relative `path` cannot be read, or leaves the project.
+    if let Some(path) = e.downcast_ref::<PackagePathError>() {
+        return ProjectError::User(path.to_string());
     }
     ProjectError::Internal(e)
 }
@@ -152,14 +226,13 @@ fn verify_lock(out: &Path, used: &[UsedDriver]) -> Result<(), ProjectError> {
 
 /// Everything generation reads and validates, without writing anything.
 ///
-/// This is the spec pipeline plus the app logic and overlay files. It stops
-/// before [`espforge_emit::generate_from_board`], so a passing check does not
-/// promise that generation or writing succeeds (an unsupported overlay
-/// placeholder, an edited generated file): callers must not promise a
-/// buildable project from it alone.
+/// This is the spec pipeline plus the app logic, the overlay files and
+/// [`espforge_emit::generate_from_board`], so a check fails wherever a
+/// generation would: an unsupported overlay placeholder is caught here, not on
+/// the next `gen`. Only the write side is skipped.
 ///
 /// Pure apart from reading the user's directory.
-pub fn check(source: &Source, overrides: &Overrides) -> Result<Vec<String>, ProjectError> {
+pub fn check(source: &Source, overrides: &Overrides) -> Result<CheckReport, ProjectError> {
     let manifests = drivers::collect(source, &overrides.driver_dirs).map_err(ProjectError::User)?;
     let checked = pipeline::validate_source(source, overrides, &manifests.sources())?;
     let used = drivers::used(checked.session.schema(), &manifests, &checked.board);
@@ -175,11 +248,39 @@ pub fn check(source: &Source, overrides: &Overrides) -> Result<Vec<String>, Proj
         }
     }
     crate::source::app_logic(source).map_err(ProjectError::User)?;
-    crate::source::overlay_files(source, checked.resolved.is_on("keep-zig-source"))
-        .map_err(ProjectError::User)?;
+    let overlay_owned = overlay_files(source, &checked).map_err(ProjectError::User)?;
+    let overlay: Vec<OverlayFile> = overlay_owned
+        .iter()
+        .map(|(path, contents)| OverlayFile { path, contents })
+        .collect();
+    let runtime = crate::source::runtime_source(None).map_err(ProjectError::User)?;
+    let generated = espforge_emit::generate_from_board(espforge_emit::GenerateInput {
+        board: &checked.board,
+        schema: checked.session.schema(),
+        meta: &checked.meta,
+        resolved: &checked.resolved,
+        runtime_source: &runtime,
+        overlay: &overlay,
+        source_dir: Some(source_dir(source)),
+    })
+    .map_err(overlay_error)?;
+    let summary = Summary::of(&checked.meta);
     let mut notes = checked.notes;
     notes.extend(manifests.warnings);
-    Ok(notes)
+    notes.extend(
+        generated
+            .warnings
+            .iter()
+            .map(|warning| format!("warning: {warning}")),
+    );
+    Ok(CheckReport { summary, notes })
+}
+
+/// The overlay files pair a generation would read, owned so `check` and
+/// `generate` read them exactly once.
+fn overlay_files(source: &Source, checked: &Checked<'_>) -> Result<Vec<(String, Vec<u8>)>, String> {
+    crate::source::overlay_files(source, checked.resolved.is_on("keep-zig-source"))
+        .map_err(|e| e.to_string())
 }
 
 /// Emit and write an already validated spec.
@@ -190,34 +291,51 @@ pub fn write_checked(
     runtime_path: Option<PathBuf>,
 ) -> Result<Written, ProjectError> {
     let runtime = crate::source::runtime_source(runtime_path).map_err(ProjectError::User)?;
-    let overlay_owned =
-        crate::source::overlay_files(source, checked.resolved.is_on("keep-zig-source"))
-            .map_err(|e| ProjectError::User(e.to_string()))?;
+    let overlay_owned = overlay_files(source, checked).map_err(ProjectError::User)?;
     let overlay: Vec<OverlayFile> = overlay_owned
         .iter()
         .map(|(path, contents)| OverlayFile { path, contents })
         .collect();
     let app = crate::source::app_logic(source).map_err(ProjectError::User)?;
 
-    let generated = espforge_emit::generate_from_board(
-        &checked.board,
-        &checked.meta,
-        &checked.resolved,
-        &runtime,
-        &overlay,
-    )
+    let generated = espforge_emit::generate_from_board(espforge_emit::GenerateInput {
+        board: &checked.board,
+        schema: checked.session.schema(),
+        meta: &checked.meta,
+        resolved: &checked.resolved,
+        runtime_source: &runtime,
+        overlay: &overlay,
+        source_dir: Some(source_dir(source)),
+    })
     .map_err(overlay_error)?;
 
     espforge_emit::write_all(out, &generated)?;
 
     // The user's app logic is copied verbatim on every build.
     std::fs::create_dir_all(out.join("src"))?;
-    std::fs::write(out.join("src").join("app.rs"), app)?;
+    std::fs::write(out.join("src").join("app.rs"), &app)?;
 
     // Keep the ESPF source that produced this build in the output, so the
     // generated project always carries the exact document it came from.
     std::fs::create_dir_all(out.join(".espforge"))?;
     std::fs::write(out.join(".espforge").join("source.espf.txt"), &source.text)?;
+
+    let mut files: Vec<WrittenFile> = generated
+        .artifacts
+        .iter()
+        .map(|artifact| WrittenFile::of(&artifact.path, artifact.content.as_bytes()))
+        .collect();
+    files.extend(
+        generated
+            .assets
+            .iter()
+            .map(|asset| WrittenFile::of(&asset.path, &asset.bytes)),
+    );
+    files.push(WrittenFile::of("src/app.rs", &app));
+    files.push(WrittenFile::of(
+        ".espforge/source.espf.txt",
+        source.text.as_bytes(),
+    ));
 
     let mut notes = checked.notes.clone();
     notes.extend(
@@ -228,8 +346,10 @@ pub fn write_checked(
     );
     Ok(Written {
         crate_name: checked.meta.crate_name(),
+        summary: Summary::of(&checked.meta),
         notes,
         drivers: Vec::new(),
+        files,
     })
 }
 
@@ -296,6 +416,34 @@ mod tests {
         );
     }
 
+    /// `check` runs the real generator, so it fails wherever `gen` would.
+    #[test]
+    fn check_fails_where_generation_would() {
+        let source = resolve_source(None, Some("01.Basics/helloworld"), Path::new(".")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/app.rs"), "// app").unwrap();
+        // A placeholder espforge cannot resolve: `gen` refuses it, so `check`
+        // must too, rather than passing and letting the next build fail.
+        std::fs::write(dir.path().join("diagram.json"), "{{ nope }}").unwrap();
+        let src = Source {
+            example: None,
+            dir: Some(dir.path().to_path_buf()),
+            ..source
+        };
+
+        let checked = check(&src, &Overrides::default());
+        let generated = generate(&src, &dir.path().join("out"));
+        let ProjectError::User(checked) = checked.unwrap_err() else {
+            panic!("a bad overlay is the user's error");
+        };
+        let ProjectError::User(generated) = generated.unwrap_err() else {
+            panic!("a bad overlay is the user's error");
+        };
+        assert_eq!(checked, generated);
+        assert!(checked.contains("unknown placeholder"), "{checked}");
+    }
+
     #[test]
     fn flags_override_the_file_in_the_output() {
         let source = resolve_source(None, Some("01.Basics/helloworld"), Path::new(".")).unwrap();
@@ -303,8 +451,8 @@ mod tests {
         let out = dir.path().join("out");
         let overrides = Overrides {
             chip: Some("esp32s3".into()),
-            runtime: Some(espforge_elements::Runtime::Embassy),
-            console: Some(espforge_elements::Console::JtagSerial),
+            runtime: Some(espforge_ir::model::Runtime::Embassy),
+            console: Some(espforge_ir::model::Console::JtagSerial),
             ..Default::default()
         };
         let written = generate_with(&source, &out, &overrides, None).unwrap();
@@ -354,8 +502,16 @@ mod tests {
     #[test]
     fn check_accepts_a_good_project_and_rejects_a_missing_app() {
         let source = resolve_source(None, Some("01.Basics/helloworld"), Path::new(".")).unwrap();
-        let notes = check(&source, &Overrides::default()).unwrap();
-        assert!(notes.is_empty(), "{notes:?}");
+        let report = check(&source, &Overrides::default()).unwrap();
+        assert!(report.notes.is_empty(), "{:?}", report.notes);
+        assert_eq!(
+            report.summary,
+            Summary {
+                name: "hello_world".into(),
+                chip: "esp32c3".into(),
+                runtime: "blocking".into(),
+            }
+        );
 
         // The same spec on disk, with no app logic beside it.
         let dir = tempfile::tempdir().unwrap();
@@ -366,5 +522,20 @@ mod tests {
             check(&source, &Overrides::default()),
             Err(ProjectError::User(message)) if message.contains("app logic")
         ));
+    }
+
+    /// A dependency source conflict is the user's error: two manifests name
+    /// one crate, and only the user can pick which source wins.
+    #[test]
+    fn a_driver_dependency_conflict_is_a_user_error() {
+        let error = anyhow::Error::new(DriverDependencyConflict(
+            "DRIVER_DEPENDENCY_CONFLICT: `foo` is named twice".to_string(),
+        ));
+        match overlay_error(error) {
+            ProjectError::User(message) => {
+                assert!(message.contains("DRIVER_DEPENDENCY_CONFLICT"), "{message}");
+            }
+            other => panic!("expected a user error, got {other:?}"),
+        }
     }
 }

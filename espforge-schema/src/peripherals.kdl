@@ -1,0 +1,224 @@
+// The bundled peripheral catalogue: one block per `# peripherals` element
+// whose lowering is data rather than a Rust file.
+//
+// The `element` block in `espf.schema.kdl` stays the source of truth for the
+// vocabulary (attributes, docs, examples). This file adds what lowering and
+// emission need: the ids the tag accepts, the chip table that bounds them, the
+// esp-hal peripheral name, the pins it claims and the values it records.
+//
+// `exclusive` is what an element claims with: a singleton owns its esp-hal
+// peripheral, a pool does not (several `<ledc>` share one `LEDC`). It is
+// written rather than derived from `kind`, because the two are different
+// questions. `chip_gate` names the `soc_has_*` symbol the class needs, without
+// the prefix. `binding` describes a device attached to the class: its style
+// (`address`, `spi_config`, `pool`, `rmt`, `none`) and, when two devices on one
+// bus must stay distinct, the value that separates them and the code a clash
+// reports.
+//
+// A `pin`/`param` names an attribute the element declares; the schema refuses
+// a block that reads an attribute its element does not have.
+//
+// A `pool` class also declares its finite slot tables (`slot "channel"` with
+// the chip table they come from) and, with `unit=#true`, the one slot its own
+// element claims. `<ledc>` claims a timer and publishes the channel pool a
+// `bus "ledc"` device allocates from; the numbers are the chip's, so a chip
+// with no verified table is refused before anything is claimed.
+//
+// Deliberately absent: `uart` and `rmt`.
+//
+// `uart` needs a second naming route (`uart="UART1"` alongside the id) plus
+// per-chip `E0511`/`E0512` messages, a non-zero `baud_rate` check, and typed
+// framing; `rmt` needs a two-text chip gate, a caps-derived default frequency,
+// and a channel-slot pool. Both are single-class concerns, so under the Phase 3
+// kill criterion they stay thin hand-written elements over `Resource`
+// (`espforge-elements/src/peripherals/{uart,rmt}.rs`) rather than growing
+// pseudo-generic vocabulary here. `gpio` and `wifi` are hand-written by design.
+// Pool/caps vocabulary should be designed with Phase 4's `LEDC`, which needs the
+// same channel slots. See "Phase 3 status" in `revised-espforge-elements.md`.
+//
+// `ids ... any=#true` is for a pooled class whose id is a user label rather
+// than a fixed instance name (`<ledc id="pwm_leds">`).
+//
+// `codegen` is how a class is emitted. The templates are Rust with holes and
+// `{{`/`}}` for literal braces; a hole names a value the class lowered
+// (`{pin:sda}`, `{param:frequency}`), a name emission derives (`{handle}`,
+// `{storage}`, `{name}`, `{peripheral}`), or a value the binding holds
+// (`{bind:cs}`). Constructors are tried in order and the first whose holes all
+// resolve is emitted, so a full-duplex SPI bus is chosen only when `miso` is
+// wired and the write-only spelling otherwise. Leaving a value out of a
+// template is the only branch there is.
+//
+// The templates name `espforge_runtime::..` only: `esp-hal` stays inside the
+// runtime crate, so a HAL upgrade changes one crate instead of every catalogue
+// entry, and a generated project's text never leaks the HAL's module layout.
+// The names are re-exports today (`Frequency`, `Level`, `SpiMode`, ...); a pin
+// is built by `espforge_runtime::output_pin`/`input_pin`, never by a HAL
+// constructor.
+
+peripheral "i2c" {
+    format_version 2
+    provides "i2c"
+    kind "singleton"
+    exclusive #true
+    ids "i2c" family="0..=2" instances="i2c"
+    peripheral from="id"
+    pin "sda" attr="sda" usage="bidirectional"
+    pin "scl" attr="scl" usage="bidirectional"
+    param "frequency" attr="frequency" kind="khz"
+    diagnostics invalid_id="E0504" invalid_pin="E0505" invalid_frequency="E0506" noun="I2C controller"
+
+    binding {
+        style "address"
+        unique_param "address" code="E0708" noun="I2C address"
+    }
+
+    codegen {
+        runtime "blocking" {
+            constructor #"let {handle}: espforge_runtime::I2cBus = espforge_runtime::I2cBus::build_in(&{storage}, {peripheral}, {pin:sda}, {pin:scl}, espforge_runtime::I2cConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}) }}).expect("I2C bus configuration failed");"#
+            storage #"static {storage}: espforge_runtime::I2cBusStorage = espforge_runtime::I2cBusStorage::new();"#
+            endpoint #"espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice::new({handle}.cs_cell())"#
+            raw_type "espforge_runtime::I2cBus"
+            raw "{handle}"
+        }
+        runtime "async" {
+            constructor #"let {handle}: espforge_runtime::AsyncI2cBus = espforge_runtime::AsyncI2cBus::build_in(&{storage}, {peripheral}, {pin:sda}, {pin:scl}, espforge_runtime::I2cConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}) }}).expect("I2C bus configuration failed");"#
+            storage #"static {storage}: espforge_runtime::AsyncI2cBusStorage = espforge_runtime::AsyncI2cBusStorage::new();"#
+            endpoint "{handle}"
+            raw_type "espforge_runtime::AsyncI2cBus"
+            raw "{handle}"
+        }
+    }
+}
+
+// LEDC timers are what an `<ledc>` element declares; PWM channels are what a
+// device on `bus "ledc"` allocates. The period is kept in Hz (50Hz is a servo
+// frame, not a whole kHz) and the resolution as a bit count (`8bit` -> 8).
+peripheral "ledc" {
+    format_version 2
+    provides "pwm"
+    kind "pool"
+    exclusive #false
+    chip_gate "ledc"
+    ids "ledc" any=#true
+    peripheral fixed="LEDC"
+    param "frequency" attr="frequency" kind="hz" default="1000"
+    param "resolution" attr="resolution" kind="bits" default="10" code="E0525"
+    param "timer" attr="timer" kind="number" default="0" code="E0525"
+    slot "timer" capability="ledc" table="ledc_timers" unit=#true
+    slot "channel" capability="pwm" table="ledc_channels"
+    diagnostics invalid_id="E0523" invalid_pin="E0525" invalid_frequency="E0524" noun="LEDC timer"
+
+    binding {
+        style "pool"
+    }
+
+    codegen {
+        runtime "blocking" {
+            // Several `<ledc>` elements share one LEDC block, so the block is
+            // built exactly once for the project and every timer borrows it.
+            // `shared_storage` and `shared_prelude` are emitted on first use;
+            // the second `<ledc>` renders the same text and adds nothing.
+            shared_storage #"static __LEDC_STORAGE: espforge_runtime::LedcControllerStorage = espforge_runtime::LedcControllerStorage::new();"#
+            shared_prelude #"let __ledc = espforge_runtime::ledc_controller(&__LEDC_STORAGE, {peripheral});"#
+            constructor #"let {handle}: espforge_runtime::LedcTimer = espforge_runtime::LedcTimer::build_in(&{storage}, __ledc, espforge_runtime::LedcTimerId::Timer{param:timer}, espforge_runtime::LedcTimerConfig {{ frequency: espforge_runtime::Frequency::from_hz({param:frequency}), duty_bits: {param:resolution} }}).expect("LEDC timer configuration failed");"#
+            storage #"static {storage}: espforge_runtime::LedcTimerStorage = espforge_runtime::LedcTimerStorage::new();"#
+            endpoint #"espforge_runtime::PwmChannel::build({handle}, espforge_runtime::LedcChannelId::Channel{bind:channel}, {bind:pin}, {bind:duty}).expect("PWM channel configuration failed")"#
+        }
+        device {
+            slot "channel"
+            param "duty"
+            pin "pin"
+        }
+    }
+}
+
+// A pooled class whose slot is not a wire: `<pcnt>` is one silicon block whose
+// units are handed to devices, exactly like LEDC's channels, but a unit drives
+// no pin of its own -- the driver's ordinary `pin ".." direction="input"`
+// arguments claim the lines. `exclusive #true` claims the whole PCNT
+// peripheral, `slot "unit"` publishes the chip's verified unit count, and
+// `device { slot "unit" }` is the one place lowering reads the slot from.
+//
+// No `raw_type`/`raw`: an unbound `<pcnt>` is a bucket of counters, not
+// something a device can talk through. PCNT is poll-only, so the async
+// templates are the blocking ones without an `await`.
+peripheral "pcnt" {
+    format_version 2
+    provides "pcnt"
+    kind "pool"
+    exclusive #true
+    chip_gate "pcnt"
+    runtime_feature "pcnt"
+    ids "pcnt" fixed="pcnt0"
+    peripheral fixed="PCNT"
+    slot "unit" capability="pcnt" table="pcnt_units"
+    diagnostics invalid_id="E0523" invalid_pin="E0525" invalid_frequency="E0524" noun="PCNT unit"
+
+    binding {
+        style "pool"
+        whole_block_mode #true
+    }
+
+    codegen {
+        runtime "blocking" {
+            constructor #"let {handle} = espforge_runtime::pcnt_block({peripheral});"#
+            endpoint #"espforge_runtime::PcntUnit::U{bind:unit}({handle}.unit{bind:unit})"#
+        }
+        runtime "async" {
+            constructor #"let {handle} = espforge_runtime::pcnt_block({peripheral});"#
+            endpoint #"espforge_runtime::PcntUnit::U{bind:unit}({handle}.unit{bind:unit})"#
+        }
+        device {
+            slot "unit"
+        }
+    }
+}
+
+// `SPI0`/`SPI1` are the flash bus, so the family starts at `SPI2`; the chip's
+// own table is the whole answer, and an id it lacks is reported by listing the
+// ids it offers. An omitted `frequency` is the runtime's 1MHz.
+peripheral "spi" {
+    format_version 2
+    provides "spi"
+    kind "singleton"
+    exclusive #true
+    ids "spi" family="2..=3" instances="spi" limit="offered"
+    peripheral from="id"
+    pin "sclk" attr="sclk" usage="bidirectional"
+    pin "mosi" attr="mosi" usage="bidirectional"
+    pin "miso" attr="miso" usage="bidirectional" optional=#true
+    pin "cs" attr="cs" usage="unspecified" optional=#true
+    param "frequency" attr="frequency" kind="khz" default="1000"
+    param "mode" attr="mode" kind="number" code="E0509"
+    diagnostics invalid_id="E0507" invalid_pin="E0508" invalid_frequency="E0510" noun="SPI controller"
+
+    binding {
+        style "spi_config"
+    }
+
+    codegen {
+        runtime "blocking" {
+            constructor #"let {handle}: espforge_runtime::SpiBus = espforge_runtime::SpiBus::build_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, {pin:miso}, espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}).expect("SPI bus configuration failed");"#
+            constructor #"let {handle}: espforge_runtime::SpiBus = espforge_runtime::SpiBus::build_write_only_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}).expect("SPI bus configuration failed");"#
+            storage #"static {storage}: espforge_runtime::SpiBusStorage = espforge_runtime::SpiBusStorage::new();"#
+            endpoint #"espforge_runtime::ConfiguredSpiDevice::new({handle}, espforge_runtime::output_pin({bind:cs}, espforge_runtime::Level::{bind:cs_idle}), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({bind:spi_khz}), mode: espforge_runtime::SpiMode::_{bind:spi_mode} }}, espforge_runtime::CsPolarity::{bind:cs_polarity})"#
+            raw_type "espforge_runtime::ConfiguredSpiDevice"
+            raw #"espforge_runtime::ConfiguredSpiDevice::new({handle}, espforge_runtime::output_pin({pin:cs}, espforge_runtime::Level::High), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}, espforge_runtime::CsPolarity::ActiveLow)"#
+        }
+        runtime "async" {
+            constructor #"let {handle}: espforge_runtime::AsyncSpiBus = espforge_runtime::AsyncSpiBus::build_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, {pin:miso}, espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}).expect("SPI bus configuration failed");"#
+            constructor #"let {handle}: espforge_runtime::AsyncSpiBus = espforge_runtime::AsyncSpiBus::build_write_only_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}).expect("SPI bus configuration failed");"#
+            storage #"static {storage}: espforge_runtime::AsyncSpiBusStorage = espforge_runtime::AsyncSpiBusStorage::new();"#
+            endpoint #"espforge_runtime::ConfiguredAsyncSpiDevice::new({handle}, espforge_runtime::output_pin({bind:cs}, espforge_runtime::Level::{bind:cs_idle}), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({bind:spi_khz}), mode: espforge_runtime::SpiMode::_{bind:spi_mode} }}, espforge_runtime::CsPolarity::{bind:cs_polarity})"#
+            raw_type "espforge_runtime::ConfiguredAsyncSpiDevice"
+            raw #"espforge_runtime::ConfiguredAsyncSpiDevice::new({handle}, espforge_runtime::output_pin({pin:cs}, espforge_runtime::Level::High), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}, espforge_runtime::CsPolarity::ActiveLow)"#
+        }
+        device {
+            pin "cs"
+            param "spi_khz" from="frequency"
+            param "spi_mode" from="mode"
+            text "cs_idle"
+            text "cs_polarity"
+        }
+    }
+}

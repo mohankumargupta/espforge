@@ -1,5 +1,4 @@
-//! `espforge driver`: record, fetch, verify, migrate, list and forget driver
-//! manifests.
+//! `espforge driver`: record, fetch, verify, list and forget driver manifests.
 //!
 //! Generation is offline: it reads `drivers/`, `--driver-dir` and the cache,
 //! and verifies `.espforge/drivers.lock`. This command is the only one that
@@ -75,14 +74,6 @@ pub enum DriverCommand {
         /// Allow `file://` and `http://` sources when re-fetching
         #[arg(long)]
         allow_local_source: bool,
-    },
-    /// Rewrite a v1 `element` manifest as a v2 `driver` file
-    Migrate {
-        /// The v1 manifest to convert
-        file: PathBuf,
-        /// Write the converted file in place instead of printing it
-        #[arg(long)]
-        write: bool,
     },
 }
 
@@ -170,16 +161,6 @@ fn execute(dir: &Path, command: &DriverCommand) -> Result<(), String> {
                 println!("{line}");
             }
         }
-        DriverCommand::Migrate { file, write } => {
-            let text = drivers::migrate(file)?;
-            if *write {
-                std::fs::write(file, &text)
-                    .map_err(|error| format!("cannot write '{}': {error}", file.display()))?;
-                println!("migrated '{}'", file.display());
-            } else {
-                print!("{text}");
-            }
-        }
     }
     Ok(())
 }
@@ -200,15 +181,12 @@ mod tests {
     }
 
     #[test]
-    fn the_driver_subcommands_include_fetch_and_migration() {
+    fn the_driver_subcommands_include_fetch() {
         let command = <DriverArgs as clap::Args>::augment_args(clap::Command::new("driver"));
         let names: Vec<&str> = command
             .get_subcommands()
             .map(|command| command.get_name())
             .collect();
-        assert_eq!(
-            names,
-            ["add", "list", "update", "remove", "verify", "migrate"]
-        );
+        assert_eq!(names, ["add", "list", "update", "remove", "verify"]);
     }
 }

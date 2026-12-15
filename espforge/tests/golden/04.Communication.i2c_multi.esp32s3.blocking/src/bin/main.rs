@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 use esp_backtrace as _;
-use i2c_multi::{app, Context, Devices, PeripheralRegistry, CTX};
+use i2c_multi::{app, Context, Devices, CTX};
 use i2c_multi::Services;
 #[esp_hal::main]
 fn main() -> ! {
@@ -9,11 +9,10 @@ fn main() -> ! {
     esp_println::print!("\x1b[20h");
     esp_bootloader_esp_idf::esp_app_desc!();
     let peripherals = esp_hal::init(esp_hal::Config::default());
-    #[allow(unused_mut)]
-    let mut registry = PeripheralRegistry::new(peripherals);
+    let esp_hal::peripherals::Peripherals { GPIO6, GPIO7, I2C0, .. } = peripherals;
     let logger = espforge_runtime::Logger::new();
     let delay = espforge_runtime::Delay::new();
-    let devices = match Devices::new(&mut registry) {
+    let devices = match Devices::new(GPIO6, GPIO7, I2C0) {
         Ok(devices) => devices,
         Err(error) => {
             logger.error(format_args!("{}", error));

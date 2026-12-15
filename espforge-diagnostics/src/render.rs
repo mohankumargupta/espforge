@@ -111,13 +111,32 @@ fn render_group<'a>(
 }
 
 /// Columns (relative to `view`) for a span that starts on this line.
+///
+/// Both ends are moved back to a character boundary, and a span narrower than
+/// a character (an empty one, usually) covers that whole character: the
+/// renderer slices `view`, so "one more" is one character, never one byte.
 fn columns(span_start: usize, span_end: usize, line_start: usize, view: &str) -> (usize, usize) {
-    let col_start = span_start.saturating_sub(line_start).min(view.len());
-    let col_end = span_end
-        .saturating_sub(line_start)
-        .max(col_start + 1)
-        .min(view.len());
-    (col_start, col_end)
+    let start = char_floor(view, span_start.saturating_sub(line_start).min(view.len()));
+    let mut end = char_floor(view, span_end.saturating_sub(line_start).min(view.len()));
+    if end <= start {
+        match view[start..].chars().next() {
+            // At the end of a non-empty line: underline the last character.
+            None => {
+                let previous = view[..start].chars().next_back();
+                return previous.map_or((start, start), |c| (start - c.len_utf8(), start));
+            }
+            Some(character) => end = start + character.len_utf8(),
+        }
+    }
+    (start, end)
+}
+
+/// The largest character boundary at or below `index`.
+fn char_floor(text: &str, index: usize) -> usize {
+    (0..=index)
+        .rev()
+        .find(|i| text.is_char_boundary(*i))
+        .unwrap_or(0)
 }
 
 /// Line-start byte offsets of every line in `src` (0-indexed line numbers).
@@ -223,6 +242,17 @@ mod tests {
         let out = to_human("x.espf", "abcdef\n", &[d]);
         assert!(out.contains("warning:"), "{out}");
         assert!(out.contains("heads up"), "{out}");
+    }
+
+    /// An empty span on a multi-byte character underlines the character: the
+    /// one-byte expansion panicked inside the renderer (found by
+    /// `espf/tests/properties.rs`).
+    #[test]
+    fn an_empty_span_on_a_multibyte_character_renders() {
+        let src = "\u{2074}\u{2075}\n";
+        let d = Diagnostic::error(codes::SYNTAX_NODE_LINE, 0..0, "junk", "not a node");
+        let out = to_human("x.espf", src, &[d]);
+        assert!(out.contains("not a node"), "{out}");
     }
 
     #[test]

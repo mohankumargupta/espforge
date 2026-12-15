@@ -1,5 +1,6 @@
 //! Turns a resolved project into files.
 //!
+//! * [`pipeline`]       - [`generate_from_board`], the pure in-memory generation
 //! * [`codegen`]        - the typed backends: every emitted file
 //! * [`project`]        - overlay layering and `README.txt`
 //! * [`runtime_source`] - published vs local `espforge-runtime`
@@ -16,15 +17,18 @@
 
 pub mod artifact;
 pub mod codegen;
+pub mod instantiate;
+pub mod pipeline;
 pub mod project;
 pub mod runtime_source;
+pub(crate) mod substrate;
 
 use anyhow::Result;
-use espforge_elements::{Board, Meta, ResolvedOptions};
 use std::fs;
 use std::path::Path;
 
 pub use artifact::{Artifact, Asset};
+pub use pipeline::{GenerateInput, generate_from_board};
 pub use project::OverlayFile;
 pub use runtime_source::RuntimeSource;
 
@@ -37,38 +41,6 @@ pub struct Generated {
     /// One line per overlay decision worth reporting (a managed `Cargo.toml`
     /// key the user's `Cargo.extra.toml` tried to change).
     pub warnings: Vec<String>,
-}
-
-/// The project for `board`: every file from the typed backends
-/// ([`codegen::generate`]), the project's overlay files, then `README.txt`.
-///
-/// Pure: no filesystem access.
-pub fn generate_from_board(
-    board: &Board,
-    core: &Meta,
-    resolved: &ResolvedOptions,
-    runtime_source: &RuntimeSource,
-    overlay: &[OverlayFile],
-) -> Result<Generated> {
-    let mut rendered = project::Rendered {
-        artifacts: codegen::generate(board, core, resolved, runtime_source)?,
-        assets: Vec::new(),
-        warnings: Vec::new(),
-    };
-    project::layer_overlay(board, resolved, &mut rendered, overlay)?;
-    finish(rendered, core)
-}
-
-/// Add the README to a rendered project.
-fn finish(rendered: project::Rendered, core: &Meta) -> Result<Generated> {
-    let mut artifacts = rendered.artifacts;
-    let assets = rendered.assets;
-    artifacts.push(project::readme(&core.crate_name()));
-    Ok(Generated {
-        artifacts,
-        assets,
-        warnings: rendered.warnings,
-    })
 }
 
 /// Write artifacts into `out_dir`, overwriting whatever is there.
@@ -139,10 +111,12 @@ pub fn write_all(out_dir: &Path, generated: &Generated) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use espforge_elements::{Answers, Console, DerivedInputs, Runtime, resolve};
+    use espforge_elements::resolve;
+    use espforge_ir::model::{Console, Runtime};
+    use espforge_ir::options::{Answers, DerivedInputs};
 
-    fn core() -> Meta {
-        Meta {
+    fn core() -> espforge_ir::model::Meta {
+        espforge_ir::model::Meta {
             name: "hello world".into(),
             description: None,
             chip: "esp32c3".into(),
@@ -155,13 +129,12 @@ mod tests {
 
     /// A project with no devices: every backend except the wiring is
     /// exercised, and the example overlay is the only hardware-shaped input.
-    fn board(meta: &Meta) -> Board {
-        Board {
+    fn board(meta: &espforge_ir::model::Meta) -> espforge_ir::model::Board {
+        espforge_ir::model::Board {
             meta: meta.clone(),
-            resources: espforge_elements::ResourceGraph::default(),
+            resources: espforge_ir::model::ResourceGraph::default(),
             devices: Vec::new(),
             services: Vec::new(),
-            warnings: Vec::new(),
         }
     }
 
@@ -182,13 +155,16 @@ mod tests {
             .iter()
             .map(|(path, contents)| OverlayFile { path, contents })
             .collect();
-        generate_from_board(
-            &board(&meta),
-            &meta,
-            &opts,
-            &RuntimeSource::Published,
-            &overlay,
-        )
+        let session = espforge_elements::Session::bundled();
+        generate_from_board(GenerateInput {
+            board: &board(&meta),
+            schema: session.schema(),
+            meta: &meta,
+            resolved: &opts,
+            runtime_source: &RuntimeSource::Published,
+            overlay: &overlay,
+            source_dir: None,
+        })
         .unwrap()
     }
 

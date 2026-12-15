@@ -139,6 +139,7 @@ fn attribute<'a>(input: &mut &'a str, file: &str) -> ModalResult<TagAttribute<'a
         key_offset,
         val: Cow::Borrowed(val),
         val_offset,
+        val_span: val_offset..val_offset + val.len(),
     })
 }
 

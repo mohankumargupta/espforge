@@ -1,0 +1,20 @@
+driver "pwm_led" {
+    format_version 2
+    summary "PWM output on an LEDC timer"
+    description "Drives one LEDC channel as a PWM output: brightness, a breathing LED, or a servo pulse when the timer runs at 50Hz. Channels share their timer's period, so two LEDs on different periods need two <ledc> blocks."
+    category "output"
+
+    bus "ledc" { }
+
+    codegen {
+        feature "pwm-led"
+        runtime "blocking" {
+            type "espforge_drivers::PwmChannel"
+            constructor "espforge_drivers::PwmChannel::from_endpoint({bus_device})"
+            endpoint "espforge_runtime::PwmChannel"
+        }
+    }
+
+    example "dimmed LED" #"<pwm_led id="status" bus="$pwm_leds" pin="4" duty="25" />"#
+    example "explicit channel" #"<pwm_led id="status" bus="$pwm_leds" pin="4" channel="2" duty="50" />"#
+}

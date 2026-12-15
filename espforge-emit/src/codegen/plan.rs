@@ -1,6 +1,6 @@
 //! The emitted-file plan, in Rust.
 //!
-//! One list of output paths and the backend that produces each, with
+//! One list of output paths and the named function that produces each, with
 //! conditions as Rust predicates over [`ResolvedOptions`]. This replaced
 //! `metadata.toml` + the template planner, and is the only place the emitted
 //! file list exists ([`super::generate`] walks it; a unit test pins that the
@@ -11,39 +11,44 @@
 //! were never emitted. They are not here either; inventing them would change
 //! the output.
 
-use espforge_elements::ResolvedOptions;
+use std::collections::BTreeMap;
+use std::path::Path;
 
-/// The backend that produces a planned file's content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Source {
-    /// [`super::rust`] (one of the four Rust files).
-    Rust,
-    /// [`super::cargo`] (`Cargo.toml`).
-    Cargo,
-    /// [`super::config`] (`.cargo/config.toml`).
-    CargoConfig,
-    /// [`super::config`] (`.cargo/esp-config.toml`, static).
-    EspConfig,
-    /// [`super::config`] (`rust-toolchain.toml`).
-    Toolchain,
-    /// [`super::wokwi`] (`wokwi.toml`).
-    Wokwi,
-    /// [`super::diagram`] (`diagram.json`).
-    Diagram,
-    /// [`super::partitions`] (`partitions.csv`).
-    Partitions,
+use anyhow::Result;
+use espforge_ir::{Board, Meta, ResolvedOptions};
+
+use super::chip::Chip;
+use super::{cargo_config, diagram, esp_config, firmware, manifest, partitions, toolchain, wokwi};
+use crate::instantiate::EmitPlan;
+use crate::runtime_source::RuntimeSource;
+
+/// Everything a file builder reads: the lowered board and the inputs of one
+/// generation, by reference.
+pub struct BuildContext<'a> {
+    pub board: &'a Board,
+    pub meta: &'a Meta,
+    pub opts: &'a ResolvedOptions,
+    pub plan: &'a EmitPlan,
+    pub runtime: &'a RuntimeSource,
+    pub chip: &'a Chip,
+    /// The four Rust files, produced once by the Rust backend.
+    pub rust: &'a BTreeMap<String, String>,
+    pub source_dir: Option<&'a Path>,
 }
 
-/// One file the project emits, before it has any content.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How one planned file is produced: a named function, not a trait object.
+pub type FileBuilder = fn(&BuildContext<'_>, &'static str) -> Result<String>;
+
+/// One file the project emits: its path and the function that builds it.
+#[derive(Debug, Clone, Copy)]
 pub struct PlannedFile {
     /// Path relative to the generated project root.
     pub out_path: &'static str,
-    pub source: Source,
+    pub build: FileBuilder,
 }
 
 /// Every file this project emits, sorted by output path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct FilePlan {
     pub files: Vec<PlannedFile>,
 }
@@ -54,45 +59,45 @@ impl FilePlan {
         let mut files = vec![
             PlannedFile {
                 out_path: ".cargo/config.toml",
-                source: Source::CargoConfig,
+                build: cargo_config,
             },
             PlannedFile {
                 out_path: ".cargo/esp-config.toml",
-                source: Source::EspConfig,
+                build: esp_config,
             },
             PlannedFile {
                 out_path: "Cargo.toml",
-                source: Source::Cargo,
+                build: manifest,
             },
             PlannedFile {
                 out_path: "build.rs",
-                source: Source::Rust,
+                build: firmware,
             },
             PlannedFile {
                 out_path: "rust-toolchain.toml",
-                source: Source::Toolchain,
+                build: toolchain,
             },
             PlannedFile {
                 out_path: "src/bin/main.rs",
-                source: Source::Rust,
+                build: firmware,
             },
             PlannedFile {
                 out_path: "src/generated.rs",
-                source: Source::Rust,
+                build: firmware,
             },
             PlannedFile {
                 out_path: "src/lib.rs",
-                source: Source::Rust,
+                build: firmware,
             },
         ];
         if opts.is_on("wokwi") {
             files.push(PlannedFile {
                 out_path: "diagram.json",
-                source: Source::Diagram,
+                build: diagram,
             });
             files.push(PlannedFile {
                 out_path: "wokwi.toml",
-                source: Source::Wokwi,
+                build: wokwi,
             });
         }
         // `<ota />` owns the layout the updater writes into. A project with
@@ -100,7 +105,7 @@ impl FilePlan {
         if opts.is_on("ota") {
             files.push(PlannedFile {
                 out_path: "partitions.csv",
-                source: Source::Partitions,
+                build: partitions,
             });
         }
         files.sort_by_key(|file| file.out_path);
@@ -120,7 +125,7 @@ impl FilePlan {
 mod tests {
     use super::*;
     use crate::codegen::test_support::case;
-    use espforge_elements::Runtime;
+    use espforge_ir::model::Runtime;
 
     fn options(defaults: bool, flags: &[(&str, &str)]) -> ResolvedOptions {
         case("esp32c3", Runtime::Blocking, defaults, flags, &[]).opts
@@ -147,9 +152,11 @@ mod tests {
             assert!(plan.get(path).is_some(), "no source for {path}");
         }
         assert_eq!(paths.len(), 10);
-        assert_eq!(
-            plan.get("Cargo.toml").unwrap().source,
-            Source::Cargo,
+        assert!(
+            std::ptr::fn_addr_eq(
+                plan.get("Cargo.toml").unwrap().build,
+                manifest as FileBuilder
+            ),
             "Cargo.toml comes from the typed backend"
         );
     }
@@ -161,20 +168,21 @@ mod tests {
         assert!(off.get("partitions.csv").is_none(), "no <ota />, no table");
 
         let mut meta = crate::codegen::test_support::meta("esp32c3");
-        meta.ota = Some(espforge_elements::OtaMeta {
-            flash_size: espforge_elements::FlashSize::Mb4,
+        meta.ota = Some(espforge_ir::model::OtaMeta {
+            flash_size: espforge_ir::model::FlashSize::Mb4,
             rollback: true,
         });
         let opts = espforge_elements::resolve(
             &meta,
-            &espforge_elements::Answers::empty(0..0),
-            &espforge_elements::DerivedInputs::default(),
+            &espforge_ir::options::Answers::empty(0..0),
+            &espforge_ir::options::DerivedInputs::default(),
         )
         .unwrap();
         let on = FilePlan::for_project(&opts);
-        assert_eq!(
-            on.get("partitions.csv").map(|file| file.source),
-            Some(Source::Partitions)
+        let build = on.get("partitions.csv").map(|file| file.build);
+        assert!(
+            build.is_some_and(|build| std::ptr::fn_addr_eq(build, partitions as FileBuilder)),
+            "`<ota />` adds the partition table builder"
         );
     }
 

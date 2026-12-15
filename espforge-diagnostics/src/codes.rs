@@ -141,6 +141,24 @@ codes! {
     RMT_INVALID_ID = "E0531";
     /// An `<rmt frequency>` that is not a frequency, or is 0.
     RMT_INVALID_FREQUENCY = "E0532";
+    /// A `<reserve>` naming silicon this chip does not have.
+    ///
+    /// The generic family for peripherals without a hand-written element:
+    /// unlike the per-tag `E050x` codes, these interpolate the element's class
+    /// and id rather than pinning one element's wording.
+    PERIPHERAL_NOT_SUPPORTED = "E0522";
+    /// A peripheral id that cannot become a Rust identifier.
+    PERIPHERAL_INVALID_ID = "E0523";
+    /// A frequency the peripheral cannot take.
+    PERIPHERAL_INVALID_FREQUENCY = "E0524";
+    /// A peripheral parameter (a reserve list entry, a slot) that cannot be read.
+    PERIPHERAL_INVALID_PARAM = "E0525";
+    /// A `provides "<cap>"` no loaded peripheral offers.
+    PERIPHERAL_UNKNOWN_CAPABILITY = "E0526";
+    /// Every slot of a peripheral block is already claimed.
+    PERIPHERAL_SLOT_UNAVAILABLE = "E0527";
+    /// A requested slot is out of range or already claimed.
+    PERIPHERAL_SLOT_CONFLICT = "E0528";
 
     /// An `<led>` that cannot be built.
     COMPONENT_INVALID_LED = "E0601";
@@ -205,6 +223,9 @@ codes! {
     SERVICE_UNSUPPORTED = "E0806";
     /// A service id the generated code already binds (`services`, `ctx`, ...).
     SERVICE_RESERVED_ID = "E0807";
+    /// A TLS client that asks for certificate verification the runtime cannot
+    /// perform yet.
+    SERVICE_TLS_UNVERIFIED = "E0808";
 
     /// A device's bus reference to a component that does not exist.
     DEVICE_UNKNOWN_COMPONENT = "E0901";
@@ -239,6 +260,13 @@ codes! {
     SUBSTITUTION_UNDEFINED = "E1202";
     /// A line in `substitutions.env` that is not `KEY=VALUE`.
     SUBSTITUTION_FILE = "E1203";
+
+    /// An internal invariant of the generator does not hold.
+    ///
+    /// The caller is not at fault: a catalogue template and the lowered board
+    /// disagree, or emission named a value the recipe never recorded. The
+    /// message names the part and asks for a report.
+    INTERNAL = "E1301";
 }
 
 #[cfg(test)]
@@ -291,9 +319,10 @@ mod tests {
                         | 501..=532
                         | 601..=623
                         | 701..=709
-                        | 801..=807
+                        | 801..=808
                         | 901..=913
                         | 1201..=1203
+                        | 1301
                 ),
                 "{} is outside the codes this slice defines",
                 code.as_str()

@@ -9,10 +9,13 @@
 //! diff does, so reproducing the order is what keeps byte identity meaningful.
 
 use anyhow::{Context, Result};
-use espforge_elements::{Board, Console, Meta, ResolvedOptions, Runtime};
+use espforge_ir::{Board, Console, Meta, ResolvedOptions, Runtime};
+use std::path::{Path, PathBuf};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value, value};
 
 use super::chip::Chip;
+use crate::instantiate::EmitPlan;
+use crate::project::PackagePathError;
 use crate::runtime_source::{RUNTIME_VERSION, RuntimeSource};
 
 /// The emitted `Cargo.toml`.
@@ -28,12 +31,31 @@ pub fn manifest(
     runtime: &RuntimeSource,
     chip: &Chip,
     board: &Board,
+    plan: &EmitPlan,
+) -> Result<String> {
+    manifest_at(meta, opts, runtime, chip, board, plan, None)
+}
+
+/// [`manifest`], resolving each driver dependency's relative `path` against
+/// `source_dir`.
+///
+/// The board keeps the path its manifest wrote; the Cargo emitter is the only
+/// reader that needs a host path, so the resolution happens here and never
+/// changes the board or the lockfile.
+pub fn manifest_at(
+    meta: &Meta,
+    opts: &ResolvedOptions,
+    runtime: &RuntimeSource,
+    chip: &Chip,
+    board: &Board,
+    plan: &EmitPlan,
+    source_dir: Option<&Path>,
 ) -> Result<String> {
     let name = meta.crate_name();
     let mut doc = DocumentMut::new();
     doc["package"] = package(meta, &name);
     doc["bin"] = Item::ArrayOfTables(bin(&name));
-    doc["dependencies"] = dependencies(meta, opts, runtime, chip, board)?;
+    doc["dependencies"] = dependencies(meta, opts, runtime, chip, board, plan, source_dir)?;
     doc["profile"] = profiles();
     Ok(with_header(doc))
 }
@@ -210,6 +232,8 @@ fn dependencies(
     runtime: &RuntimeSource,
     chip: &Chip,
     board: &Board,
+    plan: &EmitPlan,
+    source_dir: Option<&Path>,
 ) -> Result<Item> {
     let embassy = meta.runtime == Runtime::Embassy;
     let alloc = opts.is_on("alloc");
@@ -234,7 +258,10 @@ fn dependencies(
     // Every dependency a driver names, deduplicated by package. A v2 manifest
     // carries the full block (source, features, default-features); a v1
     // element is converted to the same shape before it reaches here.
-    let driver_dependencies = board.driver_dependencies().map_err(anyhow::Error::msg)?;
+    let merged = crate::instantiate::dependencies::merge(plan)
+        .map_err(|message| anyhow::Error::new(crate::project::DriverDependencyConflict(message)))?;
+    let driver_dependencies = merged.lines;
+    let origins = merged.origins;
     for dependency in &driver_dependencies {
         // `embedded-graphics` keeps its historical place at the end of the
         // dependency table; the block below adds it from the manifest block so
@@ -245,7 +272,11 @@ fn dependencies(
         if deps.get(&dependency.package).is_none() {
             deps.insert(
                 &dependency.package,
-                Item::Value(dependency_value(dependency)),
+                Item::Value(dependency_value(
+                    dependency,
+                    origins.get(&dependency.package),
+                    source_dir,
+                )?),
             );
         }
     }
@@ -385,7 +416,9 @@ fn dependencies(
             .iter()
             .find(|dependency| dependency.package == "embedded-graphics");
         deps["embedded-graphics"] = Item::Value(match declared {
-            Some(dependency) => dependency_value(dependency),
+            Some(dependency) => {
+                dependency_value(dependency, origins.get(&dependency.package), source_dir)?
+            }
             None => Value::from("0.8.1"),
         });
     }
@@ -397,24 +430,33 @@ fn dependencies(
 /// A crates.io version with no features and default features on stays the
 /// plain string the goldens have always carried. Everything else becomes the
 /// inline table Cargo needs.
-fn dependency_value(dependency: &espforge_schema::Dependency) -> Value {
+fn dependency_value(
+    dependency: &espforge_schema::Dependency,
+    origin: Option<&(String, Option<String>)>,
+    source_dir: Option<&Path>,
+) -> Result<Value> {
     let needs_table = dependency.path.is_some()
         || dependency.git.is_some()
         || !dependency.features.is_empty()
         || !dependency.default_features;
     if !needs_table {
         if let Some(version) = &dependency.version {
-            return Value::from(version.clone());
+            return Ok(Value::from(version.clone()));
         }
         // A v1 bundled `deps` line names no version; `embedded-graphics` is
         // the only one, and 0.8.1 is the version the templates pinned.
         if dependency.package == "embedded-graphics" {
-            return Value::from("0.8.1");
+            return Ok(Value::from("0.8.1"));
         }
     }
     let mut table = InlineTable::new();
     if let Some(path) = &dependency.path {
-        table.insert("path", Value::from(path.clone()));
+        let (tag, manifest) = match origin {
+            Some((tag, manifest)) => (tag.as_str(), manifest.as_deref()),
+            None => (dependency.package.as_str(), None),
+        };
+        let resolved = crate_path(tag, manifest, source_dir, &dependency.package, path)?;
+        table.insert("path", Value::from(resolved));
     }
     if let Some(version) = &dependency.version {
         table.insert("version", Value::from(version.clone()));
@@ -432,7 +474,51 @@ fn dependency_value(dependency: &espforge_schema::Dependency) -> Value {
     if !dependency.default_features {
         table.insert("default-features", Value::from(false));
     }
-    Value::InlineTable(table)
+    Ok(Value::InlineTable(table))
+}
+
+/// Resolve one driver dependency's relative `path` for Cargo.
+///
+/// The path is relative to the manifest that declared it. It must stay inside
+/// the project or inside that manifest's directory, so a fetched manifest
+/// cannot name a crate anywhere on the machine. `source_dir` is the project
+/// root; `None` means an embedded example, which resolves against `"."`.
+fn crate_path(
+    tag: &str,
+    manifest: Option<&str>,
+    source_dir: Option<&Path>,
+    package: &str,
+    path: &str,
+) -> Result<String> {
+    let root = source_dir
+        .map(|dir| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let base = manifest
+        .and_then(|manifest| Path::new(manifest).parent())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| root.clone());
+    let base = base.canonicalize().unwrap_or(base);
+    let allowed = if base.starts_with(&root) {
+        root.clone()
+    } else {
+        base.parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| base.clone())
+    };
+    let joined = base.join(path);
+    let canonical = joined.canonicalize().map_err(|error| {
+        anyhow::Error::new(PackagePathError(format!(
+            "driver `<{tag}>`: cannot read crate path '{package}' at '{}': {error}",
+            joined.display()
+        )))
+    })?;
+    if !canonical.starts_with(&allowed) && !canonical.starts_with(&base) {
+        return Err(anyhow::Error::new(PackagePathError(format!(
+            "driver `<{tag}>`: crate path '{path}' escapes '{}'",
+            allowed.display()
+        ))));
+    }
+    Ok(canonical.to_string_lossy().replace('\\', "/"))
 }
 
 /// `[profile.dev]` / `[profile.release]`, with the template's comments.
@@ -494,8 +580,10 @@ fn runtime_dependency(
     if embassy || wifi || ota || !service_features.is_empty() {
         features.push("embassy");
     }
-    if board.uses_rmt() && !features.contains(&"rmt") {
-        features.push("rmt");
+    for feature in board.runtime_features() {
+        if !features.contains(&feature) {
+            features.push(feature);
+        }
     }
     if wifi {
         features.push("wifi");
@@ -587,7 +675,7 @@ fn console(meta: &Meta) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codegen::test_support::{board, case, chip, device, service};
+    use crate::codegen::test_support::{FixtureBoard, board, case, chip, device, service};
 
     /// The version the emitter writes, so a workspace bump never has to touch
     /// these expectations.
@@ -612,6 +700,7 @@ mod tests {
             &RuntimeSource::Published,
             &chip("esp32c3"),
             board,
+            &EmitPlan::default(),
         )
         .unwrap()
     }
@@ -620,7 +709,7 @@ mod tests {
     /// only reads the runtime feature.
     fn with_service(feature: &'static str) -> Board {
         let mut board = board();
-        board.services = vec![service(feature, feature, None)];
+        board.services = vec![service(feature, feature, None).service];
         board
     }
 
@@ -709,6 +798,7 @@ mod tests {
                 &RuntimeSource::Published,
                 &chip("esp32c3"),
                 &board(),
+                &EmitPlan::default(),
             )
             .unwrap(),
         );
@@ -732,6 +822,7 @@ mod tests {
                 &RuntimeSource::Path("..\\rt".into()),
                 &chip("esp32s3"),
                 &board(),
+                &EmitPlan::default(),
             )
             .unwrap(),
         );
@@ -867,17 +958,20 @@ mod tests {
     fn silence_strips_every_logging_feature() {
         let mut meta = crate::codegen::test_support::meta("esp32c3");
         meta.runtime = Runtime::Embassy;
-        meta.logger = Some(espforge_elements::LoggerConfig {
-            level: espforge_elements::LogLevel::Off,
+        meta.logger = Some(espforge_ir::model::LoggerConfig {
+            level: espforge_ir::model::LogLevel::Off,
             ..Default::default()
         });
-        let derived = espforge_elements::DerivedInputs {
+        let derived = espforge_ir::options::DerivedInputs {
             peripherals: vec![("wifi".to_string(), 0..1)],
             console_span: None,
         };
-        let opts =
-            espforge_elements::resolve(&meta, &espforge_elements::Answers::empty(0..0), &derived)
-                .unwrap();
+        let opts = espforge_elements::resolve(
+            &meta,
+            &espforge_ir::options::Answers::empty(0..0),
+            &derived,
+        )
+        .unwrap();
         let doc = parse(
             &manifest(
                 &meta,
@@ -885,6 +979,7 @@ mod tests {
                 &RuntimeSource::Published,
                 &chip("esp32c3"),
                 &board(),
+                &EmitPlan::default(),
             )
             .unwrap(),
         );
@@ -931,14 +1026,14 @@ mod tests {
     #[test]
     fn ota_asks_the_runtime_for_the_feature_and_names_the_flash_crates() {
         let mut meta = crate::codegen::test_support::meta("esp32c3");
-        meta.ota = Some(espforge_elements::OtaMeta {
-            flash_size: espforge_elements::FlashSize::Mb4,
+        meta.ota = Some(espforge_ir::model::OtaMeta {
+            flash_size: espforge_ir::model::FlashSize::Mb4,
             rollback: true,
         });
         let opts = espforge_elements::resolve(
             &meta,
-            &espforge_elements::Answers::empty(0..0),
-            &espforge_elements::DerivedInputs::default(),
+            &espforge_ir::options::Answers::empty(0..0),
+            &espforge_ir::options::DerivedInputs::default(),
         )
         .unwrap();
         let doc = parse(
@@ -948,6 +1043,7 @@ mod tests {
                 &RuntimeSource::Published,
                 &chip("esp32c3"),
                 &board(),
+                &EmitPlan::default(),
             )
             .unwrap(),
         );
@@ -981,7 +1077,7 @@ mod tests {
             let mut board = board();
             board.devices = features
                 .iter()
-                .map(|feature| device(feature, &["embedded-graphics"]))
+                .map(|feature| device(feature, &["embedded-graphics"]).device)
                 .collect();
             parse(
                 &manifest(
@@ -990,6 +1086,7 @@ mod tests {
                     &RuntimeSource::Published,
                     &chip("esp32c3"),
                     &board,
+                    &EmitPlan::default(),
                 )
                 .unwrap(),
             )
@@ -1041,12 +1138,9 @@ mod tests {
     #[test]
     fn a_declared_graphics_block_keeps_its_features() {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
-        let mut board = board();
-        let mut screen = device("ssd1306", &["embedded-graphics"]);
-        let espforge_elements::Device::Bus(bus) = &mut screen else {
-            panic!("a fixture device is a bus device");
-        };
-        bus.driver.dependencies = vec![espforge_schema::Dependency {
+        let mut board = FixtureBoard::of(board());
+        let mut fixture = device("ssd1306", &["embedded-graphics"]);
+        fixture.plan.dependencies = vec![espforge_schema::Dependency {
             package: "embedded-graphics".into(),
             version: Some("0.8.2".into()),
             path: None,
@@ -1058,7 +1152,8 @@ mod tests {
             default_features: false,
             modes_are_exclusive: false,
         }];
-        board.devices = vec![screen];
+        board.push(fixture);
+        let plan = board.plan();
         let doc = parse(
             &manifest(
                 &case.meta,
@@ -1066,6 +1161,7 @@ mod tests {
                 &RuntimeSource::Published,
                 &chip("esp32c3"),
                 &board,
+                &plan,
             )
             .unwrap(),
         );
@@ -1081,7 +1177,7 @@ mod tests {
     fn a_sensor_project_has_no_graphics_crate() {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = board();
-        board.devices = vec![device("scd4x", &[])];
+        board.devices = vec![device("scd4x", &[]).device];
         let doc = parse(
             &manifest(
                 &case.meta,
@@ -1089,6 +1185,7 @@ mod tests {
                 &RuntimeSource::Published,
                 &chip("esp32c3"),
                 &board,
+                &EmitPlan::default(),
             )
             .unwrap(),
         );
@@ -1105,7 +1202,7 @@ mod tests {
     fn a_local_runtime_path_implies_a_sibling_drivers_path() {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = board();
-        board.devices = vec![device("ssd1306", &["embedded-graphics"])];
+        board.devices = vec![device("ssd1306", &["embedded-graphics"]).device];
         let doc = parse(
             &manifest(
                 &case.meta,
@@ -1113,6 +1210,7 @@ mod tests {
                 &RuntimeSource::Path("/work/espforge-runtime".into()),
                 &chip("esp32c3"),
                 &board,
+                &EmitPlan::default(),
             )
             .unwrap(),
         );

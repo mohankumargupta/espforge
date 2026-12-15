@@ -11,12 +11,13 @@ use espf::diag::node_span;
 use espforge_diagnostics::codes;
 use linkme::distributed_slice;
 
-use crate::attrs::Issue;
 use crate::element::{Element, LowerCx, Reported, Section};
 use crate::generated::rmt::Attrs;
-use crate::model::{Bus, Owner, OwnerKind};
 use crate::peripherals::parse_khz;
 use crate::registry::ELEMENTS;
+use crate::wording::attribute_problem;
+use espforge_ir::model::{Owner, OwnerKind};
+use espforge_ir::resource::{Resource, SlotSpec};
 
 /// The `<rmt>` element.
 pub struct Rmt;
@@ -29,12 +30,34 @@ impl Element for Rmt {
         "rmt"
     }
 
-    fn lower(&self, node: &ParsedNode<'_>, cx: &mut LowerCx<'_>) -> Result<(), Reported> {
+    fn lower<'s>(
+        &self,
+        node: &ParsedNode<'_>,
+        definition: &'s espforge_schema::Element,
+        cx: &mut LowerCx<'s>,
+    ) -> Result<(), Reported> {
         // The chip gate comes first: on a part without RMT, no id or
         // frequency can make the element buildable.
         let caps = rmt_caps_or_report(cx, node)?;
 
-        let attrs = Attrs::from_node(node).map_err(|issue| describe(cx, node, issue))?;
+        let attrs = Attrs::from_node(node).map_err(|issue| {
+            // The one block is `rmt0`; any other id, or a missing one, is an id
+            // problem. Every other attribute holds the clock rate.
+            attribute_problem(
+                cx,
+                node,
+                "rmt",
+                definition,
+                |attr| {
+                    if attr == "id" {
+                        codes::RMT_INVALID_ID
+                    } else {
+                        codes::RMT_INVALID_FREQUENCY
+                    }
+                },
+                issue,
+            )
+        })?;
         let id = cx.checked_ident(node, Section::Peripherals)?;
         if id.raw != "rmt0" {
             return Err(cx.report(
@@ -80,11 +103,12 @@ impl Element for Rmt {
         // to the same silicon.
         cx.claim_peripheral("RMT", owner, span)?;
 
-        cx.add_bus(Bus::Rmt {
+        cx.add_bus(Resource::rmt(
             id,
-            peripheral: "RMT".to_string(),
+            "RMT".to_string(),
             khz,
-        });
+            SlotSpec::rmt_channels(&caps),
+        ));
         Ok(())
     }
 }
@@ -93,12 +117,12 @@ impl Element for Rmt {
 fn rmt_caps_or_report(
     cx: &mut LowerCx<'_>,
     node: &ParsedNode<'_>,
-) -> Result<crate::chips::RmtCaps, Reported> {
+) -> Result<espforge_ir::chips::RmtCaps, Reported> {
     let chip = cx.chip();
-    match crate::chips::rmt_caps(chip) {
+    match espforge_schema::chips::rmt_caps(chip) {
         Some(caps) => Ok(caps),
         None => {
-            let why = if crate::chips::has_rmt(chip) {
+            let why = if espforge_ir::chips::has_rmt(chip) {
                 format!("espforge has no verified RMT channel table for {chip} yet")
             } else {
                 format!("{chip} has no RMT peripheral")
@@ -110,33 +134,5 @@ fn rmt_caps_or_report(
                 format!("<rmt id=\"{}\">: {why}", node.id),
             ))
         }
-    }
-}
-
-/// This element's wording for a schema-level problem.
-fn describe(cx: &mut LowerCx<'_>, node: &ParsedNode<'_>, issue: Issue<'_>) -> Reported {
-    let id = node.id.as_ref();
-    match issue {
-        Issue::Unknown { attr, known } => cx.report(
-            codes::ATTR_UNKNOWN,
-            crate::attrs::key_span_of(node, attr),
-            "unknown attribute",
-            format!(
-                "<rmt id=\"{id}\"> {}",
-                crate::attrs::unknown_attr(attr, known)
-            ),
-        ),
-        Issue::Missing { attr } | Issue::Invalid { attr, .. } if attr == "id" => cx.report(
-            codes::RMT_INVALID_ID,
-            node_span(node),
-            "invalid rmt id",
-            "<rmt> needs id=\"rmt0\"".to_string(),
-        ),
-        Issue::Missing { attr } | Issue::Invalid { attr, .. } => cx.report(
-            codes::RMT_INVALID_FREQUENCY,
-            node_span(node),
-            "invalid rmt frequency",
-            format!("<rmt id=\"{id}\"> needs a frequency like {attr}=\"...\""),
-        ),
     }
 }

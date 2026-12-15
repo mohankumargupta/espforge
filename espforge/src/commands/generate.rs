@@ -13,8 +13,11 @@ use clap::Args;
 use espforge_core::project::{self, Written};
 use espforge_core::source::resolve_source;
 
+use serde_json::Value;
+
 use super::answers::AnswerArgs;
 use super::failure::{Failure, exit_code, failed, user};
+use super::json::{self, Format, FormatArgs};
 use super::report;
 
 #[derive(Args, Debug, Clone, Default)]
@@ -38,21 +41,41 @@ pub struct GenArgs {
     pub driver_dir: Vec<PathBuf>,
     #[command(flatten)]
     pub answers: AnswerArgs,
+    #[command(flatten)]
+    pub output: FormatArgs,
 }
 
 pub fn run(args: GenArgs) -> ExitCode {
-    exit_code(execute(&args).map(|written| {
-        report::notes(&written.notes);
-        for driver in &written.drivers {
-            println!("  driver: {driver}");
+    let format = args.output.format;
+    exit_code(
+        "gen",
+        format,
+        execute(&args).map(|written| finished(&written, &args, format)),
+    )
+}
+
+/// Print a successful generation, in the format the caller asked for.
+fn finished(written: &Written, args: &GenArgs, format: Format) -> Option<Value> {
+    match format {
+        Format::Human => {
+            report::notes(&written.notes);
+            for driver in &written.drivers {
+                println!("  driver: {driver}");
+            }
+            println!(
+                "gen: wrote '{}' to {}",
+                written.crate_name,
+                args.out.display()
+            );
+            println!("  next: espforge build");
+            None
         }
-        println!(
-            "gen: wrote '{}' to {}",
-            written.crate_name,
-            args.out.display()
-        );
-        println!("  next: espforge build");
-    }))
+        Format::Json => Some(json::generated(
+            &written.summary,
+            &written.notes,
+            &written.files,
+        )),
+    }
 }
 
 /// Generate the project and say nothing: the caller owns the terminal.
@@ -83,8 +106,9 @@ mod tests {
         }
     }
 
+    /// The user's input is at fault, whether the report is one line or located.
     fn is_user<T: std::fmt::Debug>(r: Result<T, Failure>) -> bool {
-        matches!(r, Err(Failure::User))
+        matches!(r, Err(Failure::User(_)) | Err(Failure::Diagnostics(_)))
     }
 
     #[test]

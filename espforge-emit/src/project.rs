@@ -8,7 +8,7 @@
 //! output: nothing in it is ever read back.
 
 use anyhow::{Context as _, Result};
-use espforge_elements::{Board, ResolvedOptions};
+use espforge_ir::{Board, ResolvedOptions};
 
 use crate::artifact::{Artifact, Asset};
 use crate::codegen;
@@ -38,6 +38,36 @@ impl std::fmt::Display for ChipError {
 }
 
 impl std::error::Error for ChipError {}
+
+/// Two driver manifests name one crate with different sources, so only the
+/// user can pick one. Typed so the CLI reports it as a user error (exit 1)
+/// rather than an internal one; the message is `Board::driver_dependencies`'.
+#[derive(Debug)]
+pub struct DriverDependencyConflict(pub String);
+
+impl std::fmt::Display for DriverDependencyConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DriverDependencyConflict {}
+
+/// A driver dependency's relative `path` cannot be used: the crate is not
+/// readable, or the path leaves the project (and its manifest's directory).
+///
+/// Typed so the CLI reports it as a user error (exit 1): the path was written
+/// by the user's manifest, not by espforge.
+#[derive(Debug)]
+pub struct PackagePathError(pub String);
+
+impl std::fmt::Display for PackagePathError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PackagePathError {}
 
 /// A user overlay file that cannot be used: `Cargo.extra.toml` that is not
 /// valid TOML, or an overlay that is not valid UTF-8.
@@ -145,28 +175,37 @@ pub fn layer_overlay(
                 put(f, artifacts, assets);
             }
             "rust-toolchain.toml" | ".cargo/esp-config.toml" => put(f, artifacts, assets),
-            "Cargo.extra.toml" => {
-                merge_cargo_extra(f, artifacts, &mut rendered.warnings)?;
-            }
+            // `Cargo.extra.toml` is merged by `layer_cargo_extra` below.
             _ => {}
         }
     }
 
-    // A seeded custom chip needs a `[[chip]]` section in the emitted
-    // `wokwi.toml` so the `chip-<name>` part in diagram.json resolves.
-    if have_chip && let Some(a) = artifacts.iter_mut().find(|a| a.path == "wokwi.toml") {
-        a.content
-            .push_str(&codegen::wokwi::chip_section(chip_name.as_deref()));
-    }
-    if let Some(name) = &chip_name
-        && let Some(a) = artifacts.iter().find(|a| a.path == "diagram.json")
-    {
-        check_chip_parts(&a.content, name)?;
-    }
+    layer_cargo_extra(overlay, artifacts, &mut rendered.warnings)?;
+    layer_partitions(artifacts, own_cargo_config)?;
+    layer_wokwi(artifacts, chip_name.as_deref(), have_chip)?;
+    Ok(())
+}
 
-    // A project with a partition table is flashed with it, whether the table
-    // came from beside the `.espf` or from a backend (a generated OTA layout).
-    // A user who replaced `.cargo/config.toml` owns the runner line themselves.
+/// Merge every `Cargo.extra.toml` overlay file into the generated
+/// `Cargo.toml` (see [`codegen::cargo::merge`]).
+fn layer_cargo_extra(
+    overlay: &[OverlayFile],
+    artifacts: &mut [Artifact],
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    for f in overlay {
+        if f.path == "Cargo.extra.toml" {
+            merge_cargo_extra(f, artifacts, warnings)?;
+        }
+    }
+    Ok(())
+}
+
+/// Put `--partition-table partitions.csv` on the espflash runner when the
+/// output has a partition table, whether it came from beside the `.espf` or
+/// from a backend (a generated OTA layout). A user who replaced
+/// `.cargo/config.toml` owns the runner line themselves.
+fn layer_partitions(artifacts: &mut [Artifact], own_cargo_config: bool) -> Result<()> {
     let have_partitions = artifacts.iter().any(|a| a.path == "partitions.csv");
     if have_partitions
         && !own_cargo_config
@@ -176,7 +215,21 @@ pub fn layer_overlay(
     {
         a.content = codegen::config::with_partition_table(&a.content)?;
     }
+    Ok(())
+}
 
+/// A seeded custom chip needs a `[[chip]]` section in the emitted
+/// `wokwi.toml` so the `chip-<name>` part in `diagram.json` resolves, and
+/// every `chip-*` part in the diagram must name that chip.
+fn layer_wokwi(artifacts: &mut [Artifact], chip_name: Option<&str>, have_chip: bool) -> Result<()> {
+    if have_chip && let Some(a) = artifacts.iter_mut().find(|a| a.path == "wokwi.toml") {
+        a.content.push_str(&codegen::wokwi::chip_section(chip_name));
+    }
+    if let Some(name) = chip_name
+        && let Some(a) = artifacts.iter().find(|a| a.path == "diagram.json")
+    {
+        check_chip_parts(&a.content, name)?;
+    }
     Ok(())
 }
 
@@ -282,24 +335,31 @@ REGENERATE:\n\
 mod tests {
     use super::*;
     use crate::codegen::test_support::case;
+    use crate::instantiate::EmitPlan;
     use crate::runtime_source::RuntimeSource;
-    use espforge_elements::Runtime;
+    use espforge_ir::model::Runtime;
 
     fn board_case() -> (Board, ResolvedOptions) {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let board = Board {
             meta: case.meta.clone(),
-            resources: espforge_elements::ResourceGraph::default(),
+            resources: espforge_ir::model::ResourceGraph::default(),
             devices: Vec::new(),
             services: Vec::new(),
-            warnings: Vec::new(),
         };
         (board, case.opts)
     }
 
     fn generated(board: &Board, opts: &ResolvedOptions, overlay: &[OverlayFile]) -> Rendered {
-        let artifacts = codegen::generate(board, &board.meta, opts, &RuntimeSource::Published)
-            .unwrap_or_else(|e| panic!("{e:#}"));
+        let artifacts = codegen::generate(
+            board,
+            &board.meta,
+            opts,
+            &EmitPlan::default(),
+            &RuntimeSource::Published,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e:#}"));
         let mut rendered = Rendered {
             artifacts,
             assets: Vec::new(),
@@ -328,8 +388,15 @@ mod tests {
         opts: &ResolvedOptions,
         overlay: &[OverlayFile],
     ) -> anyhow::Error {
-        let artifacts =
-            codegen::generate(board, &board.meta, opts, &RuntimeSource::Published).unwrap();
+        let artifacts = codegen::generate(
+            board,
+            &board.meta,
+            opts,
+            &EmitPlan::default(),
+            &RuntimeSource::Published,
+            None,
+        )
+        .unwrap();
         let mut rendered = Rendered {
             artifacts,
             assets: Vec::new(),
@@ -356,8 +423,15 @@ mod tests {
     fn an_unknown_token_fails_the_layer_with_a_typed_error() {
         let (board, opts) = board_case();
         let overlay = overlay_files(&[("diagram.json", b"{{ nope }}")]);
-        let artifacts =
-            codegen::generate(&board, &board.meta, &opts, &RuntimeSource::Published).unwrap();
+        let artifacts = codegen::generate(
+            &board,
+            &board.meta,
+            &opts,
+            &EmitPlan::default(),
+            &RuntimeSource::Published,
+            None,
+        )
+        .unwrap();
         let mut rendered = Rendered {
             artifacts,
             assets: Vec::new(),
@@ -575,7 +649,10 @@ mod tests {
         );
         assert!(!config.contains("--partition-table"), "{config}");
         assert!(
-            rendered.artifacts.iter().all(|a| a.path != "partitions.csv"),
+            rendered
+                .artifacts
+                .iter()
+                .all(|a| a.path != "partitions.csv"),
             "no table is emitted without <ota /> or an overlay"
         );
     }

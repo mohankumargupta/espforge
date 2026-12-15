@@ -8,7 +8,8 @@
 //! config fields and its feature all come from a `service_recipe` in
 //! `services.schema.kdl`, so adding one edits the runtime and the schema, never
 //! this crate. [`recipe`] is the interpreter; the wording of the diagnostics it
-//! can report lives here, so every service says "unknown network" the same way.
+//! can report lives here, so every service says "unknown network" the same way,
+//! and an attribute problem goes through [`crate::wording`].
 
 pub mod recipe;
 pub mod wifi_station;
@@ -16,26 +17,13 @@ pub mod wifi_station;
 use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espforge_diagnostics::codes;
-use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
 
-use crate::attrs::Issue;
 use crate::element::{LowerCx, Reported};
-use crate::model::Ident;
-
-/// `<network>.stack()` — the embassy-net stack a service's `network=`
-/// reference names. The provider (`<wifi_station>`) built a local with that
-/// name in `Services::new`, so no separate provider field is involved.
-pub(crate) fn network_stack(network: &Ident) -> TokenStream {
-    let name = format_ident!("{}", network.rust_name());
-    quote! { #name.stack() }
-}
+use espforge_ir::model::Ident;
 
 /// The value span of one attribute on `node`, or the node itself.
 pub(crate) fn span_of(node: &ParsedNode<'_>, attr: &str) -> std::ops::Range<usize> {
-    node.get_attr_spanned(attr)
-        .map(|a| a.val_offset..a.val_offset + a.val.len())
-        .unwrap_or_else(|| node_span(node))
+    espf::diag::attr_val_span(node, attr)
 }
 
 /// An id that cannot become a Rust identifier.
@@ -55,40 +43,6 @@ pub(crate) fn invalid_id(
             id.raw
         ),
     )
-}
-
-/// A schema-level problem (missing or invalid attribute).
-pub(crate) fn invalid_element(
-    cx: &mut LowerCx<'_>,
-    node: &ParsedNode<'_>,
-    tag: &str,
-    issue: Issue<'_>,
-) -> Reported {
-    let id = node.id.as_ref();
-    let (code, title, message, span) = match issue {
-        Issue::Missing { attr } => (
-            codes::SERVICE_INVALID,
-            format!("invalid {tag}"),
-            format!("<{tag} id=\"{id}\"> needs {attr}=\"$<network service id>\""),
-            node_span(node),
-        ),
-        Issue::Invalid { attr, value } => (
-            codes::SERVICE_INVALID,
-            format!("invalid {tag}"),
-            format!("<{tag} id=\"{id}\"> has an invalid {attr}=\"{value}\""),
-            node_span(node),
-        ),
-        Issue::Unknown { attr, known } => (
-            codes::ATTR_UNKNOWN,
-            "unknown attribute".to_string(),
-            format!(
-                "<{tag} id=\"{id}\"> {}",
-                crate::attrs::unknown_attr(attr, known)
-            ),
-            crate::attrs::key_span_of(node, attr),
-        ),
-    };
-    cx.report(code, span, title, message)
 }
 
 /// A `network=` reference that names no provider service.

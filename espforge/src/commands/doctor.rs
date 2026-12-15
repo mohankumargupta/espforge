@@ -2,59 +2,19 @@
 //!
 //! Validates required host tools (Cargo, Rustup channels, Xtensa GCC toolchain,
 //! and RISC-V compilation targets) and prints a per-chip readiness table.
+//!
+//! The probe returns a [`Report`] and the two renderers print it: the terminal
+//! table and the `--format json` envelope describe the same facts, so a check
+//! added here appears in both without a second code path.
 
 use std::process::{Command, ExitCode};
 
-/// All supported chips with their architecture and RISC-V target (if applicable).
-const CHIPS: &[ChipInfo] = &[
-    ChipInfo {
-        name: "ESP32",
-        arch: Arch::Xtensa,
-        riscv_target: None,
-    },
-    ChipInfo {
-        name: "ESP32-S2",
-        arch: Arch::Xtensa,
-        riscv_target: None,
-    },
-    ChipInfo {
-        name: "ESP32-S3",
-        arch: Arch::Xtensa,
-        riscv_target: None,
-    },
-    ChipInfo {
-        name: "ESP32-C2",
-        arch: Arch::RiscV,
-        riscv_target: Some("riscv32imc-unknown-none-elf"),
-    },
-    ChipInfo {
-        name: "ESP32-C3",
-        arch: Arch::RiscV,
-        riscv_target: Some("riscv32imc-unknown-none-elf"),
-    },
-    ChipInfo {
-        name: "ESP32-C6",
-        arch: Arch::RiscV,
-        riscv_target: Some("riscv32imac-unknown-none-elf"),
-    },
-    ChipInfo {
-        name: "ESP32-H2",
-        arch: Arch::RiscV,
-        riscv_target: Some("riscv32imac-unknown-none-elf"),
-    },
-];
+use clap::Args;
+use espforge_ir::chips::{ChipDef, NOT_YET_SUPPORTED, display_name};
+use espforge_schema::chips;
+use serde_json::Value;
 
-struct ChipInfo {
-    name: &'static str,
-    arch: Arch,
-    riscv_target: Option<&'static str>,
-}
-
-#[derive(PartialEq, Eq)]
-enum Arch {
-    Xtensa,
-    RiscV,
-}
+use super::json::{self, Format, FormatArgs};
 
 struct CheckResult {
     name: &'static str,
@@ -78,20 +38,50 @@ struct EnvState {
     installed_riscv_targets: Vec<String>,
 }
 
-pub fn run() -> ExitCode {
-    if execute() {
+/// The `doctor` flags.
+#[derive(Args, Debug, Clone, Default)]
+pub struct DoctorArgs {
+    #[command(flatten)]
+    pub output: FormatArgs,
+}
+
+/// Everything a doctor run learned, in the order it is rendered.
+struct Report {
+    checks: Vec<CheckResult>,
+    chips: Vec<ChipRow>,
+    all_ok: bool,
+}
+
+/// One chip's readiness row.
+struct ChipRow {
+    name: String,
+    /// `xtensa` or `riscv`, the machine spelling.
+    arch: &'static str,
+    ready: bool,
+    /// `Ready`, or the missing pieces.
+    reason: String,
+}
+
+pub fn run(args: DoctorArgs) -> ExitCode {
+    let report = inspect();
+    match args.output.format {
+        Format::Human => render(&report),
+        Format::Json => json::print(&json::doctor(
+            report.all_ok,
+            report.checks.iter().map(check_json).collect(),
+            report.chips.iter().map(chip_json).collect(),
+        )),
+    }
+    if report.all_ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
     }
 }
 
-pub fn execute() -> bool {
-    println!();
-    println!("🔬 espforge doctor — environment check");
-    println!("{}", "─".repeat(50));
-    println!();
-
+/// Probe once, then decide: the four toolchain checks decide `all_ok`; the chip
+/// rows only report what those facts mean per part.
+fn inspect() -> Report {
     let env = probe_environment();
 
     let checks = vec![
@@ -100,10 +90,38 @@ pub fn execute() -> bool {
         check_gcc_toolchain(&env),
         check_riscv_targets(&env),
     ];
+    let all_ok = checks
+        .iter()
+        .all(|check| matches!(check.status, Status::Ok));
 
-    let mut all_ok = true;
+    let chips = chips::defs()
+        .iter()
+        .filter(|def| !NOT_YET_SUPPORTED.contains(&def.name))
+        .map(|def| {
+            let (ready, reason) = chip_status(def, &env);
+            ChipRow {
+                name: display_name(def.name),
+                arch: if def.is_xtensa() { "xtensa" } else { "riscv" },
+                ready,
+                reason,
+            }
+        })
+        .collect();
 
-    for check in &checks {
+    Report {
+        checks,
+        chips,
+        all_ok,
+    }
+}
+
+fn render(report: &Report) {
+    println!();
+    println!("🔬 espforge doctor — environment check");
+    println!("{}", "─".repeat(50));
+    println!();
+
+    for check in &report.checks {
         let icon = match &check.status {
             Status::Ok => "✅",
             Status::Warning(_) => "⚠️ ",
@@ -122,11 +140,8 @@ pub fn execute() -> bool {
             Status::Ok => {}
             Status::Warning(msg) => {
                 println!("       {}", msg);
-                all_ok = false;
             }
-            Status::Missing => {
-                all_ok = false;
-            }
+            Status::Missing => {}
         }
 
         if let Some(note) = check.note {
@@ -135,7 +150,7 @@ pub fn execute() -> bool {
     }
 
     println!();
-    if all_ok {
+    if report.all_ok {
         println!("✨ All checks passed — you're ready to use espforge!");
     } else {
         println!("⚡ Some issues were found. See above for details.");
@@ -148,9 +163,65 @@ pub fn execute() -> bool {
         println!("    rustup target add riscv32imac-unknown-none-elf");
     }
 
-    print_chip_summary(&env);
+    println!();
+    println!("📋 Chip readiness summary");
+    println!("{}", "─".repeat(50));
+    println!();
 
-    all_ok
+    let name_w = 10;
+    let arch_w = 9;
+
+    println!(
+        "  {:<name_w$}  {:<arch_w$}  Status",
+        "Chip",
+        "Arch",
+        name_w = name_w,
+        arch_w = arch_w,
+    );
+    println!("  {}", "─".repeat(46));
+
+    for row in &report.chips {
+        let icon = if row.ready { "✅" } else { "❌" };
+        println!(
+            "  {:<name_w$}  {:<arch_w$}  {} {}",
+            row.name,
+            arch_label(row.arch),
+            icon,
+            row.reason,
+            name_w = name_w,
+            arch_w = arch_w,
+        );
+    }
+
+    println!();
+}
+
+fn arch_label(arch: &str) -> &'static str {
+    match arch {
+        "xtensa" => "Xtensa",
+        _ => "RISC-V",
+    }
+}
+
+fn status_name(status: &Status) -> &'static str {
+    match status {
+        Status::Ok => "ok",
+        Status::Warning(_) => "warning",
+        Status::Missing => "missing",
+    }
+}
+
+fn check_json(check: &CheckResult) -> Value {
+    json::doctor_check(
+        check.name,
+        status_name(&check.status),
+        check.version.as_deref(),
+        check.note,
+    )
+}
+
+fn chip_json(row: &ChipRow) -> Value {
+    json::doctor_chip(&row.name, row.arch, row.ready, &row.reason)
 }
 
 /// Probe the environment once and return a shared state struct used by all checks.
@@ -190,89 +261,47 @@ fn probe_environment() -> EnvState {
     }
 }
 
-fn print_chip_summary(env: &EnvState) {
-    println!();
-    println!("📋 Chip readiness summary");
-    println!("{}", "─".repeat(50));
-    println!();
-
-    let name_w = 10;
-    let arch_w = 9;
-
-    println!(
-        "  {:<name_w$}  {:<arch_w$}  Status",
-        "Chip",
-        "Arch",
-        name_w = name_w,
-        arch_w = arch_w,
-    );
-    println!("  {}", "─".repeat(46));
-
-    for chip in CHIPS {
-        let (icon, reason) = chip_status(chip, env);
-        let arch_label = match chip.arch {
-            Arch::Xtensa => "Xtensa",
-            Arch::RiscV => "RISC-V",
-        };
-        println!(
-            "  {:<name_w$}  {:<arch_w$}  {} {}",
-            chip.name,
-            arch_label,
-            icon,
-            reason,
-            name_w = name_w,
-            arch_w = arch_w,
-        );
-    }
-
-    println!();
-}
-
-/// Returns (icon, human-readable status) for a single chip.
-fn chip_status(chip: &ChipInfo, env: &EnvState) -> (&'static str, String) {
+/// Whether one chip is ready, and why not.
+fn chip_status(def: &ChipDef, env: &EnvState) -> (bool, String) {
     let base_ok = env.has_cargo;
 
-    match chip.arch {
-        Arch::Xtensa => {
-            let mut missing: Vec<&str> = Vec::new();
-            if !base_ok {
-                missing.push("cargo");
-            }
-            if !env.has_esp_toolchain {
-                missing.push("esp toolchain (espup install)");
-            }
-            if !env.has_gcc_toolchain {
-                missing.push("xtensa-*-elf-gcc (espup install)");
-            }
-
-            if missing.is_empty() {
-                ("✅", "Ready".to_string())
-            } else {
-                ("❌", format!("Missing: {}", missing.join(", ")))
-            }
+    if def.is_xtensa() {
+        let mut missing: Vec<&str> = Vec::new();
+        if !base_ok {
+            missing.push("cargo");
+        }
+        if !env.has_esp_toolchain {
+            missing.push("esp toolchain (espup install)");
+        }
+        if !env.has_gcc_toolchain {
+            missing.push("xtensa-*-elf-gcc (espup install)");
         }
 
-        Arch::RiscV => {
-            let target = chip.riscv_target.unwrap_or("");
-            let has_target = env.installed_riscv_targets.iter().any(|t| t == target);
-            let has_toolchain = env.has_stable_toolchain || env.has_esp_toolchain;
+        if missing.is_empty() {
+            (true, "Ready".to_string())
+        } else {
+            (false, format!("Missing: {}", missing.join(", ")))
+        }
+    } else {
+        let target = def.target().unwrap_or("");
+        let has_target = env.installed_riscv_targets.iter().any(|t| t == target);
+        let has_toolchain = env.has_stable_toolchain || env.has_esp_toolchain;
 
-            let mut missing: Vec<String> = Vec::new();
-            if !base_ok {
-                missing.push("cargo".to_string());
-            }
-            if !has_toolchain {
-                missing.push("stable toolchain (rustup toolchain install stable)".to_string());
-            }
-            if !has_target {
-                missing.push(format!("{} (rustup target add {})", target, target));
-            }
+        let mut missing: Vec<String> = Vec::new();
+        if !base_ok {
+            missing.push("cargo".to_string());
+        }
+        if !has_toolchain {
+            missing.push("stable toolchain (rustup toolchain install stable)".to_string());
+        }
+        if !has_target {
+            missing.push(format!("{} (rustup target add {})", target, target));
+        }
 
-            if missing.is_empty() {
-                ("✅", "Ready".to_string())
-            } else {
-                ("❌", format!("Missing: {}", missing.join(", ")))
-            }
+        if missing.is_empty() {
+            (true, "Ready".to_string())
+        } else {
+            (false, format!("Missing: {}", missing.join(", ")))
         }
     }
 }
@@ -359,15 +388,29 @@ fn check_gcc_toolchain(env: &EnvState) -> CheckResult {
 }
 
 fn check_riscv_targets(env: &EnvState) -> CheckResult {
-    let targets = [
-        ("riscv32imc-unknown-none-elf", "ESP32-C2, ESP32-C3"),
-        ("riscv32imac-unknown-none-elf", "ESP32-C6, ESP32-H2"),
-    ];
+    // The targets and the chips that need them come from the one registry: a
+    // new RISC-V part adds a row without editing this function.
+    let mut targets: Vec<(&'static str, Vec<String>)> = Vec::new();
+    for def in chips::defs()
+        .iter()
+        .filter(|def| !NOT_YET_SUPPORTED.contains(&def.name))
+    {
+        if def.is_xtensa() {
+            continue;
+        }
+        let Some(target) = def.target() else {
+            continue;
+        };
+        match targets.iter_mut().find(|(known, _)| *known == target) {
+            Some((_, named)) => named.push(display_name(def.name)),
+            None => targets.push((target, vec![display_name(def.name)])),
+        }
+    }
 
     let mut missing: Vec<String> = Vec::new();
-    for (target, chips) in &targets {
+    for (target, named) in &targets {
         if !env.installed_riscv_targets.iter().any(|t| t == target) {
-            missing.push(format!("{} ({})", target, chips));
+            missing.push(format!("{} ({})", target, named.join(", ")));
         }
     }
 
@@ -381,7 +424,7 @@ fn check_riscv_targets(env: &EnvState) -> CheckResult {
             name: "RISC-V targets",
             status: Status::Ok,
             version: Some(names),
-            note: Some("Covers ESP32-C2/C3 (riscv32imc) and ESP32-C6/H2 (riscv32imac)"),
+            note: Some("Covers every RISC-V chip in the registry"),
         }
     } else {
         let fix = missing
@@ -430,5 +473,37 @@ mod tests {
         let env = probe_environment();
         // Cargo must exist in test execution environment
         assert!(env.has_cargo);
+    }
+
+    #[test]
+    fn every_chip_row_has_a_machine_arch() {
+        let report = inspect();
+        assert!(!report.chips.is_empty());
+        for row in &report.chips {
+            assert!(
+                row.arch == "xtensa" || row.arch == "riscv",
+                "{}: {}",
+                row.name,
+                row.arch
+            );
+            assert!(!arch_label(row.arch).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_json_rows_mirror_the_report() {
+        let report = inspect();
+        for (check, value) in report
+            .checks
+            .iter()
+            .zip(report.checks.iter().map(check_json))
+        {
+            assert_eq!(value["name"], check.name);
+            assert_eq!(value["status"], status_name(&check.status));
+        }
+        for (row, value) in report.chips.iter().zip(report.chips.iter().map(chip_json)) {
+            assert_eq!(value["name"], row.name.as_str());
+            assert_eq!(value["ready"], row.ready);
+        }
     }
 }

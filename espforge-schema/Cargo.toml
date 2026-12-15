@@ -10,6 +10,10 @@ repository.workspace = true
 
 [dependencies]
 kdl = { workspace = true }
+# The chip catalogue types, OptValue and the emission templates the loader
+# fills: `espforge-ir` sits below the schema, so a consumer reads the data
+# without this crate's KDL parser.
+espforge-ir = { workspace = true }
 # The `recipe` node validates its `invalid=` against `codes::ALL`, so the
 # schema owns a `DiagCode` instead of handing a string downstream.
 espforge-diagnostics = { workspace = true }
@@ -24,3 +28,10 @@ semver = { workspace = true }
 
 [dev-dependencies]
 espf = { workspace = true }
+# The chip tests compare the catalogue with `esp-metadata-generated`.
+esp-metadata-generated = { workspace = true }
+# Property tests for `requirement::overlap` and the codegen templates.
+proptest = { workspace = true }
+
+[lints]
+workspace = true

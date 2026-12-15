@@ -15,7 +15,7 @@
 //! reports as a user error rather than an internal one.
 
 use anyhow::Result;
-use espforge_elements::{Board, Lowered};
+use espforge_ir::Board;
 use std::fmt;
 
 use super::chip::Chip;
@@ -97,7 +97,11 @@ fn resolve_token(
     custom_chip: Option<&str>,
 ) -> Result<String> {
     match token {
-        "board" => return Ok(wokwi::board(&board_chip.name).to_string()),
+        "board" => {
+            return wokwi::board(&board_chip.name)
+                .map(str::to_string)
+                .ok_or_else(|| anyhow::anyhow!("`{}` has no Wokwi board", board_chip.name));
+        }
         "serialMonitor" => return Ok(wokwi::SERIAL_MONITOR.to_string()),
         "chip" => {
             return custom_chip
@@ -115,7 +119,7 @@ fn resolve_token(
     let Some(device) = board
         .devices
         .iter()
-        .filter_map(espforge_elements::Device::as_pin)
+        .filter_map(espforge_ir::Device::as_pin)
         .find(|device| device.id.raw == name || device.id.rust_name() == name)
     else {
         return Err(OverlayError::unknown(file, token).into());
@@ -128,8 +132,8 @@ fn resolve_token(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use espforge_elements::{
-        Console, Device, Ident, Meta, Owner, OwnerKind, Pin, PinDevice, PinUse, Runtime,
+    use espforge_ir::model::{
+        Console, Device, Ident, Meta, Owner, OwnerKind, Pin, PinUse, Runtime,
     };
 
     fn board() -> Board {
@@ -143,10 +147,9 @@ mod tests {
                 ota: None,
                 logger: None,
             },
-            resources: espforge_elements::ResourceGraph::default(),
+            resources: espforge_ir::model::ResourceGraph::default(),
             devices: Vec::new(),
             services: Vec::new(),
-            warnings: Vec::new(),
         }
     }
 
@@ -219,9 +222,10 @@ mod tests {
                 PinUse::Output,
             )
             .expect("pin 18 is free");
-        board
-            .devices
-            .push(Device::Pin(PinDevice::new("led", id, pin)));
+        board.devices.push(Device::Pin(
+            espforge_elements::devices::pin::pin_device("led", id, pin)
+                .expect("`<led>` is a pin recipe"),
+        ));
         board
     }
 

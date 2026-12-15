@@ -42,10 +42,7 @@ fn chip_value(spec: &str) -> Result<(usize, &str), String> {
     };
 
     node.get_attr_spanned("type")
-        .map(|attr| {
-            let end = attr.val_offset + attr.val.len();
-            (attr.val_offset, &spec[attr.val_offset..end])
-        })
+        .map(|attr| (attr.val_span.start, &spec[attr.val_span.clone()]))
         .ok_or_else(|| "<chip> has no type attribute".to_string())
 }
 

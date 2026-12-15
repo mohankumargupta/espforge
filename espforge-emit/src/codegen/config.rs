@@ -10,7 +10,7 @@
 //! decor above the key they belong to rather than dropped with the template.
 
 use anyhow::{Context, Result};
-use espforge_elements::{Meta, ResolvedOptions};
+use espforge_ir::{Meta, ResolvedOptions};
 use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
 
 use super::chip::Chip;
@@ -146,7 +146,7 @@ pub fn toolchain(chip: &Chip) -> Result<String> {
 /// been.
 pub fn esp_config(meta: &Meta) -> String {
     let level = match meta.logger {
-        Some(logger) => logger.esp_log(),
+        Some(logger) => super::emit::esp_log(logger),
         None => "info".to_string(),
     };
     format!("# Keep user/runtime configuration values in this file.\n[env]\nESP_LOG=\"{level}\"\n")
@@ -164,7 +164,7 @@ fn array(items: &[&str]) -> Array {
 mod tests {
     use super::*;
     use crate::codegen::test_support::{case, chip};
-    use espforge_elements::Runtime;
+    use espforge_ir::model::Runtime;
     use toml_edit::DocumentMut;
 
     fn parse(text: &str) -> DocumentMut {
@@ -284,14 +284,14 @@ mod tests {
     #[test]
     fn ota_flashes_the_generated_table_and_erases_otadata() {
         let mut meta = crate::codegen::test_support::meta("esp32c3");
-        meta.ota = Some(espforge_elements::OtaMeta {
-            flash_size: espforge_elements::FlashSize::Mb4,
+        meta.ota = Some(espforge_ir::model::OtaMeta {
+            flash_size: espforge_ir::model::FlashSize::Mb4,
             rollback: true,
         });
         let opts = espforge_elements::resolve(
             &meta,
-            &espforge_elements::Answers::empty(0..0),
-            &espforge_elements::DerivedInputs::default(),
+            &espforge_ir::options::Answers::empty(0..0),
+            &espforge_ir::options::DerivedInputs::default(),
         )
         .unwrap();
         let doc = parse(&cargo_config(&opts, &chip("esp32c3")).unwrap());
@@ -303,10 +303,8 @@ mod tests {
             )
         );
         // The overlay layer must not append a second table flag.
-        let patched = with_partition_table(
-            &cargo_config(&opts, &chip("esp32c3")).unwrap(),
-        )
-        .unwrap();
+        let patched =
+            with_partition_table(&cargo_config(&opts, &chip("esp32c3")).unwrap()).unwrap();
         assert_eq!(patched.matches("--partition-table").count(), 1, "{patched}");
     }
 
@@ -324,11 +322,11 @@ mod tests {
     #[test]
     fn esp_log_follows_the_logger_element() {
         let mut meta = crate::codegen::test_support::meta("esp32c3");
-        meta.logger = Some(espforge_elements::LoggerConfig {
-            level: espforge_elements::LogLevel::Warn,
-            drivers: Some(espforge_elements::LogLevel::Debug),
-            network: Some(espforge_elements::LogLevel::Off),
-            hal: Some(espforge_elements::LogLevel::Warn),
+        meta.logger = Some(espforge_ir::model::LoggerConfig {
+            level: espforge_ir::model::LogLevel::Warn,
+            drivers: Some(espforge_ir::model::LogLevel::Debug),
+            network: Some(espforge_ir::model::LogLevel::Off),
+            hal: Some(espforge_ir::model::LogLevel::Warn),
         });
         let text = esp_config(&meta);
         assert!(
@@ -340,8 +338,8 @@ mod tests {
         );
 
         // Silence is the whole string: no rule can re-enable a level.
-        meta.logger = Some(espforge_elements::LoggerConfig {
-            level: espforge_elements::LogLevel::Off,
+        meta.logger = Some(espforge_ir::model::LoggerConfig {
+            level: espforge_ir::model::LogLevel::Off,
             ..Default::default()
         });
         assert!(esp_config(&meta).contains("ESP_LOG=\"off\""));

@@ -1,4 +1,4 @@
-//! The v2 `driver` manifest: a typed front end for the same model.
+//! The `driver` manifest: a typed front end for the same model.
 //!
 //! A `driver "<tag>"` file carries no raw Rust. Its `codegen` block names a
 //! type and a constructor as templates whose only holes are the manifest's own
@@ -7,10 +7,10 @@
 //! replaced by sentinel identifiers, so a typo is a manifest error at load
 //! rather than a `rustc` error in a generated project.
 //!
-//! The parser compiles the result into the v1 [`Element`] shape: a
-//! [`DeviceRecipe`] plus `AttrDef`s. Lowering and emission therefore keep one
-//! interpreter, and the v1/v2 equivalence test compares recipes rather than
-//! trusting two code paths to agree.
+//! The parser compiles the result into the shared [`Element`] shape: a
+//! [`DriverRecipe`] plus `AttrDef`s. Lowering and emission therefore keep one
+//! interpreter for manifest-declared and hand-written drivers alike, and the
+//! manifest is proved to reach the same recipe a typed element would.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -32,6 +32,9 @@ struct TransportDecl {
 /// One `bus "<kind>"` block.
 struct BusDecl {
     kind: String,
+    /// What a bus of this kind accepts, resolved once from the catalogue (or
+    /// the hand-written table) instead of matched by name at every use.
+    binding: BusBinding,
     address: AddressNeed,
     address_default: Option<u8>,
     address_allowed: Option<(u8, u8)>,
@@ -41,6 +44,8 @@ struct BusDecl {
     cs_polarity: CsPolarity,
     /// `bus "rmt"` settings; `None` for every other bus kind.
     rmt: Option<RmtBusConfig>,
+    /// `bus "ledc"` settings; `None` for every other bus kind.
+    pool: Option<PoolBus>,
     /// Where `direction` was written, so a missing one is located at the block
     /// and a TX-only child on an RX bus at that child.
     rmt_direction_span: Option<Range<usize>>,
@@ -150,6 +155,106 @@ enum MapValue {
     Expr(String),
 }
 
+/// What a `bus "<kind>"` accepts, resolved in one place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BusBinding {
+    /// `bus "none"`: the driver's own pins are its transport.
+    Busless,
+    /// A device that only needs the bus handle (`uart`).
+    Handle,
+    /// A per-device address (`i2c`).
+    Address,
+    /// A per-device clock and mode (`spi`).
+    SpiConfig,
+    /// One slot from the resource's finite pool (`ledc`, later `pcnt`).
+    Pool,
+    /// One channel and a direction (`rmt`).
+    Rmt,
+}
+
+/// The bus kinds still declared as hand-written elements rather than in
+/// `peripherals.kdl`, with the shape each one has.
+///
+/// The table holds only `uart` and `rmt`; the deferred S4 removes `rmt`. It is
+/// what keeps a driver manifest able to name them without every consumer
+/// matching the class string.
+const HAND_WRITTEN_BINDINGS: &[(&str, BusBinding)] =
+    &[("uart", BusBinding::Handle), ("rmt", BusBinding::Rmt)];
+
+/// How a driver's `bus "<kind>"` is bound, looked up once.
+///
+/// The key is the peripheral *tag* a `bus="$<id>"` reference names, which is
+/// what lowering compares against a resource's class: `ledc` provides `pwm`
+/// but its devices still write `bus "ledc"`. `none` is a keyword rather than a
+/// peripheral. A new shape is taught by adding one [`BusBinding`] arm, not by
+/// teaching every consumer a new string.
+fn binding_for(schema: &Schema, kind: &str) -> Option<BusBinding> {
+    if kind == "none" {
+        return Some(BusBinding::Busless);
+    }
+    if let Some(decl) = schema.peripherals.iter().find(|decl| decl.tag == kind) {
+        return Some(match decl.binding.style {
+            BindingStyle::None => BusBinding::Handle,
+            BindingStyle::Address => BusBinding::Address,
+            BindingStyle::SpiConfig => BusBinding::SpiConfig,
+            BindingStyle::Pool => BusBinding::Pool,
+            BindingStyle::Rmt => BusBinding::Rmt,
+        });
+    }
+    HAND_WRITTEN_BINDINGS
+        .iter()
+        .find(|(name, _)| *name == kind)
+        .map(|(_, binding)| *binding)
+}
+
+/// The pooled binding a catalogue class publishes, built from the device
+/// values its `codegen` block declares.
+///
+/// `ledc` declares `slot "channel"`, `pin "pin"` and `param "duty"`, so its
+/// [`PoolBus`] is exactly the shape a device on `bus "ledc"` allocates from;
+/// the class never has to be named here.
+fn pool_of(schema: &Schema, kind: &str) -> Option<PoolBus> {
+    let decl = schema.peripherals.iter().find(|decl| decl.tag == kind)?;
+    if decl.binding.style != BindingStyle::Pool {
+        return None;
+    }
+    let device = decl
+        .codegen
+        .as_ref()
+        .map(|codegen| codegen.device.as_slice())
+        .unwrap_or(&[]);
+    let slot = device
+        .iter()
+        .find(|value| value.kind == DeviceValueKind::Slot)
+        .map(|value| value.name.clone())
+        .or_else(|| {
+            decl.slots
+                .iter()
+                .find(|slot| !slot.unit)
+                .map(|slot| slot.name.clone())
+        })?;
+    let pin = device
+        .iter()
+        .find(|value| value.kind == DeviceValueKind::Pin);
+    Some(PoolBus {
+        slot,
+        pin: pin.map(|value| value.name.clone()),
+        pin_direction: pin
+            .and_then(|value| value.direction)
+            .unwrap_or(PinDirection::Output),
+        values: device
+            .iter()
+            .filter(|value| {
+                matches!(
+                    value.kind,
+                    DeviceValueKind::Param | DeviceValueKind::Text | DeviceValueKind::Flag
+                )
+            })
+            .map(|value| value.name.clone())
+            .collect(),
+    })
+}
+
 /// Parse one top-level `driver` node into `schema`.
 pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaError>) {
     let span = node_range(node);
@@ -256,7 +361,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
                 if bus.is_some() {
                     errors.push(err(node_range(child), "`bus` given twice", "keep one"));
                 } else {
-                    bus = parse_bus(child, None, errors);
+                    bus = parse_bus(child, None, schema, errors);
                 }
             }
             "pin" => {
@@ -282,11 +387,8 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
                 }
             }
             "transport" => {
-                if let Some(transport) = parse_transport(child, errors) {
-                    if transports
-                        .iter()
-                        .any(|known| known.kind == transport.kind)
-                    {
+                if let Some(transport) = parse_transport(child, schema, errors) {
+                    if transports.iter().any(|known| known.kind == transport.kind) {
                         errors.push(err(
                             transport.span,
                             format!("duplicate `transport` `{}`", transport.kind),
@@ -397,7 +499,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
         // attribute at all: writing `bus="$i2c0"` on it is an unknown
         // attribute, which is the diagnostic a reader needs.
         Some((bus, _)) => {
-            if bus.kind == "none" {
+            if bus.binding == BusBinding::Busless {
                 if pins.is_empty() {
                     errors.push(err(
                         span.clone(),
@@ -437,9 +539,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
                     kind: AttrKind::Ref { to: kinds },
                     // Omitting the bus selects the manifest's own busless
                     // variant, when it has one.
-                    required: !transports
-                        .iter()
-                        .any(|transport| transport.kind == "none"),
+                    required: !transports.iter().any(|transport| transport.kind == "none"),
                     default: None,
                     range: None,
                     help: None,
@@ -501,7 +601,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
         };
         (recipe, Vec::new())
     } else {
-        let mut built: Vec<DeviceRecipe> = Vec::new();
+        let mut built: Vec<DriverRecipe> = Vec::new();
         for transport in &transports {
             // A transport may amend the driver's dependency set: a dual-bus
             // crate enables only the selected transport's Cargo feature.
@@ -528,10 +628,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
         // driver name at all" for readers that do not pick a transport.
         // Emission reads each recipe's own list, so a project never enables
         // the features of a transport it did not use.
-        for dependency in built
-            .iter()
-            .flat_map(|recipe| recipe.dependencies.iter())
-        {
+        for dependency in built.iter().flat_map(|recipe| recipe.dependencies.iter()) {
             match dependencies
                 .iter_mut()
                 .find(|known| known.package == dependency.package)
@@ -541,10 +638,11 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
                 None => dependencies.push(dependency.clone()),
             }
         }
-        let first = built
-            .first()
-            .cloned()
-            .expect("a multi-transport driver declares at least two transports");
+        // Every transport above either pushed a recipe or returned with a
+        // diagnostic already recorded, so `built` is never empty here.
+        let Some(first) = built.first().cloned() else {
+            return;
+        };
         (first, built)
     };
 
@@ -556,26 +654,13 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
         transport.kind = kind.clone();
     }
 
-    // v1 compatibility fields: `package` is the implementation crate, `expose`
-    // the auxiliary ones. The emitter reads `dependencies` first; the pair is
-    // kept so path resolution and lock v1 readers see the same shape.
-    let package = if recipe.feature.is_empty() {
+    // The crate whose type the codegen names, when no bundled feature
+    // implements the driver.
+    let implementation = if recipe.feature.is_empty() {
         implementation_dependency(&recipe, &dependencies)
     } else {
         None
     };
-    let expose: Vec<Expose> = dependencies
-        .iter()
-        .filter(|dependency| {
-            package
-                .as_ref()
-                .is_none_or(|package| package.package != dependency.package)
-        })
-        .map(|dependency| Expose {
-            package: dependency.package.clone(),
-            version: dependency.version.clone(),
-        })
-        .collect();
 
     schema.elements.push(Element {
         tag,
@@ -587,19 +672,22 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
         see_also,
         provides: None,
         recipe: None,
-        device_recipe: Some(recipe),
+        driver: Some(recipe),
+        peripheral: None,
         service_recipe: None,
-        package,
-        expose,
+        implementation,
         dependencies,
-        format: Format::V2,
         source: None,
         span,
     });
 }
 
 /// Parse one `transport` block of a multi-transport `driver`.
-fn parse_transport(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<TransportDecl> {
+fn parse_transport(
+    node: &KdlNode,
+    schema: &Schema,
+    errors: &mut Vec<SchemaError>,
+) -> Option<TransportDecl> {
     let span = node_range(node);
     let mut names = positional_strings(node, errors);
     if names.is_empty() {
@@ -611,11 +699,11 @@ fn parse_transport(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Tran
         return None;
     }
     let (kind, kind_span) = names.remove(0);
-    if !matches!(kind.as_str(), "i2c" | "spi" | "uart" | "rmt" | "none") {
+    if binding_for(schema, &kind).is_none() {
         errors.push(err(
             kind_span,
-            format!("`{kind}` is not a bus kind"),
-            "write `transport \"i2c\"`, `\"spi\"`, `\"uart\"`, `\"rmt\"` or `\"none\"`",
+            format!("`{kind}` is not a bus capability"),
+            "name a peripheral tag, `uart`, `rmt` or `none`",
         ));
         return None;
     }
@@ -629,7 +717,7 @@ fn parse_transport(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Tran
                 if bus.is_some() {
                     errors.push(err(node_range(child), "`bus` given twice", "keep one"));
                 } else {
-                    bus = parse_bus(child, Some(&kind), errors);
+                    bus = parse_bus(child, Some(&kind), schema, errors);
                 }
             }
             "codegen" => {
@@ -691,8 +779,8 @@ fn parse_transport(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Tran
 /// is optional here: which one is required is decided by the bus the spec binds
 /// to, and lowering refuses a missing `address` or `cs` then.
 fn add_union_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
-    match bus.kind.as_str() {
-        "rmt" => {
+    match bus.binding {
+        BusBinding::Rmt => {
             attrs.push(AttrDef {
                 name: "pin".into(),
                 kind: AttrKind::PinOrRef,
@@ -712,7 +800,41 @@ fn add_union_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
                 span: bus.span.clone(),
             });
         }
-        "i2c" => {
+        BusBinding::Pool => {
+            let Some(pool) = &bus.pool else { return };
+            if let Some(pin) = pool.pin.as_deref() {
+                attrs.push(AttrDef {
+                    name: pin.into(),
+                    kind: AttrKind::PinOrRef,
+                    required: false,
+                    default: None,
+                    range: None,
+                    help: Some("The GPIO the pool's slot drives, or a <gpio> reference.".into()),
+                    span: bus.span.clone(),
+                });
+            }
+            attrs.push(AttrDef {
+                name: pool.slot.clone(),
+                kind: AttrKind::U32,
+                required: false,
+                default: None,
+                range: None,
+                help: Some("Slot number; the lowest free one is used when omitted.".into()),
+                span: bus.span.clone(),
+            });
+            for value in &pool.values {
+                attrs.push(AttrDef {
+                    name: value.clone(),
+                    kind: AttrKind::U32,
+                    required: false,
+                    default: Some("0".into()),
+                    range: Some((0, 100)),
+                    help: Some("Value the pool binding records, 0..=100.".into()),
+                    span: bus.span.clone(),
+                });
+            }
+        }
+        BusBinding::Address => {
             if matches!(bus.address, AddressNeed::None) && bus.address_allowed.is_none() {
                 return;
             }
@@ -728,7 +850,7 @@ fn add_union_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
                 span: bus.span.clone(),
             });
         }
-        "spi" => {
+        BusBinding::SpiConfig => {
             attrs.push(AttrDef {
                 name: "cs".into(),
                 kind: AttrKind::PinOrRef,
@@ -808,8 +930,8 @@ fn absorb_dependency(
 }
 
 fn add_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
-    match bus.kind.as_str() {
-        "rmt" => {
+    match bus.binding {
+        BusBinding::Rmt => {
             attrs.push(AttrDef {
                 name: "pin".into(),
                 kind: AttrKind::PinOrRef,
@@ -829,7 +951,41 @@ fn add_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
                 span: bus.span.clone(),
             });
         }
-        "i2c" => {
+        BusBinding::Pool => {
+            let Some(pool) = &bus.pool else { return };
+            if let Some(pin) = pool.pin.as_deref() {
+                attrs.push(AttrDef {
+                    name: pin.into(),
+                    kind: AttrKind::PinOrRef,
+                    required: true,
+                    default: None,
+                    range: None,
+                    help: Some("The GPIO the pool's slot drives, or a <gpio> reference.".into()),
+                    span: bus.span.clone(),
+                });
+            }
+            attrs.push(AttrDef {
+                name: pool.slot.clone(),
+                kind: AttrKind::U32,
+                required: false,
+                default: None,
+                range: None,
+                help: Some("Slot number; the lowest free one is used when omitted.".into()),
+                span: bus.span.clone(),
+            });
+            for value in &pool.values {
+                attrs.push(AttrDef {
+                    name: value.clone(),
+                    kind: AttrKind::U32,
+                    required: false,
+                    default: Some("0".into()),
+                    range: Some((0, 100)),
+                    help: Some("Value the pool binding records, 0..=100.".into()),
+                    span: bus.span.clone(),
+                });
+            }
+        }
+        BusBinding::Address => {
             if matches!(bus.address, AddressNeed::None) && bus.address_allowed.is_none() {
                 return;
             }
@@ -849,7 +1005,7 @@ fn add_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
                 span: bus.span.clone(),
             });
         }
-        "spi" => {
+        BusBinding::SpiConfig => {
             attrs.push(AttrDef {
                 name: "cs".into(),
                 kind: AttrKind::PinOrRef,
@@ -886,9 +1042,9 @@ fn add_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
 
 /// The dependency whose crate the codegen type names.
 fn implementation_dependency(
-    recipe: &DeviceRecipe,
+    recipe: &DriverRecipe,
     dependencies: &[Dependency],
-) -> Option<PackageRef> {
+) -> Option<Dependency> {
     let type_root = recipe.ty.split("::").next().unwrap_or_default().to_string();
     let normalized = |name: &str| name.replace('-', "_");
     let chosen = dependencies
@@ -900,14 +1056,7 @@ fn implementation_dependency(
                 .find(|dependency| dependency.path.is_some() || dependency.git.is_some())
         })
         .or_else(|| dependencies.first())?;
-    Some(PackageRef {
-        package: chosen.package.clone(),
-        version: chosen.version.clone(),
-        path: chosen.path.clone(),
-        git: chosen.git.clone(),
-        rev: chosen.rev.clone(),
-        features: chosen.features.clone(),
-    })
+    Some(chosen.clone())
 }
 
 // ------------------------------------------------------------------- blocks
@@ -954,8 +1103,13 @@ fn parse_dependency(
 
     for child in children(node) {
         match child.name().value() {
-            "version" | "path" | "git" | "rev" | "default_features"
-            | "async_default_features" | "modes_are_exclusive" => {}
+            "version"
+            | "path"
+            | "git"
+            | "rev"
+            | "default_features"
+            | "async_default_features"
+            | "modes_are_exclusive" => {}
             "features" => features.extend(
                 positional_strings(child, errors)
                     .into_iter()
@@ -1042,6 +1196,7 @@ fn child_flag_option(node: &KdlNode, key: &str) -> Option<bool> {
 fn parse_bus(
     node: &KdlNode,
     transport_kind: Option<&str>,
+    schema: &Schema,
     errors: &mut Vec<SchemaError>,
 ) -> Option<BusDecl> {
     let span = node_range(node);
@@ -1065,17 +1220,18 @@ fn parse_bus(
     };
     // `none` is a busless driver: its transport is the pins it claims, so it
     // declares no peripheral and no `bus=` attribute.
-    if !matches!(kind.as_str(), "i2c" | "spi" | "uart" | "rmt" | "none") {
+    let Some(binding) = binding_for(schema, &kind) else {
         errors.push(err(
             kind_span,
-            format!("`{kind}` is not a bus kind"),
-            "write `bus \"i2c\"`, `bus \"spi\"`, `bus \"uart\"`, `bus \"rmt\"` or `bus \"none\"`",
+            format!("`{kind}` is not a bus capability"),
+            "name a peripheral tag, `uart`, `rmt` or `none`",
         ));
         return None;
-    }
+    };
 
     let mut bus = BusDecl {
         kind: kind.clone(),
+        binding,
         address: AddressNeed::None,
         address_default: None,
         address_allowed: None,
@@ -1084,6 +1240,7 @@ fn parse_bus(
         frequency: None,
         cs_polarity: CsPolarity::Low,
         rmt: None,
+        pool: pool_of(schema, &kind),
         rmt_direction_span: None,
         rmt_idle_span: None,
         rmt_carrier_span: None,
@@ -1092,8 +1249,8 @@ fn parse_bus(
     };
 
     for child in children(node) {
-        match (kind.as_str(), child.name().value()) {
-            ("i2c", "address") => {
+        match (bus.binding, child.name().value()) {
+            (BusBinding::Address, "address") => {
                 let fixed = prop(child, "fixed", errors);
                 let default = prop(child, "default", errors);
                 let allowed = prop(child, "allowed", errors);
@@ -1172,7 +1329,7 @@ fn parse_bus(
                     ));
                 }
             }
-            ("spi", "mode") => {
+            (BusBinding::SpiConfig, "mode") => {
                 let value = child
                     .entries()
                     .iter()
@@ -1195,7 +1352,7 @@ fn parse_bus(
                     )),
                 }
             }
-            ("spi", "frequency") => {
+            (BusBinding::SpiConfig, "frequency") => {
                 if let Some((value, _)) = positional_strings(child, errors).into_iter().next() {
                     bus.frequency = Some(value);
                 } else {
@@ -1206,7 +1363,7 @@ fn parse_bus(
                     ));
                 }
             }
-            ("spi", "cs_polarity") => {
+            (BusBinding::SpiConfig, "cs_polarity") => {
                 if let Some((value, at)) = positional_strings(child, errors).into_iter().next() {
                     match value.as_str() {
                         "low" | "active-low" => bus.cs_polarity = CsPolarity::Low,
@@ -1219,7 +1376,7 @@ fn parse_bus(
                     }
                 }
             }
-            ("spi", "cs_via") => {
+            (BusBinding::SpiConfig, "cs_via") => {
                 if let Some((value, at)) = positional_strings(child, errors).into_iter().next()
                     && value != "pin_or_ref"
                 {
@@ -1230,27 +1387,27 @@ fn parse_bus(
                     ));
                 }
             }
-            ("spi", other) => errors.push(err(
+            (BusBinding::SpiConfig, other) => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in `bus \"spi\"`"),
                 "expected mode, frequency, cs_polarity or cs_via",
             )),
-            ("i2c", other) => errors.push(err(
+            (BusBinding::Address, other) => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in `bus \"i2c\"`"),
                 "expected `address`",
             )),
-            ("uart", other) => errors.push(err(
+            (BusBinding::Handle, other) => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in `bus \"uart\"`"),
                 "a uart bus has no bus-level configuration",
             )),
-            ("none", other) => errors.push(err(
+            (BusBinding::Busless, other) => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in `bus \"none\"`"),
                 "a busless driver has no bus-level configuration",
             )),
-            ("rmt", "direction") => {
+            (BusBinding::Rmt, "direction") => {
                 let Some((value, at)) = positional_strings(child, errors).into_iter().next() else {
                     errors.push(err(
                         node_range(child),
@@ -1282,7 +1439,7 @@ fn parse_bus(
                     bus.rmt.get_or_insert_with(RmtBusConfig::default).direction = direction;
                 }
             }
-            ("rmt", "clk_divider") => match child_integer(child) {
+            (BusBinding::Rmt, "clk_divider") => match child_integer(child) {
                 Some(value) if (1..=255).contains(&value) => {
                     bus.rmt
                         .get_or_insert_with(RmtBusConfig::default)
@@ -1299,7 +1456,7 @@ fn parse_bus(
                     "write `clk_divider 1`",
                 )),
             },
-            ("rmt", "idle_level") => {
+            (BusBinding::Rmt, "idle_level") => {
                 let Some((value, at)) = positional_strings(child, errors).into_iter().next() else {
                     errors.push(err(
                         node_range(child),
@@ -1323,7 +1480,7 @@ fn parse_bus(
                 bus.rmt_idle_span = Some(node_range(child));
                 bus.rmt.get_or_insert_with(RmtBusConfig::default).idle_level = level;
             }
-            ("rmt", "carrier_hz") => match child_integer(child) {
+            (BusBinding::Rmt, "carrier_hz") => match child_integer(child) {
                 Some(value) if (1..=u32::MAX as i128).contains(&value) => {
                     bus.rmt_carrier_span = Some(node_range(child));
                     bus.rmt.get_or_insert_with(RmtBusConfig::default).carrier_hz =
@@ -1340,7 +1497,7 @@ fn parse_bus(
                     "write `carrier_hz 38000`",
                 )),
             },
-            ("rmt", "duty") => match child_integer(child) {
+            (BusBinding::Rmt, "duty") => match child_integer(child) {
                 Some(value) if (1..=100).contains(&value) => {
                     bus.rmt_duty_span = Some(node_range(child));
                     bus.rmt.get_or_insert_with(RmtBusConfig::default).duty = value as u8;
@@ -1356,7 +1513,7 @@ fn parse_bus(
                     "write `duty 50`",
                 )),
             },
-            ("rmt", other) => errors.push(err(
+            (BusBinding::Rmt, other) => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in `bus \"rmt\"`"),
                 "expected direction, clk_divider, idle_level, carrier_hz or duty",
@@ -1367,7 +1524,7 @@ fn parse_bus(
 
     bus.spi_config = bus.mode.is_some() || bus.frequency.is_some();
 
-    if kind == "rmt" {
+    if bus.binding == BusBinding::Rmt {
         if bus.rmt_direction_span.is_none() {
             errors.push(err(
                 span.clone(),
@@ -1769,7 +1926,13 @@ fn parse_runtime(
                             ),
                         )),
                         None => {
-                            validate_placeholders(&value, &[], at.clone(), "endpoint", errors);
+                            validate_placeholders::<&str>(
+                                &value,
+                                &[],
+                                at.clone(),
+                                "endpoint",
+                                errors,
+                            );
                             validate_type_in(&value, "endpoint", at, errors);
                             runtime.endpoint = Some(value);
                         }
@@ -2113,7 +2276,7 @@ fn build_recipe(
     dependencies: &[Dependency],
     parts: &[RecipePart],
     errors: &mut Vec<SchemaError>,
-) -> Option<DeviceRecipe> {
+) -> Option<DriverRecipe> {
     if codegen.blocking.is_none() && codegen.asynchronous.is_none() {
         errors.push(err(
             codegen.span.clone(),
@@ -2275,11 +2438,10 @@ fn build_recipe(
         }
     }
 
-    let primary = codegen
-        .blocking
-        .as_ref()
-        .or(codegen.asynchronous.as_ref())
-        .expect("one runtime is present");
+    // `build_recipe` refused a codegen block with no runtime above.
+    let Some(primary) = codegen.blocking.as_ref().or(codegen.asynchronous.as_ref()) else {
+        return None;
+    };
     let (ty, ty_span) = primary.ty.clone()?;
     let (constructor, ctor_span) = primary.constructor.clone()?;
 
@@ -2443,14 +2605,10 @@ fn build_recipe(
             // Two constructors of one driver must take the same things in the
             // same order, constants included: a dual-mode driver whose halves
             // ask for different values is a manifest bug.
-            let async_args: Vec<ArgShape<'_>> = async_args
-                .iter()
-                .filter_map(CtorSpec::shape)
-                .collect();
-            let blocking_args: Vec<ArgShape<'_>> = args
-                .iter()
-                .filter_map(crate::CtorArg::shape)
-                .collect();
+            let async_args: Vec<ArgShape<'_>> =
+                async_args.iter().filter_map(CtorSpec::shape).collect();
+            let blocking_args: Vec<ArgShape<'_>> =
+                args.iter().filter_map(crate::CtorArg::shape).collect();
             if blocking_args != async_args {
                 errors.push(err(
                     runtime.span.clone(),
@@ -2494,13 +2652,15 @@ fn build_recipe(
                 },
             )
         }
-        (None, None) => unreachable!("checked above"),
+        // Refused at the top of `build_recipe`, with a diagnostic.
+        (None, None) => return None,
     };
     async_mode.steps = async_steps;
 
-    Some(DeviceRecipe {
+    Some(DriverRecipe {
         bus: bus.kind.clone(),
-        rmt: bus.rmt,
+        rmt: bus.rmt.clone(),
+        pool: bus.pool.clone(),
         feature: codegen.feature.clone().unwrap_or_default(),
         kind: "device".into(),
         ty,
@@ -2597,7 +2757,8 @@ fn wrapped_argument(argument: &Expr) -> Result<Vec<String>, (String, String)> {
     {
         return Err((
             format!("`{{{unknown}}}` must be an argument of its own"),
-            "only `{bus_device}`, `{spi_device}` and `{address}` may sit inside an expression".into(),
+            "only `{bus_device}`, `{spi_device}` and `{address}` may sit inside an expression"
+                .into(),
         ));
     }
     let buses = holes
@@ -2666,23 +2827,25 @@ fn parse_constructor(
 ) -> Option<ConstructorArgs> {
     // A busless constructor takes no bus and no address: its slots are the
     // declared pins, mapped attributes and fixed expressions.
-    let busless = ctx.bus.kind == "none";
-    let mut allowed: Vec<&str> = if busless {
+    let busless = ctx.bus.binding == BusBinding::Busless;
+    let mut allowed: Vec<String> = if busless {
         Vec::new()
     } else {
-        vec!["bus_device"]
+        vec!["bus_device".to_string()]
     };
-    match ctx.bus.kind.as_str() {
-        "i2c" => allowed.push("address"),
-        "spi" => allowed.extend(["cs_pin", "spi_device"]),
+    match ctx.bus.binding {
+        BusBinding::Address => allowed.push("address".to_string()),
+        BusBinding::SpiConfig => {
+            allowed.extend(["cs_pin".to_string(), "spi_device".to_string()]);
+        }
         _ => {}
     }
-    allowed.extend(ctx.attrs.iter().map(|attr| attr.name.as_str()));
+    allowed.extend(ctx.attrs.iter().map(|attr| attr.name.clone()));
     for pin in ctx.pins {
-        allowed.push(pin.name.as_str());
+        allowed.push(pin.name.clone());
         // `{dc_pin}` is the spelling the phase-8 format uses; `{dc}` is the
         // pin's own name. Both mean the same claimed line.
-        allowed.push(pin_alias(pin.name.as_str()).leak());
+        allowed.push(pin_alias(pin.name.as_str()));
     }
     validate_placeholders(text, &allowed, span.clone(), "constructor", errors);
 
@@ -2772,7 +2935,7 @@ fn parse_constructor(
                 "add an `address` to `bus \"i2c\"` or drop the argument",
             ));
         }
-        if placeholder == "cs_pin" && ctx.bus.kind != "spi" {
+        if placeholder == "cs_pin" && ctx.bus.binding != BusBinding::SpiConfig {
             errors.push(err(
                 span.clone(),
                 "`{cs_pin}` is an SPI chip-select argument",
@@ -2966,9 +3129,9 @@ fn validate_expr(text: &str, span: Range<usize>, errors: &mut Vec<SchemaError>) 
     }
 }
 
-fn validate_placeholders(
+fn validate_placeholders<T: AsRef<str>>(
     text: &str,
-    allowed: &[&str],
+    allowed: &[T],
     span: Range<usize>,
     block: &str,
     errors: &mut Vec<SchemaError>,
@@ -2995,11 +3158,12 @@ fn validate_placeholders(
                     return;
                 };
                 let name = name.trim();
-                if !allowed.contains(&name) {
+                if !allowed.iter().any(|allowed| allowed.as_ref() == name) {
+                    let known: Vec<&str> = allowed.iter().map(AsRef::as_ref).collect();
                     errors.push(err(
                         span.clone(),
                         format!("`{{{name}}}` is not available in `{block}`"),
-                        format!("known placeholders: {}", allowed.join(", ")),
+                        format!("known placeholders: {}", known.join(", ")),
                     ));
                 }
                 rest = after;
@@ -3033,25 +3197,25 @@ fn resolve_pin<'a>(pins: &'a [PinDecl], placeholder: &str) -> Option<&'a str> {
 /// A line the app only writes is an `Output`; a line it reads — an interrupt,
 /// a data-ready flag, an e-paper BUSY — is an `Input` with its pull; a line it
 /// does both on — a one-wire data pin — is a `Bidirectional` (a `Flex` the
-/// runtime type switches). The pin is moved out of the registry the same way in
-/// every case: the resource graph has already claimed it, which is what makes
-/// the `clone_unchecked` sound.
+/// runtime type switches). The pin is a `GPIO<n>` local `Devices::new` took
+/// from `Peripherals` by value: the resource graph has already claimed it, and
+/// the move is what keeps a second owner from existing.
 fn pin_template(direction: PinDirection, level: Level, pull: Pull) -> String {
     match direction {
         PinDirection::Output => format!(
-            "esp_hal::gpio::Output::new(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, esp_hal::gpio::Level::{}, esp_hal::gpio::OutputConfig::default())",
+            "espforge_runtime::output_pin(GPIO{{n}}, espforge_runtime::Level::{})",
             level.word()
         ),
         PinDirection::Input => format!(
-            "esp_hal::gpio::Input::new(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, esp_hal::gpio::InputConfig::default().with_pull(esp_hal::gpio::Pull::{}))",
+            "espforge_runtime::input_pin(GPIO{{n}}, espforge_runtime::Pull::{})",
             pull.word()
         ),
         PinDirection::Bidirectional => format!(
-            "espforge_runtime::Bidirectional::new(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, esp_hal::gpio::Pull::{})",
+            "espforge_runtime::Bidirectional::new(GPIO{{n}}, espforge_runtime::Pull::{})",
             pull.word()
         ),
         PinDirection::OpenDrain => format!(
-            "espforge_runtime::OpenDrainPin::new(unsafe {{ registry.peripherals.GPIO{{n}}.clone_unchecked() }}, esp_hal::gpio::Level::{}, esp_hal::gpio::Pull::{})",
+            "espforge_runtime::OpenDrainPin::new(GPIO{{n}}, espforge_runtime::Level::{}, espforge_runtime::Pull::{})",
             level.word(),
             pull.word()
         ),
@@ -3063,7 +3227,14 @@ mod tests {
     use super::*;
 
     fn load(text: &str) -> Result<Schema, Vec<SchemaError>> {
-        load_all(&[SCHEMA_KDL, SERVICES_SCHEMA_KDL, text])
+        // The catalogue first: a driver's `bus "<kind>"` resolves against
+        // the peripherals a real composition has already read.
+        load_all(&[
+            SCHEMA_KDL,
+            SERVICES_SCHEMA_KDL,
+            PERIPHERALS_SCHEMA_KDL,
+            text,
+        ])
     }
 
     const DRIVER: &str = r##"
@@ -3173,7 +3344,7 @@ driver "rmt_demo" {
     fn an_rmt_bus_keeps_its_direction_and_synthesizes_pin_and_channel() {
         let schema = load(RMT).expect("the RMT driver loads");
         let element = schema.element("rmt_demo").expect("tag");
-        let recipe = element.device_recipe.as_ref().expect("a recipe");
+        let recipe = element.driver.as_ref().expect("a recipe");
         let rmt = recipe.rmt.expect("the bus keeps its RMT settings");
         assert_eq!(rmt.direction, RmtBusDirection::Tx);
         assert_eq!((rmt.clk_divider, rmt.duty), (1, 50));
@@ -3228,8 +3399,11 @@ driver "rmt_demo" {
     fn a_multi_transport_driver_loads_one_recipe_per_kind() {
         let schema = load(MULTI).expect("the driver loads");
         let element = schema.element("dual").expect("tag");
-        let recipe = element.device_recipe.as_ref().expect("a recipe");
-        assert_eq!(recipe.bus, "i2c", "the first transport is the element's own");
+        let recipe = element.driver.as_ref().expect("a recipe");
+        assert_eq!(
+            recipe.bus, "i2c",
+            "the first transport is the element's own"
+        );
         assert_eq!(recipe.transports.len(), 2);
         assert_eq!(recipe.transports[0].bus, "i2c");
         assert_eq!(recipe.transports[1].bus, "spi");
@@ -3348,7 +3522,7 @@ driver "dual" {
     fn a_busless_driver_loads_without_a_bus_attribute() {
         let schema = load(BUSLESS).expect("the driver loads");
         let element = schema.element("hx711").expect("tag");
-        let recipe = element.device_recipe.as_ref().expect("a recipe");
+        let recipe = element.driver.as_ref().expect("a recipe");
         assert_eq!(recipe.bus, "none");
         assert_eq!(recipe.new, "loadcell::hx711::HX711::new");
         assert_eq!(recipe.args.len(), 3, "two pins and the delay map");
@@ -3383,7 +3557,7 @@ driver "dual" {
         let recipe = schema
             .element("hx711")
             .expect("tag")
-            .device_recipe
+            .driver
             .clone()
             .expect("a recipe");
         let drains: Vec<_> = recipe
@@ -3403,10 +3577,7 @@ driver "dual" {
             "HX711::new({bus_device}, {sck}, {dout}, {delay})",
         );
         let errors = load(&text).unwrap_err();
-        assert!(
-            format!("{errors:?}").contains("bus_device"),
-            "{errors:?}"
-        );
+        assert!(format!("{errors:?}").contains("bus_device"), "{errors:?}");
     }
 
     #[test]
@@ -3429,9 +3600,8 @@ driver "dual" {
     fn a_v2_driver_loads_into_the_device_model() {
         let schema = load(DRIVER).expect("the driver loads");
         let element = schema.element("demo").expect("tag");
-        assert_eq!(element.format, Format::V2);
         assert_eq!(element.section, "devices");
-        let recipe = element.device_recipe.as_ref().unwrap();
+        let recipe = element.driver.as_ref().unwrap();
         assert_eq!(recipe.bus, "i2c");
         assert_eq!(recipe.feature, "demo");
         assert_eq!(recipe.address, AddressNeed::Any);
@@ -3505,7 +3675,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(
@@ -3555,7 +3725,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert!(!recipe.fallible);
@@ -3592,7 +3762,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(recipe.args[0], crate::CtorArg::Bus);
@@ -3618,7 +3788,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(recipe.new, "demo::Demo::new");
@@ -3662,7 +3832,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(recipe.new, "demo::Demo::new");
@@ -3690,7 +3860,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(recipe.args[0], crate::CtorArg::Bus);
@@ -3715,7 +3885,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert!(
@@ -3770,7 +3940,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(
@@ -3863,7 +4033,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(recipe.steps.len(), 1);
@@ -3893,7 +4063,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(recipe.steps.len(), 1);
@@ -3911,8 +4081,10 @@ driver "dual" {
         );
         let errors = load(&bad).unwrap_err();
         assert!(
-            errors.iter().any(|error| error.message
-                == "`{init}` in a `then` step is not a constructor argument"),
+            errors
+                .iter()
+                .any(|error| error.message
+                    == "`{init}` in a `then` step is not a constructor argument"),
             "{errors:?}"
         );
     }
@@ -3962,7 +4134,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert!(recipe.steps.is_empty());
@@ -3980,8 +4152,7 @@ driver "dual" {
         );
         let errors = load(&dual).unwrap_err();
         assert!(
-            errors.iter().any(|error| error
-                .message
+            errors.iter().any(|error| error.message
                 == "the async constructor of `demo` takes different arguments"),
             "{errors:?}"
         );
@@ -4019,7 +4190,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert!(!recipe.args.contains(&crate::CtorArg::Address));
@@ -4035,8 +4206,7 @@ driver "dual" {
         );
         let errors = load(&bad).unwrap_err();
         assert!(
-            errors.iter().any(|error| error
-                .message
+            errors.iter().any(|error| error.message
                 == "`demo` declares an address but its constructor does not take it"),
             "{errors:?}"
         );
@@ -4048,7 +4218,7 @@ driver "dual" {
         let recipe = schema
             .element("demo")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert!(recipe.fallible);
@@ -4125,7 +4295,7 @@ driver "pinned" {
 }
 "##;
 
-    fn arg<'a>(recipe: &'a DeviceRecipe, name: &str) -> &'a DeviceArg {
+    fn arg<'a>(recipe: &'a DriverRecipe, name: &str) -> &'a DeviceArg {
         recipe
             .args
             .iter()
@@ -4140,16 +4310,19 @@ driver "pinned" {
         let recipe = schema
             .element("pinned")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
 
         let ready = arg(recipe, "ready");
         assert!(matches!(ready.direction, PinDirection::Input));
         let template = ready.pin.as_deref().expect("a pin slot");
-        assert!(template.contains("esp_hal::gpio::Input::new"), "{template}");
         assert!(
-            template.contains("InputConfig::default().with_pull(esp_hal::gpio::Pull::Up)"),
+            template.contains("espforge_runtime::input_pin"),
+            "{template}"
+        );
+        assert!(
+            template.contains("espforge_runtime::Pull::Up"),
             "{template}"
         );
 
@@ -4160,7 +4333,7 @@ driver "pinned" {
             dc.pin
                 .as_deref()
                 .unwrap()
-                .contains("esp_hal::gpio::Level::Low")
+                .contains("espforge_runtime::Level::Low")
         );
     }
 
@@ -4179,7 +4352,7 @@ driver "pinned" {
         let recipe = schema
             .element("pinned")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
 
@@ -4190,7 +4363,10 @@ driver "pinned" {
             template.contains("espforge_runtime::Bidirectional::new"),
             "{template}"
         );
-        assert!(template.contains("esp_hal::gpio::Pull::Up"), "{template}");
+        assert!(
+            template.contains("espforge_runtime::Pull::Up"),
+            "{template}"
+        );
         assert!(!template.contains("Level::"), "{template}");
     }
 
@@ -4320,7 +4496,7 @@ driver "panel" {
         let recipe = schema
             .element("panel")
             .expect("tag")
-            .device_recipe
+            .driver
             .as_ref()
             .unwrap();
         assert_eq!(recipe.parts.len(), 1);
@@ -4350,9 +4526,9 @@ driver "panel" {
             schema
                 .elements
                 .iter()
-                .filter(|element| element.device_recipe.is_some())
+                .filter(|element| element.driver.is_some())
                 .all(|element| element.tag == "panel"
-                    || element.device_recipe.as_ref().unwrap().parts.is_empty())
+                    || element.driver.as_ref().unwrap().parts.is_empty())
         );
     }
 

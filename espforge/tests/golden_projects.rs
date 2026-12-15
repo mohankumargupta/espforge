@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use espforge_core::answers::Overrides;
 use espforge_core::project::generate_with;
 use espforge_core::source::resolve_source;
-use espforge_elements::Runtime;
+use espforge_ir::model::Runtime;
 
 struct Cell {
     category: String,
@@ -301,10 +301,7 @@ fn every_declared_cell_is_byte_identical_to_its_golden() {
             .iter()
             .filter(|path| {
                 !BASE_FILES.contains(&path.as_str())
-                    && !matches!(
-                        path.as_str(),
-                        "chip.json" | "chip.wasm" | "partitions.csv"
-                    )
+                    && !matches!(path.as_str(), "chip.json" | "chip.wasm" | "partitions.csv")
             })
             .collect();
         assert!(

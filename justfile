@@ -42,7 +42,7 @@ list-examples:
         | sort
 
 # Bump the workspace version: rewrites the root Cargo.toml (the
-# #[workspace.package] version and the nine `[workspace.dependencies]` pins) and
+# #[workspace.package] version and the ten `[workspace.dependencies]` pins) and
 # refreshes Cargo.lock. No member manifest carries a version of its own.
 bump version:
     @echo "==> [bump] {{ version }}"
@@ -69,3 +69,68 @@ cratesio:
 test-compile-fail:
     @echo "==> [compile-fail] Mutating and compiling the two guard cases..."
     cargo test -p espforge --test compile_fail -- --ignored
+
+# Fast local gate: formatting plus the host crates that carry the logic.
+# Warnings are not denied here yet: the baseline is 68, and the ones that must
+# never ship (`dbg!/todo!/unimplemented`, unused imports) are denied in
+# `[workspace.lints]` instead of by a `-D warnings` that would fail on style.
+check-fast:
+    @echo "==> [check-fast] fmt + clippy on the parsing crates"
+    cargo fmt --all -- --check
+    cargo clippy -q -p espf -p espforge-schema -p espforge-elements --all-targets
+
+# The two cores the examples target: catches a `cfg` that only exists on riscv.
+check-target:
+    @echo "==> [check-target] check runtime and drivers on riscv32"
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imc-unknown-none-elf
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imac-unknown-none-elf
+
+# Mutation testing (weekly, opt-in: needs `cargo install cargo-mutants`).
+mutants:
+    @command -v cargo-mutants >/dev/null || { echo "==> [mutants] cargo-mutants is not installed: cargo install cargo-mutants"; exit 1; }
+    @echo "==> [mutants] espf, espforge-schema, espforge-elements, espforge-core"
+    cargo mutants -p espf -p espforge-schema -p espforge-elements -p espforge-core
+
+# The manual CI workflow's steps, run locally. Safe by construction: AGENTS.md
+# forbids editing .github/workflows, so this recipe is the per-change gate and
+# the workflow stays the release-day one.
+check-full: check-fast check-target
+    @echo "==> [check-full] workspace tests + golden compile"
+    cargo test --workspace
+    cargo test -p espforge --test golden_projects -- --ignored
+
+# Regenerate the golden trees from the generator, then review every line that
+# moved (the plan's §5.1 rule: a phase ships its golden diff, explainable line by
+# line):
+#   just goldens
+#   git diff --stat -- espforge/tests/golden
+# `UPDATE_GOLDENS` is a plain env var: the byte compare is skipped and the trees
+# are rewritten in place.
+goldens:
+    @echo "==> [goldens] rewriting espforge/tests/golden from the generator"
+    UPDATE_GOLDENS=1 cargo test -p espforge --test golden_projects
+
+# Every gate CI can run, in the order CI runs them. `cargo test --workspace`
+# already covers `boundaries` and the byte-compare half of the goldens; the
+# dedicated invocations below are the ratchets and the generated-project build.
+gates: check-fast check-target
+    @echo "==> [gates] host suite"
+    cargo test --workspace
+    cargo test -p espforge --test panic_budget
+    cargo test -p espforge --test emit_invariants
+    cargo test -p espforge --test golden_projects -- --ignored
+
+# Gates CI cannot run: negative/archetype compiles plus the manual Xtensa check
+# (`.github/workflows` targets riscv32 only). Run at every phase close.
+gates-slow: gates
+    @echo "==> [gates-slow] negative and archetype compiles"
+    cargo test -p espforge --test compile_fail -- --ignored
+    cargo test -p espforge --test generated_projects_compile -- --ignored
+    @echo "then: check one esp32s3 generated project by hand (gate 9)"
+
+# Install the pre-push hook that runs `check-full`.
+install-hooks:
+    @mkdir -p .git/hooks
+    @printf '#!/bin/sh\nexec just check-full\n' > .git/hooks/pre-push
+    @chmod +x .git/hooks/pre-push
+    @echo "==> installed .git/hooks/pre-push -> just check-full"

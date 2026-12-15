@@ -1,16 +1,7 @@
 #![allow(dead_code, unused_variables)]
-/// Raw ESP32 peripherals, moved out of `esp_hal::peripherals::Peripherals` once at init.
-pub struct PeripheralRegistry {
-    pub peripherals: esp_hal::peripherals::Peripherals,
-}
-impl PeripheralRegistry {
-    pub fn new(peripherals: esp_hal::peripherals::Peripherals) -> Self {
-        Self { peripherals }
-    }
-}
 /// Constructed devices.
 pub struct Devices {
-    pub uart1: espforge_runtime::UartDevice<esp_hal::Blocking>,
+    pub uart1: espforge_runtime::UartDevice<espforge_runtime::Blocking>,
 }
 impl Devices {
     /// Build every declared device.
@@ -18,19 +9,22 @@ impl Devices {
     /// Fallible: a part that does not answer is a named
     /// `DeviceError`, not a panic. The boot site decides whether
     /// to stop there.
+    #[allow(non_snake_case)]
     pub fn new(
-        registry: &mut PeripheralRegistry,
+        GPIO5: esp_hal::peripherals::GPIO5<'static>,
+        GPIO6: esp_hal::peripherals::GPIO6<'static>,
+        UART1: esp_hal::peripherals::UART1<'static>,
     ) -> Result<Self, espforge_runtime::DeviceError> {
         Ok(Self {
             uart1: espforge_runtime::UartDevice::build(
-                    unsafe { registry.peripherals.UART1.clone_unchecked() },
-                    unsafe { registry.peripherals.GPIO6.clone_unchecked() },
-                    unsafe { registry.peripherals.GPIO5.clone_unchecked() },
+                    UART1,
+                    GPIO6,
+                    GPIO5,
                     espforge_runtime::UartConfig {
                         baudrate: 9600,
-                        data_bits: esp_hal::uart::DataBits::_8,
-                        parity: esp_hal::uart::Parity::None,
-                        stop_bits: esp_hal::uart::StopBits::_1,
+                        data_bits: espforge_runtime::DataBits::_8,
+                        parity: espforge_runtime::Parity::None,
+                        stop_bits: espforge_runtime::StopBits::_1,
                     },
                 )
                 .expect("UART configuration failed"),

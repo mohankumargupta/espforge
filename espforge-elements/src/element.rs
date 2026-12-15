@@ -2,8 +2,9 @@
 //!
 //! An [`Element`] owns one schema tag. It reads that tag's generated
 //! [`Attrs`](crate::generated), reports problems through [`LowerCx`], and
-//! pushes a [`Device`] whose [`Lowered`] implementation emits its own Rust
-//! through [`EmitCx`]. Nothing here knows the name of a single element.
+//! pushes a [`Device`] the emitter walks. This crate owns the IR, not the
+//! Rust text: [`Lowered`] only names an element and answers overlay tokens.
+//! Nothing here knows the name of a single element.
 //!
 //! Diagnostics are collected, not returned at the first one, like the core
 //! reader: [`LowerCx::report`] pushes and returns the [`Reported`] marker an
@@ -15,41 +16,14 @@ use espf::context::ParsedNode;
 use espforge_diagnostics::codes;
 use espforge_diagnostics::{DiagCode, Diagnostic};
 use espforge_schema::Schema;
-use proc_macro2::TokenStream;
-use quote::format_ident;
 
-use crate::model::{
-    Board, Bus, BusId, ClaimedPin, Conflict, ConflictKind, Device, GpioDecl, Ident, Meta, Owner,
-    PeripheralRefusal, Pin, PinUse, ResourceGraph, Service,
+use espforge_ir::model::{
+    Board, BusId, ClaimedPin, Conflict, ConflictKind, Device, GpioDecl, Ident, LoweredBoard, Meta,
+    Owner, PeripheralRefusal, Pin, PinUse, ReserveDecl, Resource, ResourceGraph, Service,
 };
 
-/// The names the generated code already binds, so an id that matches one of
-/// them would produce a `rustc` error in `main.rs`/`lib.rs` instead of a
-/// located diagnostic.
-///
-/// The list is the contract between this check and the emitter: a new local in
-/// `main()` or a new `Context` field must be added here, and a test in
-/// `espforge-emit` fails until it is.
-pub const RESERVED_IDENTS: &[&str] = &[
-    // `main()` locals and `Context` fields.
-    "registry",
-    "peripherals",
-    "logger",
-    "delay",
-    "ctx",
-    "devices",
-    "services",
-    "spawner",
-    // The `Context` field of a project with `<ota />`.
-    "ota",
-    // Crate items and the `app.rs` contract.
-    "app",
-    "main",
-    "setup",
-    "forever",
-    "Context",
-    "CTX",
-];
+/// The names the generated code already binds: the list lives in
+/// `espforge-ir`, because emission is its other reader.
 
 /// Which `# section` an element was lowered from.
 ///
@@ -108,19 +82,44 @@ pub trait Element: Sync {
     /// Read `node` and record what it lowers to in `cx`. A failure has
     /// already been pushed into `cx` and is reported through [`Reported`].
     ///
-    /// `'s` is the schema lifetime: the element looks its own definition up in
-    /// the context, which is why the context's schema must outlive the call.
-    fn lower<'s>(&self, node: &ParsedNode<'_>, cx: &mut LowerCx<'s>) -> Result<(), Reported>;
+    /// `definition` is this tag's schema block, passed in by the dispatcher.
+    /// An element never looks itself up, so a tag cannot be lowered against a
+    /// definition the dispatcher did not choose, and the "not in the session
+    /// schema" branch has nothing left to report.
+    fn lower<'s>(
+        &self,
+        node: &ParsedNode<'_>,
+        definition: &'s espforge_schema::Element,
+        cx: &mut LowerCx<'s>,
+    ) -> Result<(), Reported>;
 }
 
-/// A lowered element: it can name itself, emit its Rust, and answer the
-/// overlay's `{{ <id>.<attr> }}` tokens.
+/// A registered element is a `&'static dyn Element`; a session's one table
+/// owns `Box<dyn Element>`, so a reference forwards to the element behind it.
+impl Element for &'static dyn Element {
+    fn tag(&self) -> &str {
+        (**self).tag()
+    }
+
+    fn lower<'s>(
+        &self,
+        node: &ParsedNode<'_>,
+        definition: &'s espforge_schema::Element,
+        cx: &mut LowerCx<'s>,
+    ) -> Result<(), Reported> {
+        (**self).lower(node, definition, cx)
+    }
+}
+
+/// A lowered element: it can name itself and answer the overlay's
+/// `{{ <id>.<attr> }}` tokens.
+///
+/// Emission is not part of this trait: `espforge-emit` walks [`Device`] and
+/// [`Service`] and builds the Rust there, so this crate never holds a token
+/// stream.
 pub trait Lowered {
     /// The element's id.
     fn id(&self) -> &Ident;
-
-    /// Add this element's `Devices` or `Services` field and initialiser to `cx`.
-    fn emit(&self, board: &Board, cx: &mut EmitCx);
 
     /// The value of `{{ <id>.<attr> }}` in an example overlay, if this
     /// element can answer `attr`.
@@ -140,7 +139,10 @@ pub struct Reported;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PinRefusal {
     /// Another element owns the pin, or owns it for the opposite direction.
-    Conflict(Conflict),
+    ///
+    /// Boxed: a `Conflict` carries two claims, and a `Result` that holds one
+    /// by value is larger than `clippy::result_large_err` allows.
+    Conflict(Box<Conflict>),
     /// The chip cannot do this on that pin. The diagnostic is already pushed.
     Capability,
 }
@@ -185,7 +187,28 @@ pub struct LowerCx<'s> {
     /// The chip and runtime the board is built for. A few element rules need
     /// them (a chip without a radio, a service under the blocking runtime).
     chip: String,
-    runtime: crate::model::Runtime,
+    runtime: espforge_ir::model::Runtime,
+}
+
+/// Everything one element changed, taken immediately before its `lower` call.
+///
+/// One element is one transaction: when it reports, [`LowerCx::rollback`]
+/// undoes the claim journal, the ids it accepted, the gpios it declared, the
+/// warnings it pushed, the providers it named and the radios it bound. Without
+/// the whole snapshot, a refused element left a stray id, a warning for a
+/// device that does not exist, or a station bound to a radio nobody built.
+#[derive(Debug, Clone)]
+pub struct Checkpoint {
+    /// Index into the claim journal ([`ResourceGraph::checkpoint`]).
+    undo: usize,
+    idents: usize,
+    gpios: usize,
+    devices: usize,
+    services: usize,
+    warnings: usize,
+    providers: usize,
+    /// Restored, not truncated: `set_radio_station` rewrites an entry in place.
+    radios: Vec<(String, Option<String>)>,
 }
 
 impl Default for LowerCx<'static> {
@@ -217,7 +240,7 @@ impl<'s> LowerCx<'s> {
             idents: Vec::new(),
             providers: Vec::new(),
             chip: String::new(),
-            runtime: crate::model::Runtime::Blocking,
+            runtime: espforge_ir::model::Runtime::Blocking,
         }
     }
 
@@ -233,7 +256,7 @@ impl<'s> LowerCx<'s> {
     }
 
     /// The async model the board is built for.
-    pub fn runtime(&self) -> crate::model::Runtime {
+    pub fn runtime(&self) -> espforge_ir::model::Runtime {
         self.runtime
     }
 
@@ -253,6 +276,22 @@ impl<'s> LowerCx<'s> {
         self.errors
             .push(Diagnostic::error(code, span, message, label));
         Reported
+    }
+
+    /// Record one internal bug (`E1301`): the catalogue and the lowering
+    /// disagree about something an element relies on.
+    ///
+    /// The element skips what it cannot express and returns, so the run still
+    /// reaches every other element and reports all the bugs at once. This is
+    /// the panic-free replacement for an `expect` on a value the constructors
+    /// "always" declare.
+    pub fn internal(&mut self, span: Range<usize>, what: impl Into<String>) -> Reported {
+        self.report(
+            codes::INTERNAL,
+            span,
+            format!("espforge bug: {}", what.into()),
+            "this is an espforge bug; please report it with the project that triggered it",
+        )
     }
 
     /// Record a warning. It does not stop lowering and does not make the
@@ -322,15 +361,15 @@ impl<'s> LowerCx<'s> {
     }
 
     /// Append a bus and return its id.
-    pub fn add_bus(&mut self, bus: Bus) -> BusId {
-        self.resources.add_bus(bus)
+    pub fn add_bus(&mut self, resource: Resource) -> BusId {
+        self.resources.add_bus(resource)
     }
 
-    pub fn bus(&self, id: BusId) -> Option<&Bus> {
+    pub fn bus(&self, id: BusId) -> Option<&Resource> {
         self.resources.bus(id)
     }
 
-    pub fn bus_mut(&mut self, id: BusId) -> Option<&mut Bus> {
+    pub fn bus_mut(&mut self, id: BusId) -> Option<&mut Resource> {
         self.resources.bus_mut(id)
     }
 
@@ -338,8 +377,18 @@ impl<'s> LowerCx<'s> {
         self.resources.bus_by_name(name)
     }
 
-    pub fn buses(&self) -> &[Bus] {
+    pub fn buses(&self) -> &[Resource] {
         self.resources.buses()
+    }
+
+    /// Record a lowered `<reserve>`.
+    pub fn add_reserve(&mut self, reserve: ReserveDecl) {
+        self.resources.add_reserve(reserve);
+    }
+
+    /// Every lowered `<reserve>`, in source order.
+    pub fn reserves(&self) -> &[ReserveDecl] {
+        self.resources.reserves()
     }
 
     /// Whether a physical peripheral name is already claimed.
@@ -376,8 +425,8 @@ impl<'s> LowerCx<'s> {
                 "peripheral clash",
                 format!(
                     "{} and {} both use {}",
-                    element_name(&clash.existing.owner),
-                    element_name(&clash.incoming.owner),
+                    element_name(&clash.existing.owner, false),
+                    element_name(&clash.incoming.owner, false),
                     clash.peripheral
                 ),
             ),
@@ -387,7 +436,7 @@ impl<'s> LowerCx<'s> {
                 format!("{} is held by {}", clash.peripheral, clash.held.holder),
                 format!(
                     "{} cannot use it; {}",
-                    element_name(&clash.owner),
+                    element_name(&clash.owner, false),
                     clash.held.remedy
                 ),
             ),
@@ -409,15 +458,45 @@ impl<'s> LowerCx<'s> {
         !self.errors.is_empty()
     }
 
-    /// Index into the claim journal, taken immediately before one element's
-    /// lowering call. See [`ResourceGraph::checkpoint`].
-    pub fn checkpoint(&self) -> usize {
-        self.resources.checkpoint()
+    /// The mode one bus is driven in, by the same rule the finished board uses
+    /// ([`Board::bus_mode`]), so a lowering check sees what emission will.
+    pub fn bus_mode(&self, bus: BusId) -> espforge_ir::model::BusMode {
+        self.bus_mode_state(bus).resolve(self.runtime)
     }
 
-    /// Undo every claim made since `checkpoint`, newest first.
-    pub fn rollback(&mut self, checkpoint: usize) {
-        self.resources.rollback(checkpoint);
+    /// What the drivers bound to one bus say about its mode. The lowering
+    /// checks read this instead of walking the device list again.
+    pub fn bus_mode_state(&self, bus: BusId) -> espforge_ir::model::BusModeState {
+        espforge_ir::model::bus_mode_state(&self.devices, bus)
+    }
+
+    /// Snapshot the whole context, taken immediately before one element's
+    /// lowering call. See [`ResourceGraph::checkpoint`].
+    pub fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            undo: self.resources.checkpoint(),
+            idents: self.idents.len(),
+            gpios: self.gpios.len(),
+            devices: self.devices.len(),
+            services: self.services.len(),
+            warnings: self.warnings.len(),
+            providers: self.providers.len(),
+            radios: self.radios.clone(),
+        }
+    }
+
+    /// Undo everything recorded since `checkpoint`: every claim, newest first,
+    /// and every id, gpio, device, service, warning, provider and radio.
+    /// Errors stay: they are why the element was rolled back.
+    pub fn rollback(&mut self, checkpoint: Checkpoint) {
+        self.resources.rollback(checkpoint.undo);
+        self.idents.truncate(checkpoint.idents);
+        self.gpios.truncate(checkpoint.gpios);
+        self.devices.truncate(checkpoint.devices);
+        self.services.truncate(checkpoint.services);
+        self.warnings.truncate(checkpoint.warnings);
+        self.providers.truncate(checkpoint.providers);
+        self.radios = checkpoint.radios;
     }
 
     /// Claim `pin` for `owner`, after the chip's own pin rules.
@@ -437,7 +516,7 @@ impl<'s> LowerCx<'s> {
         }
         self.resources
             .claim(pin, owner, span, need)
-            .map_err(PinRefusal::Conflict)
+            .map_err(|conflict| PinRefusal::Conflict(Box::new(conflict)))
     }
 
     /// Apply the chip's pin table to one claim, reporting what it forbids.
@@ -446,7 +525,7 @@ impl<'s> LowerCx<'s> {
     /// records anything, so a refused pin is never left claimed and there is
     /// nothing for the element's rollback to undo.
     fn check_pin_caps(&mut self, pin: Pin, span: &Range<usize>, need: PinUse) -> bool {
-        let Some(caps) = crate::pin_caps::caps(&self.chip) else {
+        let Some(caps) = espforge_schema::chips::caps(&self.chip) else {
             self.report(
                 codes::PIN_CAPS_MISSING,
                 span.clone(),
@@ -528,7 +607,7 @@ impl<'s> LowerCx<'s> {
     pub fn ident(&self, node: &ParsedNode<'_>) -> Ident {
         let span = node
             .get_attr_spanned("id")
-            .map(|attr| attr.val_offset..attr.val_offset + attr.val.len())
+            .map(|attr| attr.val_span.clone())
             .unwrap_or(node.offset..node.offset);
         Ident::new(node.id.as_ref(), span)
     }
@@ -536,7 +615,7 @@ impl<'s> LowerCx<'s> {
     /// [`Self::ident`], or one diagnostic when the id names something the
     /// generated code already binds.
     ///
-    /// Three spellings are refused: a name from [`RESERVED_IDENTS`], a leading
+    /// Three spellings are refused: a name from [`espforge_ir::RESERVED_IDENTS`], a leading
     /// `__` (the prefix the generated storage statics use), and a Rust 2024
     /// keyword. The diagnostic points at the id value, not the node, so the fix
     /// is a rename of exactly that text. An id that is not an identifier at all
@@ -549,7 +628,7 @@ impl<'s> LowerCx<'s> {
     ) -> Result<Ident, Reported> {
         let id = self.ident(node);
         let name = id.rust_name();
-        let problem = if RESERVED_IDENTS.contains(&name.as_str()) {
+        let problem = if espforge_ir::RESERVED_IDENTS.contains(&name.as_str()) {
             Some(format!(
                 "`{name}` is a name the generated code binds; rename the id"
             ))
@@ -558,7 +637,7 @@ impl<'s> LowerCx<'s> {
                 "ids starting with `__` are reserved for the generated storage; rename the id"
                     .to_string(),
             )
-        } else if is_rust_ident(&name) && syn::parse_str::<syn::Ident>(&name).is_err() {
+        } else if is_rust_ident(&name) && crate::keywords::is_rust_keyword(&name) {
             Some(format!("`{name}` is a Rust keyword; rename the id"))
         } else {
             None
@@ -627,210 +706,19 @@ impl<'s> LowerCx<'s> {
 
     /// Finish lowering. Every collected problem is returned together; a board
     /// is only built when there are none.
-    pub fn into_board(self, meta: Meta) -> Result<Board, Vec<Diagnostic>> {
+    pub fn into_board(self, meta: Meta) -> Result<LoweredBoard, Vec<Diagnostic>> {
         if self.errors.is_empty() {
-            Ok(Board {
-                meta,
-                resources: self.resources.seal(),
-                devices: self.devices,
-                services: self.services,
+            Ok(LoweredBoard {
+                board: Board {
+                    meta,
+                    resources: self.resources.seal(),
+                    devices: self.devices,
+                    services: self.services,
+                },
                 warnings: self.warnings,
             })
         } else {
             Err(self.errors)
-        }
-    }
-}
-
-/// The locals a `Lowered::emit` startup statement may name in `main()`.
-///
-/// Typed rather than a documented sentence: a typo in a startup statement is
-/// then a compile error in the emitter, not a test failure someone may forget
-/// to run.
-#[derive(Debug, Clone)]
-pub struct MainCtx {
-    pub registry: proc_macro2::Ident,
-    pub spawner: proc_macro2::Ident,
-    pub services: proc_macro2::Ident,
-}
-
-impl MainCtx {
-    /// The `main()` locals this context names, as written.
-    ///
-    /// The emitter's drift test checks each one against [`RESERVED_IDENTS`]: a
-    /// new local that is not reserved there lets a user id collide with it.
-    pub fn names(&self) -> [String; 3] {
-        [
-            self.registry.to_string(),
-            self.spawner.to_string(),
-            self.services.to_string(),
-        ]
-    }
-}
-
-impl Default for MainCtx {
-    fn default() -> Self {
-        Self {
-            registry: format_ident!("registry"),
-            spawner: format_ident!("spawner"),
-            services: format_ident!("services"),
-        }
-    }
-}
-
-/// The emission context: a plain collector with no knowledge of any element.
-#[derive(Debug, Default)]
-pub struct EmitCx {
-    module_items: Vec<TokenStream>,
-    once: std::collections::BTreeSet<String>,
-    device_fields: Vec<TokenStream>,
-    device_inits: Vec<TokenStream>,
-    service_fields: Vec<TokenStream>,
-    service_inits: Vec<TokenStream>,
-    /// Statements `Services::new` runs before `Self { .. }`, in board order:
-    /// a provider's local (`let home = …;`) so its clients can call
-    /// `home.stack()` without an intermediate provider field.
-    service_prelude: Vec<TokenStream>,
-    startup: Vec<TokenStream>,
-    /// Statements `Devices::new` runs before `Self { .. }`.
-    device_prelude: Vec<TokenStream>,
-    main: MainCtx,
-}
-
-/// What an [`EmitCx`] collected, in board order.
-pub struct EmitParts {
-    /// Module-scope items the elements own (the generated `static` storage), in
-    /// board order. They outlive `Devices::new`, so they cannot live in it.
-    pub module_items: Vec<TokenStream>,
-    /// One field of the generated `Devices` struct.
-    pub device_fields: Vec<TokenStream>,
-    /// One initialiser inside `Devices::new`.
-    pub device_inits: Vec<TokenStream>,
-    /// One field of the generated `Services` struct.
-    pub service_fields: Vec<TokenStream>,
-    /// One initialiser inside `Services::new`.
-    pub service_inits: Vec<TokenStream>,
-    /// Statements `Services::new` runs before `Self { .. }`, in board order.
-    pub service_prelude: Vec<TokenStream>,
-    /// Statements for `main()` after the scheduler starts, in first-use order.
-    pub startup: Vec<TokenStream>,
-    /// Statements `Devices::new` runs before `Self { .. }`, in board order:
-    /// a device's bus is built here, inside `Devices::new`.
-    pub device_prelude: Vec<TokenStream>,
-}
-
-impl EmitCx {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// The same, with the `main()` locals handed in.
-    pub fn with_main(main: MainCtx) -> Self {
-        Self {
-            main,
-            ..Self::default()
-        }
-    }
-
-    /// One statement `Devices::new` runs before `Self { .. }`.
-    pub fn device_prelude(&mut self, statement: TokenStream) {
-        self.device_prelude.push(statement);
-    }
-
-    /// A statement `Devices::new` runs before `Self { .. }`, emitted once per
-    /// key. Returns whether this call inserted it.
-    ///
-    /// The bus builder is the caller: two devices on one bus share one `let`,
-    /// and a bus with no device is never built.
-    pub fn device_once(&mut self, key: &str, statement: TokenStream) -> bool {
-        if self.first(key) {
-            self.device_prelude.push(statement);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// The locals a startup statement names.
-    pub fn main(&self) -> &MainCtx {
-        &self.main
-    }
-
-    /// One field of the generated `Devices` struct.
-    pub fn device_field(&mut self, field: TokenStream) {
-        self.device_fields.push(field);
-    }
-
-    /// One initialiser inside `Devices::new`.
-    pub fn device_init(&mut self, init: TokenStream) {
-        self.device_inits.push(init);
-    }
-
-    /// One field of the generated `Services` struct.
-    pub fn service_field(&mut self, field: TokenStream) {
-        self.service_fields.push(field);
-    }
-
-    /// One initialiser inside `Services::new`.
-    pub fn service_init(&mut self, init: TokenStream) {
-        self.service_inits.push(init);
-    }
-
-    /// One statement `Services::new` runs before `Self { .. }`.
-    pub fn service_prelude(&mut self, statement: TokenStream) {
-        self.service_prelude.push(statement);
-    }
-
-    /// A statement for `main()` after the scheduler starts, in first-use order.
-    pub fn startup(&mut self, statement: TokenStream) {
-        self.startup.push(statement);
-    }
-
-    /// One field of the generated `Devices` struct.
-    ///
-    /// A bus handle, an addressed endpoint and a driver are all constructed
-    /// devices.
-    pub fn field(&mut self, field: TokenStream) {
-        self.device_fields.push(field);
-    }
-
-    /// One initialiser inside `Devices::new`.
-    pub fn init(&mut self, init: TokenStream) {
-        self.device_inits.push(init);
-    }
-
-    /// A module-scope item: generated storage statics, which must outlive the
-    /// constructor that fills them.
-    pub fn module_item(&mut self, item: TokenStream) {
-        self.module_items.push(item);
-    }
-
-    /// A statement that must appear before `Self { .. }`, emitted at most once
-    /// per key, in first-use order. Returns whether this call inserted it.
-    ///
-    /// The SPI prelude is the caller: two devices on one bus must not build
-    /// the bus twice, and a bus with no device must not be built at all.
-    pub fn once(&mut self, key: &str, statement: TokenStream) -> bool {
-        self.device_once(key, statement)
-    }
-
-    /// Mark `key` as seen, and report whether this is the first time. Unlike
-    /// [`Self::once`] it prints nothing, so a consumed bus can own the
-    /// statement itself and still keep its module items unique.
-    pub fn first(&mut self, key: &str) -> bool {
-        self.once.insert(key.to_string())
-    }
-
-    pub fn into_parts(self) -> EmitParts {
-        EmitParts {
-            module_items: self.module_items,
-            device_fields: self.device_fields,
-            device_inits: self.device_inits,
-            service_fields: self.service_fields,
-            service_inits: self.service_inits,
-            service_prelude: self.service_prelude,
-            startup: self.startup,
-            device_prelude: self.device_prelude,
         }
     }
 }
@@ -845,8 +733,17 @@ pub struct ConflictReport {
 }
 
 /// One element's name in a claim diagnostic: `<uart id="gps">`.
-fn element_name(owner: &Owner) -> String {
-    format!("<{} id=\"{}\">", owner.kind.tag(), owner.id.raw)
+///
+/// `slug` asks for the name the generated code binds ([`Ident::rust_name`])
+/// instead of the name as written. One wording, one place: the claim labels and
+/// the peripheral labels both call this.
+fn element_name(owner: &Owner, slug: bool) -> String {
+    let id = if slug {
+        owner.id.rust_name()
+    } else {
+        owner.id.raw.clone()
+    };
+    format!("<{} id=\"{id}\">", owner.kind.tag())
 }
 
 /// The legacy wording for a refused claim, kept with the graph so every
@@ -866,43 +763,46 @@ pub fn conflict_diagnostic(conflict: &Conflict) -> ConflictReport {
             message: "pin direction clash",
             label: format!(
                 "{} and {}: one pin cannot be both input and output",
-                display(&existing.owner, true),
-                display(&incoming.owner, false)
+                element_name(&existing.owner, true),
+                element_name(&incoming.owner, false)
             ),
             span: incoming.span.clone(),
         },
         ConflictKind::SelfClash => match existing.owner.kind {
-            crate::model::OwnerKind::I2c => ConflictReport {
+            espforge_ir::model::OwnerKind::I2c => ConflictReport {
                 code: espforge_diagnostics::codes::CONFLICT_I2C_WIRING,
                 message: "i2c wiring",
                 label: format!(
                     "{} sda and scl cannot both be GPIO{pin}",
-                    display(&existing.owner, false)
+                    element_name(&existing.owner, false)
                 ),
                 span: incoming.span.clone(),
             },
-            crate::model::OwnerKind::Spi => ConflictReport {
+            espforge_ir::model::OwnerKind::Spi => ConflictReport {
                 code: espforge_diagnostics::codes::CONFLICT_SPI_WIRING,
                 message: "spi wiring",
                 label: format!(
                     "{} sclk and mosi cannot both be GPIO{pin}",
-                    display(&existing.owner, false)
+                    element_name(&existing.owner, false)
                 ),
                 span: incoming.span.clone(),
             },
-            crate::model::OwnerKind::Uart => ConflictReport {
+            espforge_ir::model::OwnerKind::Uart => ConflictReport {
                 code: espforge_diagnostics::codes::CONFLICT_UART_WIRING,
                 message: "uart wiring",
                 label: format!(
                     "{} tx and rx cannot both be GPIO{pin}",
-                    display(&existing.owner, false)
+                    element_name(&existing.owner, false)
                 ),
                 span: incoming.span.clone(),
             },
             _ => ConflictReport {
                 code: espforge_diagnostics::codes::CONFLICT_PIN_USED,
                 message: "pin already used",
-                label: format!("{} claims GPIO{pin} twice", display(&existing.owner, false)),
+                label: format!(
+                    "{} claims GPIO{pin} twice",
+                    element_name(&existing.owner, false)
+                ),
                 span: incoming.span.clone(),
             },
         },
@@ -911,7 +811,7 @@ pub fn conflict_diagnostic(conflict: &Conflict) -> ConflictReport {
 }
 
 fn pin_conflict(conflict: &Conflict) -> ConflictReport {
-    use crate::model::OwnerKind::*;
+    use espforge_ir::model::OwnerKind::*;
 
     let pin = conflict.pin.0;
     let existing = &conflict.existing;
@@ -922,8 +822,8 @@ fn pin_conflict(conflict: &Conflict) -> ConflictReport {
             "pin already used",
             format!(
                 "{} and {} both use GPIO{pin}",
-                display(&existing.owner, true),
-                display(&incoming.owner, false)
+                element_name(&existing.owner, true),
+                element_name(&incoming.owner, false)
             ),
             incoming.span.clone(),
         ),
@@ -938,8 +838,8 @@ fn pin_conflict(conflict: &Conflict) -> ConflictReport {
                 "pin conflict",
                 format!(
                     "{} and {} both use GPIO{pin}",
-                    display(&i2c.owner, false),
-                    display(&uart.owner, false)
+                    element_name(&i2c.owner, false),
+                    element_name(&uart.owner, false)
                 ),
                 i2c.span.clone(),
             )
@@ -949,8 +849,8 @@ fn pin_conflict(conflict: &Conflict) -> ConflictReport {
             "pin conflict",
             format!(
                 "{} and {} both use GPIO{pin}",
-                display(&incoming.owner, true),
-                display(&existing.owner, false)
+                element_name(&incoming.owner, true),
+                element_name(&existing.owner, false)
             ),
             incoming.span.clone(),
         ),
@@ -959,8 +859,8 @@ fn pin_conflict(conflict: &Conflict) -> ConflictReport {
             "pin conflict",
             format!(
                 "{} and {} both use GPIO{pin}",
-                display(&existing.owner, true),
-                display(&incoming.owner, false)
+                element_name(&existing.owner, true),
+                element_name(&incoming.owner, false)
             ),
             existing.span.clone(),
         ),
@@ -969,8 +869,8 @@ fn pin_conflict(conflict: &Conflict) -> ConflictReport {
             "pin conflict",
             format!(
                 "{} and {} both use GPIO{pin}",
-                display(&existing.owner, false),
-                display(&incoming.owner, false)
+                element_name(&existing.owner, false),
+                element_name(&incoming.owner, false)
             ),
             existing.span.clone(),
         ),
@@ -983,15 +883,6 @@ fn pin_conflict(conflict: &Conflict) -> ConflictReport {
     }
 }
 
-fn display(owner: &Owner, slug: bool) -> String {
-    let id = if slug {
-        owner.id.rust_name()
-    } else {
-        owner.id.raw.clone()
-    };
-    format!("<{} id=\"{id}\">", owner.kind.tag())
-}
-
 /// The Rust-identifier rule every device id must satisfy.
 pub fn is_rust_ident(text: &str) -> bool {
     !text.is_empty()
@@ -1002,21 +893,69 @@ pub fn is_rust_ident(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quote::quote;
+    use espforge_ir::model::{Console, Direction, OwnerKind, Runtime};
 
+    fn meta() -> Meta {
+        Meta {
+            name: "rollback".into(),
+            description: None,
+            chip: "esp32c3".into(),
+            runtime: Runtime::Blocking,
+            console: Console::Uart,
+            ota: None,
+            logger: None,
+        }
+    }
+
+    fn owner(id: &str) -> Owner {
+        Owner::new(OwnerKind::Pin("led".into()), Ident::new(id, 0..0))
+    }
+
+    /// One element is one transaction. A device that claims a pin, warns,
+    /// accepts an id, declares a gpio, names a provider and binds a station,
+    /// then reports, must leave the context exactly as it found it: without
+    /// the whole snapshot the next element saw an id or a pin nobody owns.
     #[test]
-    fn once_emits_one_statement_per_key_in_first_use_order() {
-        let mut cx = EmitCx::new();
-        assert!(cx.once("spi2_bus", quote! { let a = 1; }));
-        assert!(!cx.once("spi2_bus", quote! { let a = 1; }));
-        assert!(cx.once("spi3_bus", quote! { let b = 2; }));
+    fn a_refused_element_leaves_nothing_behind() {
+        let mut cx = LowerCx::new();
+        cx.set_meta(&meta());
+        cx.add_radio("wifi0");
+        let before = cx.checkpoint();
 
-        let parts = cx.into_parts();
-        let statements: Vec<String> = parts
-            .device_prelude
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert_eq!(statements, ["let a = 1 ;", "let b = 2 ;"]);
+        cx.warn(codes::INTERNAL, 0..0, "warning", "label");
+        cx.idents.push(AcceptedId {
+            section: Section::Devices,
+            tag: "led".into(),
+            id: Ident::new("red", 0..0),
+            emits: true,
+        });
+        cx.add_gpio(GpioDecl {
+            id: Ident::new("gpio18", 0..0),
+            pin: 18,
+            direction: Some(Direction::Output),
+            span: 0..0,
+        });
+        cx.add_provider("network", "net");
+        cx.set_radio_station("wifi0", "sta");
+        cx.add_radio("wifi1");
+        cx.claim_pin(Pin(4), owner("red"), 0..0, PinUse::Output)
+            .expect("an output on a free GPIO");
+
+        cx.rollback(before);
+
+        assert!(cx.idents.is_empty(), "no id left accepted");
+        assert!(cx.gpios.is_empty(), "no gpio left declared");
+        assert!(cx.warnings.is_empty(), "no warning left behind");
+        assert!(cx.providers.is_empty(), "no provider left named");
+        assert_eq!(cx.radios.len(), 1, "the before-checkpoint radio stays");
+        assert_eq!(cx.radios[0].0, "wifi0");
+        assert!(
+            cx.radio_station("wifi0").is_none(),
+            "the station is unbound"
+        );
+        assert!(cx.gpio("gpio18").is_none());
+        // The pin is free again: the next element claims it without a conflict.
+        cx.claim_pin(Pin(4), owner("red"), 0..0, PinUse::Output)
+            .expect("the rolled-back pin is free");
     }
 }

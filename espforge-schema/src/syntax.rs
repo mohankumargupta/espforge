@@ -376,8 +376,12 @@ const STEP_RECEIVER_IDENT: &str = "__espforge_receiver";
 /// manifest is read, and only emission knows the local it became.
 pub(crate) fn step_call(text: &str) -> Result<RustExpr, (String, String)> {
     let (substituted, _) = substitute(text)?;
-    RustExpr::parse(&format!("{STEP_RECEIVER_IDENT}.{substituted}"))
-        .map_err(|error| (format!("`{text}` is not a Rust expression"), error.to_string()))
+    RustExpr::parse(&format!("{STEP_RECEIVER_IDENT}.{substituted}")).map_err(|error| {
+        (
+            format!("`{text}` is not a Rust expression"),
+            error.to_string(),
+        )
+    })
 }
 
 /// Whether a parsed step's receiver is the device placeholder.
@@ -489,4 +493,34 @@ pub(crate) fn substitute(text: &str) -> Result<(String, Vec<String>), (String, S
         }
     }
     Ok((out, slots))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// A template is untrusted text: it comes from a driver manifest. An
+        /// unbalanced brace, a `}` on its own or a `"` in the wrong place is an
+        /// error with a message, never a panic — and whatever did parse can be
+        /// filled.
+        #[test]
+        fn a_template_is_never_a_panic(text in any::<String>()) {
+            match substitute(&text) {
+                Ok((substituted, slots)) => {
+                    prop_assert!(substituted.len() >= slots.len());
+                    if let Ok(template) = TypeTemplate::parse(&text) {
+                        prop_assert_eq!(&template.slots, &slots);
+                        let _ = template.fill(&BTreeMap::new());
+                    }
+                }
+                Err((message, help)) => {
+                    prop_assert!(!message.is_empty());
+                    prop_assert!(!help.is_empty());
+                }
+            }
+            let _ = ServiceExprTemplate::parse(&text, "value");
+        }
+    }
 }

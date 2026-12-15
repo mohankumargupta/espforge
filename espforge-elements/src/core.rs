@@ -13,11 +13,11 @@
 //! given; the options themselves are interpreted by `Answers::from_node`.
 //! Console-vs-chip rules live in `resolve`, not here.
 
-use crate::chips;
-use crate::model::{Console, FlashSize, LogLevel, LoggerConfig, Meta, OtaMeta, Runtime};
 use espf::context::ParsedNode;
 use espf::diag::{attr_span, key_span, node_span};
 use espforge_diagnostics::{Diagnostic, codes};
+use espforge_ir::chips;
+use espforge_ir::model::{Console, FlashSize, LogLevel, LoggerConfig, Meta, OtaMeta, Runtime};
 
 /// Every value a category attribute (`drivers`, `network`, `hal`) accepts: a
 /// level, or `inherit` to follow `<logger level>`.
@@ -34,37 +34,105 @@ const KNOWN_ATTRS: &[(&str, &[&str])] = &[
     ("logger", &["level", "drivers", "network", "hal"]),
 ];
 
+/// One `<…>` element of `# espforge` that may appear at most once.
+///
+/// The third state records a refused second element and still hands back the
+/// first, which is the one the board uses: a duplicate is an error, not a
+/// reason to act as if the element were missing.
+enum SingletonSlot<'n, 'a> {
+    Absent,
+    Present(&'n ParsedNode<'a>),
+    /// The first element stays; every later one is refused.
+    Duplicate(&'n ParsedNode<'a>),
+}
+
+impl<'n, 'a> SingletonSlot<'n, 'a> {
+    /// Take `node` when the slot is empty. A second node is a duplicate.
+    fn fill(&mut self, node: &'n ParsedNode<'a>) -> bool {
+        match *self {
+            Self::Absent => {
+                *self = Self::Present(node);
+                true
+            }
+            Self::Present(first) | Self::Duplicate(first) => {
+                *self = Self::Duplicate(first);
+                false
+            }
+        }
+    }
+
+    fn present(&self) -> Option<&'n ParsedNode<'a>> {
+        match self {
+            Self::Present(node) | Self::Duplicate(node) => Some(node),
+            Self::Absent => None,
+        }
+    }
+}
+
+/// Fill one slot, or report the element it already holds as a duplicate.
+fn fill_slot<'n, 'a>(
+    slot: &mut SingletonSlot<'n, 'a>,
+    node: &'n ParsedNode<'a>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    if !slot.fill(node) {
+        errors.push(Diagnostic::error(
+            codes::CORE_DUPLICATE_ELEMENT,
+            node_span(node),
+            format!("duplicate <{}> in # espforge", node.tag_name),
+            "keep only one of each element in `# espforge`",
+        ));
+    }
+}
+
+/// One `<logger drivers|network|hal>` value: follow `<logger level>`, or
+/// filter that category at a level of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogRule {
+    Inherit,
+    Filter(LogLevel),
+}
+
+impl LogRule {
+    fn parse(value: &str) -> Option<Self> {
+        if value == "inherit" {
+            return Some(Self::Inherit);
+        }
+        LogLevel::parse(value).map(Self::Filter)
+    }
+
+    /// The level the emitted logger gets: `None` inherits `<logger level>`.
+    fn level(self) -> Option<LogLevel> {
+        match self {
+            Self::Inherit => None,
+            Self::Filter(level) => Some(level),
+        }
+    }
+}
+
 /// Read the `# espforge` section into [`Meta`] plus its `<options>` node.
 pub fn core_from_section<'n, 'a>(
     section_offset: usize,
     nodes: &'n [ParsedNode<'a>],
 ) -> Result<(Meta, Option<&'n ParsedNode<'a>>), Vec<Diagnostic>> {
     let mut errors = Vec::new();
-    let mut project: Option<&ParsedNode> = None;
-    let mut chip_node: Option<&ParsedNode> = None;
-    let mut runtime: Option<&ParsedNode> = None;
-    let mut console: Option<&ParsedNode> = None;
-    let mut ota: Option<&ParsedNode> = None;
-    let mut logger: Option<&ParsedNode> = None;
-    let mut options: Option<&'n ParsedNode<'a>> = None;
+    let mut project = SingletonSlot::Absent;
+    let mut chip = SingletonSlot::Absent;
+    let mut runtime = SingletonSlot::Absent;
+    let mut console = SingletonSlot::Absent;
+    let mut ota = SingletonSlot::Absent;
+    let mut logger = SingletonSlot::Absent;
+    let mut options = SingletonSlot::Absent;
 
     for n in nodes {
         match n.tag_name {
-            "project" if project.is_none() => project = Some(n),
-            "chip" if chip_node.is_none() => chip_node = Some(n),
-            "runtime" if runtime.is_none() => runtime = Some(n),
-            "console" if console.is_none() => console = Some(n),
-            "ota" if ota.is_none() => ota = Some(n),
-            "logger" if logger.is_none() => logger = Some(n),
-            "options" if options.is_none() => options = Some(n),
-            "project" | "chip" | "runtime" | "console" | "ota" | "logger" | "options" => {
-                errors.push(Diagnostic::error(
-                    codes::CORE_DUPLICATE_ELEMENT,
-                    node_span(n),
-                    format!("duplicate <{}> in # espforge", n.tag_name),
-                    "keep only one of each element in `# espforge`",
-                ))
-            }
+            "project" => fill_slot(&mut project, n, &mut errors),
+            "chip" => fill_slot(&mut chip, n, &mut errors),
+            "runtime" => fill_slot(&mut runtime, n, &mut errors),
+            "console" => fill_slot(&mut console, n, &mut errors),
+            "ota" => fill_slot(&mut ota, n, &mut errors),
+            "logger" => fill_slot(&mut logger, n, &mut errors),
+            "options" => fill_slot(&mut options, n, &mut errors),
             other => errors.push(Diagnostic::error(
                 codes::CORE_UNKNOWN_ELEMENT,
                 node_span(n),
@@ -102,13 +170,13 @@ pub fn core_from_section<'n, 'a>(
         )
     };
 
-    let name = project.and_then(|p| p.get_attr("name"));
+    let name = project.present().and_then(|p| p.get_attr("name"));
     if name.is_none() {
         errors.push(short("# espforge needs <project name=\"...\" />"));
     }
 
     // Chip: present, and a chip esp-metadata knows about.
-    let chip = match chip_node.map(|n| (n, n.get_attr("type"))) {
+    let chip = match chip.present().map(|n| (n, n.get_attr("type"))) {
         None => {
             errors.push(short("# espforge needs <chip type=\"...\" />"));
             None
@@ -126,10 +194,9 @@ pub fn core_from_section<'n, 'a>(
             if chips::is_supported_chip(c) {
                 Some(c)
             } else {
-                let attr = node.get_attr_spanned("type").expect("type attr present");
                 errors.push(Diagnostic::error(
                     codes::CORE_UNKNOWN_CHIP,
-                    attr_span(attr),
+                    type_span(node),
                     "unknown chip",
                     format!(
                         "\"{c}\" is not a supported chip (expected one of: {})",
@@ -141,29 +208,29 @@ pub fn core_from_section<'n, 'a>(
         }
     };
 
-    let runtime = match runtime.map(|n| n.get_attr("type")) {
-        Some(Some("blocking")) => Some(Runtime::Blocking),
-        Some(Some("embassy")) => Some(Runtime::Embassy),
-        Some(Some(other)) => {
-            let node = runtime.unwrap();
-            let attr = node.get_attr_spanned("type").expect("type attr present");
-            errors.push(Diagnostic::error(
-                codes::CORE_UNKNOWN_RUNTIME,
-                attr_span(attr),
-                "unknown runtime",
-                format!("\"{other}\" is not a runtime (expected \"blocking\" or \"embassy\")"),
-            ));
-            None
-        }
-        Some(None) => {
-            errors.push(Diagnostic::error(
-                codes::CORE_RUNTIME_WITHOUT_TYPE,
-                node_span(runtime.unwrap()),
-                "<runtime> is missing its type",
-                "expected <runtime type=\"blocking\" /> or <runtime type=\"embassy\" />",
-            ));
-            None
-        }
+    let runtime = match runtime.present() {
+        Some(node) => match node.get_attr("type") {
+            Some("blocking") => Some(Runtime::Blocking),
+            Some("embassy") => Some(Runtime::Embassy),
+            Some(other) => {
+                errors.push(Diagnostic::error(
+                    codes::CORE_UNKNOWN_RUNTIME,
+                    type_span(node),
+                    "unknown runtime",
+                    format!("\"{other}\" is not a runtime (expected \"blocking\" or \"embassy\")"),
+                ));
+                None
+            }
+            None => {
+                errors.push(Diagnostic::error(
+                    codes::CORE_RUNTIME_WITHOUT_TYPE,
+                    node_span(node),
+                    "<runtime> is missing its type",
+                    "expected <runtime type=\"blocking\" /> or <runtime type=\"embassy\" />",
+                ));
+                None
+            }
+        },
         None => {
             errors.push(short("# espforge needs <runtime type=\"...\" />"));
             None
@@ -171,15 +238,14 @@ pub fn core_from_section<'n, 'a>(
     };
 
     // Optional; defaults to UART.
-    let console = match console.map(|n| (n, n.get_attr("type"))) {
+    let console = match console.present().map(|n| (n, n.get_attr("type"))) {
         None => Console::default(),
         Some((_, Some("uart"))) => Console::Uart,
         Some((_, Some("jtag-serial"))) => Console::JtagSerial,
         Some((node, Some(other))) => {
-            let attr = node.get_attr_spanned("type").expect("type attr present");
             errors.push(Diagnostic::error(
                 codes::CORE_UNKNOWN_CONSOLE,
-                attr_span(attr),
+                type_span(node),
                 "unknown console",
                 format!("\"{other}\" is not a console (expected \"uart\" or \"jtag-serial\")"),
             ));
@@ -197,7 +263,7 @@ pub fn core_from_section<'n, 'a>(
     };
 
     // Optional; `<ota />` alone means 4MB with rollback.
-    let ota = match ota {
+    let ota = match ota.present() {
         None => None,
         Some(node) => {
             let mut config = OtaMeta {
@@ -217,7 +283,8 @@ pub fn core_from_section<'n, 'a>(
                             span,
                             "unknown flash size",
                             format!(
-                                "\"{value}\" is not a flash size (expected one of: 2MB, 4MB, 8MB, 16MB)"
+                                "\"{value}\" is not a flash size (expected one of: {})",
+                                FlashSize::CHOICES.join(", ")
                             ),
                         ));
                     }
@@ -249,7 +316,7 @@ pub fn core_from_section<'n, 'a>(
 
     // Optional; without it the generated main keeps esp-println's `ESP_LOG`
     // logger, which is what every project had before `<logger>` existed.
-    let logger = logger.map(|node| {
+    let logger = logger.present().map(|node| {
         let mut config = LoggerConfig::default();
         if let Some(value) = node.get_attr("level") {
             match LogLevel::parse(value) {
@@ -265,12 +332,8 @@ pub fn core_from_section<'n, 'a>(
             let Some(value) = node.get_attr(attr) else {
                 continue;
             };
-            if value == "inherit" {
-                *slot = None;
-                continue;
-            }
-            match LogLevel::parse(value) {
-                Some(level) => *slot = Some(level),
+            match LogRule::parse(value) {
+                Some(rule) => *slot = rule.level(),
                 None => errors.push(invalid_level(node, attr, value, INHERIT_CHOICES)),
             }
         }
@@ -282,6 +345,7 @@ pub fn core_from_section<'n, 'a>(
             Meta {
                 name: name.to_string(),
                 description: project
+                    .present()
                     .and_then(|p| p.get_attr("description"))
                     .map(str::to_string),
                 chip: chip.to_string(),
@@ -290,10 +354,18 @@ pub fn core_from_section<'n, 'a>(
                 ota,
                 logger,
             },
-            options,
+            options.present(),
         )),
         _ => Err(errors),
     }
+}
+
+/// The span of a `<… type="…">` value, or the element's own when the node kept
+/// no spanned attribute (a value is always present where this is called).
+fn type_span(node: &ParsedNode<'_>) -> std::ops::Range<usize> {
+    node.get_attr_spanned("type")
+        .map(attr_span)
+        .unwrap_or_else(|| node_span(node))
 }
 
 /// A `<logger>` value outside its choices, located at the value as written.
@@ -538,5 +610,97 @@ mod tests {
         assert_eq!(&src[errs[0].primary.clone()], "<gizmo");
         assert_eq!(errs[1].code, codes::CORE_DUPLICATE_ELEMENT);
         assert!(errs[1].message.contains("duplicate <chip>"));
+    }
+
+    /// A refused copy does not hide the first element: the board still has
+    /// its chip, and every extra copy is reported at its own tag.
+    #[test]
+    fn every_extra_copy_of_a_singleton_is_reported() {
+        let src = format!(
+            "{HEAD}  <chip type=\"esp32c3\" />\n  <chip type=\"esp32\" />\n  <chip type=\"esp32s3\" />\n"
+        );
+        let (sections, _, offsets) = parse_espf_runtime_with_diagnostics(&src);
+        let errs = core_from_section(offsets["espforge"], &sections["espforge"]).unwrap_err();
+        assert_eq!(errs.len(), 2, "{errs:?}");
+        assert!(errs.iter().all(|e| e.code == codes::CORE_DUPLICATE_ELEMENT));
+        assert!(
+            !errs.iter().any(|e| e.code == codes::CORE_INCOMPLETE),
+            "the first chip still counts"
+        );
+    }
+
+    /// The contract this reader owes `espf.schema.kdl`: `KNOWN_ATTRS` is not a
+    /// second schema, it is the schema's `espforge` section, in order.
+    ///
+    /// A `# espforge` attribute added, removed or reordered on either side
+    /// fails here instead of drifting.
+    #[test]
+    fn the_core_vocabulary_is_the_schema() {
+        for (tag, attrs) in KNOWN_ATTRS {
+            let declared: Vec<&str> = element(tag)
+                .attrs
+                .iter()
+                .map(|attr| attr.name.as_str())
+                .collect();
+            assert_eq!(declared, *attrs, "<{tag}>");
+        }
+
+        let mut in_schema: Vec<&str> = crate::schema::schema()
+            .elements
+            .iter()
+            .filter(|element| element.section == "espforge")
+            .map(|element| element.tag.as_str())
+            .collect();
+        in_schema.sort_unstable();
+
+        let mut in_reader: Vec<&str> = KNOWN_ATTRS.iter().map(|(tag, _)| *tag).collect();
+        // `<options>` is read by `Answers::from_node`, not here.
+        in_reader.push("options");
+        in_reader.sort_unstable();
+
+        assert_eq!(in_schema, in_reader);
+    }
+
+    /// `FlashSize`, `LogLevel` and `INHERIT_CHOICES` are the schema's choice
+    /// lists; the reader's own spellings cannot add or lose a value.
+    #[test]
+    fn the_flash_sizes_and_log_levels_are_the_schema_choices() {
+        let expected: Vec<String> = FlashSize::CHOICES
+            .iter()
+            .map(|choice| choice.to_string())
+            .collect();
+        assert_eq!(choices("ota", "flash_size"), expected);
+
+        let expected: Vec<String> = LogLevel::CHOICES
+            .iter()
+            .map(|choice| choice.to_string())
+            .collect();
+        assert_eq!(choices("logger", "level"), expected);
+
+        for attr in ["drivers", "network", "hal"] {
+            let expected: Vec<String> = INHERIT_CHOICES
+                .iter()
+                .map(|choice| choice.to_string())
+                .collect();
+            assert_eq!(choices("logger", attr), expected, "logger.{attr}");
+        }
+    }
+
+    fn element(tag: &str) -> &'static espforge_schema::Element {
+        crate::schema::schema()
+            .element(tag)
+            .unwrap_or_else(|| panic!("`<{tag}>` is not in espf.schema.kdl"))
+    }
+
+    fn choices(tag: &str, attr: &str) -> Vec<String> {
+        let def = element(tag)
+            .attrs
+            .iter()
+            .find(|def| def.name == attr)
+            .unwrap_or_else(|| panic!("`<{tag}>` declares no `{attr}`"));
+        match &def.kind {
+            espforge_schema::AttrKind::Choice(names) => names.clone(),
+            other => panic!("`<{tag} {attr}>` is a `{}`, not a choice", other.display()),
+        }
     }
 }

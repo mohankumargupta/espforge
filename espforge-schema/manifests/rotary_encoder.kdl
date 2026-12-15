@@ -1,0 +1,29 @@
+driver "rotary_encoder" {
+    format_version 2
+    summary "Quadrature rotary encoder on a PCNT unit"
+    description "Decodes a quadrature encoder in hardware: both channels of one PCNT unit take `pin_a` and `pin_b`, so each detent is four counted edges and `steps()` reports whole detents. The count is polled, not awaited, so a blocking and an embassy project share the same code."
+    category "input"
+
+    bus "pcnt" { }
+
+    pin "pin_a" direction="input"
+    pin "pin_b" direction="input"
+
+    codegen {
+        feature "pcnt"
+        runtime "blocking" {
+            type "espforge_drivers::RotaryEncoder"
+            constructor "espforge_drivers::RotaryEncoder::new({bus_device}, {pin_a}, {pin_b})"
+            endpoint "espforge_runtime::PcntUnit"
+        }
+        runtime "async" {
+            awaits #false
+            type "espforge_drivers::RotaryEncoder"
+            constructor "espforge_drivers::RotaryEncoder::new({bus_device}, {pin_a}, {pin_b})"
+            endpoint "espforge_runtime::PcntUnit"
+        }
+    }
+
+    example "minimal" #"<rotary_encoder id="knob" bus="$pcnt0" pin_a="4" pin_b="5" />"#
+    see_also "peripherals/pcnt"
+}

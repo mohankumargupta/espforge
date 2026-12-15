@@ -11,7 +11,7 @@ name = "rmt_tx_async"
 path = "./src/bin/main.rs"
 
 [dependencies]
-espforge-runtime = { version = "0.9.3", features = ["embassy", "rmt"] }
+espforge-runtime = { version = "0.9.4", features = ["embassy", "rmt"] }
 static_cell = "2.1.1"
 critical-section = "1.2.0"
 log = "0.4.27"

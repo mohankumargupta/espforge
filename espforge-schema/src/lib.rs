@@ -3,10 +3,10 @@
 //! `espf.schema.kdl` is the single source of truth for what an ESPF file may
 //! contain (sections, elements, attributes, examples) and for the build
 //! options it can turn on. The `# services` elements live beside it in
-//! `services.schema.kdl`, and the `# devices` elements live beside their
-//! drivers in `espforge-drivers/drivers.schema.kdl`; [`load_all`] composes the
-//! fragments into one schema. This crate owns the only code in the workspace
-//! that walks KDL; everything else reads the typed model it produces.
+//! `services.schema.kdl`, and the `# devices` elements live beside it in
+//! `manifests/*.kdl`; [`load_all`] composes the fragments into one schema. This
+//! crate owns the only code in the workspace that walks KDL; everything else
+//! reads the typed model it produces.
 //!
 //! ```kdl
 //! section "peripherals" {
@@ -34,16 +34,39 @@ use kdl::{KdlDocument, KdlEntry, KdlNode};
 use std::ops::Range;
 use std::sync::LazyLock;
 
+pub mod chips;
 mod driver;
+pub mod manifests;
+mod peripheral;
 mod requirement;
 pub mod syntax;
 
+pub use espforge_ir::OptValue;
+pub use espforge_ir::catalogue::{
+    BindingContract, BindingStyle, Codegen, CodegenMode, CodegenRuntime, DeviceValue,
+    DeviceValueKind, PinDirection, UniqueParam,
+};
+pub use manifests::DRIVER_MANIFESTS;
+pub use peripheral::{
+    IdLimit, IdRule, ParamKind, PeripheralDecl, PeripheralKind, PeripheralName, PeripheralParam,
+    PeripheralPin, PinUsage, SLOT_TABLES,
+};
+
 pub use syntax::{
-    MappedValue, RustExpr, RustPath, RustType, ServiceExprTemplate, TypeTemplate, STEP_RECEIVER,
+    MappedValue, RustExpr, RustPath, RustType, STEP_RECEIVER, ServiceExprTemplate, TypeTemplate,
 };
 
 /// The core schema text, embedded at compile time.
 pub const SCHEMA_KDL: &str = include_str!("espf.schema.kdl");
+
+/// The bundled peripheral catalogue, embedded at compile time.
+///
+/// An `element` block in [`SCHEMA_KDL`] declares a peripheral's vocabulary; a
+/// `peripheral` block here adds the lowering facts (accepted ids, chip table,
+/// peripheral name, claimed pins). Compose it after the core schema with
+/// [`load_all`]; the block is attached to its element once every source is
+/// read, so file order does not matter.
+pub const PERIPHERALS_SCHEMA_KDL: &str = include_str!("peripherals.kdl");
 
 /// The `# services` elements, embedded at compile time.
 ///
@@ -59,13 +82,26 @@ pub const SERVICES_SCHEMA_KDL: &str = include_str!("services.schema.kdl");
 /// the workspace's own tests parse it before it can ever be shipped.
 pub fn schema() -> &'static Schema {
     static SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
-        load_all(&[SCHEMA_KDL, SERVICES_SCHEMA_KDL]).unwrap_or_else(|errors| {
-            let mut text = String::from("espf.schema.kdl does not load:");
-            for error in errors {
-                text.push_str(&format!("\n  {}: {}", error.span.start, error.message));
+        match load_all(&[SCHEMA_KDL, SERVICES_SCHEMA_KDL, PERIPHERALS_SCHEMA_KDL]) {
+            Ok(schema) => schema,
+            Err(errors) => {
+                // Unreachable in a shipped binary: `espforge-elements`' build
+                // script parses this same composed schema, so a broken
+                // catalogue cannot reach a user, and the workspace tests parse
+                // it too. A debug build says so loudly; a release build keeps
+                // going with an empty vocabulary instead of aborting a command
+                // that could still report a plain user error.
+                debug_assert!(
+                    false,
+                    "espf.schema.kdl does not load: {:?}",
+                    errors
+                        .iter()
+                        .map(|error| format!("{}: {}", error.span.start, error.message))
+                        .collect::<Vec<_>>()
+                );
+                Schema::default()
             }
-            panic!("{text}")
-        })
+        }
     });
     &SCHEMA
 }
@@ -80,6 +116,12 @@ pub struct Schema {
     pub sections: Vec<Section>,
     pub elements: Vec<Element>,
     pub options: Vec<OptionDef>,
+    /// The `peripheral` blocks read from a catalogue.
+    ///
+    /// They are parsed before every source is read, then attached to the
+    /// elements they describe ([`peripheral::attach`]). The list is kept so a
+    /// consumer can see the catalogue's order.
+    pub peripherals: Vec<PeripheralDecl>,
 }
 
 impl Default for Schema {
@@ -95,6 +137,7 @@ impl Schema {
             sections: Vec::new(),
             elements: Vec::new(),
             options: Vec::new(),
+            peripherals: Vec::new(),
         }
     }
 
@@ -104,6 +147,10 @@ impl Schema {
 
     pub fn element(&self, tag: &str) -> Option<&Element> {
         self.elements.iter().find(|e| e.tag == tag)
+    }
+
+    pub fn element_mut(&mut self, tag: &str) -> Option<&mut Element> {
+        self.elements.iter_mut().find(|e| e.tag == tag)
     }
 
     /// Every element that lives in `section`, in schema order.
@@ -145,51 +192,30 @@ pub struct Element {
     /// The `recipe` child, when this element is a device built from a pin
     /// reference and booleans rather than its own Rust file.
     pub recipe: Option<Recipe>,
-    /// The `device_recipe` child, when this element is a driver built from a
-    /// bus, auxiliary pins and value slots rather than its own Rust
-    /// file.
-    pub device_recipe: Option<DeviceRecipe>,
+    /// The driver recipe, when this element is a driver built from a bus,
+    /// auxiliary pins and value slots rather than its own Rust file.
+    pub driver: Option<DriverRecipe>,
+    /// The peripheral catalogue block, when this element's lowering is data
+    /// rather than a Rust file.
+    pub peripheral: Option<PeripheralDecl>,
     /// The `service_recipe` child, when this element is a service built from
     /// its network provider, config fields and arguments rather than its own
     /// Rust file.
     pub service_recipe: Option<ServiceRecipe>,
-    /// The `crate` block, when this element is an external driver package
-    /// rather than one the bundled `espforge-drivers` umbrella implements.
-    pub package: Option<PackageRef>,
-    /// Crates whose traits the driver's types expose to app code.
-    pub expose: Vec<Expose>,
+    /// The crate whose type this driver's codegen names, when an external
+    /// package implements it rather than the bundled `espforge-drivers`
+    /// umbrella. `None` for a bundled feature driver.
+    pub implementation: Option<Dependency>,
     /// Every crate the manifest names, in declaration order.
     ///
-    /// A v2 `driver` fills this from its `dependency` blocks; a v1 `element`
-    /// is converted from `crate`/`expose` on parse, so the emitter consumes
-    /// one list regardless of the format the author wrote.
+    /// A `driver` fills this from its `dependency` blocks, so the emitter
+    /// consumes one list.
     pub dependencies: Vec<Dependency>,
-    /// Which manifest format declared this element.
-    pub format: Format,
     /// The schema source this element came from: the path of a project
     /// manifest, a `--driver-dir` file, or a bundled file's label.
     pub source: Option<String>,
     /// Span of the `element` node in `espf.schema.kdl`.
     pub span: Range<usize>,
-}
-
-/// The manifest format that declared an element.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Format {
-    /// `element "<tag>" section="devices" { device_recipe { .. } }`.
-    #[default]
-    V1,
-    /// `driver "<tag>" { .. }`.
-    V2,
-}
-
-impl Format {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Format::V1 => "v1",
-            Format::V2 => "v2",
-        }
-    }
 }
 
 /// One crate a driver manifest names, as the generated `Cargo.toml` emits it.
@@ -234,43 +260,11 @@ impl Dependency {
         }
     }
 
-    /// The v1 `crate` block, converted to the one dependency shape.
-    pub fn from_package(package: &PackageRef) -> Self {
-        Self {
-            package: package.package.clone(),
-            version: package.version.clone(),
-            path: package.path.clone(),
-            git: package.git.clone(),
-            rev: package.rev.clone(),
-            features: package.features.clone(),
-            async_features: Vec::new(),
-            async_default_features: None,
-            default_features: true,
-            modes_are_exclusive: false,
-        }
-    }
-
-    /// One v1 `expose` block: a version-only crate.
-    pub fn from_expose(expose: &Expose) -> Self {
-        Self {
-            package: expose.package.clone(),
-            version: expose.version.clone(),
-            path: None,
-            git: None,
-            rev: None,
-            features: Vec::new(),
-            async_features: Vec::new(),
-            async_default_features: None,
-            default_features: true,
-            modes_are_exclusive: false,
-        }
-    }
-
     /// Whether `other` names the same crate from the same source.
     ///
     /// `path`, `git` and `rev` must match exactly; a missing one is "same as
-    /// the other", because a v1 bundled `deps` entry names no version while a
-    /// v2 manifest may add one. Versions are Cargo requirements, so `0.8.1`
+    /// the other", because a bundled `deps` entry may name no version while a
+    /// manifest adds one. Versions are Cargo requirements, so `0.8.1`
     /// and `0.8.2` are one caret window and describe one source.
     pub fn same_source(&self, other: &Self) -> bool {
         fn agree<T: PartialEq>(left: &Option<T>, right: &Option<T>) -> bool {
@@ -342,49 +336,6 @@ impl Dependency {
     }
 }
 
-/// The `crate` block of an external driver element: which Rust crate
-/// implements it, and where that crate comes from.
-///
-/// Exactly one of `version`, `path` or `git` (with `rev`) names the source, so
-/// the generated `Cargo.toml` line is never ambiguous. A bundled element has no
-/// `crate` block and keeps using the `espforge-drivers` feature instead.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PackageRef {
-    /// The crate name, as it appears in the generated `Cargo.toml`.
-    pub package: String,
-    /// A crates.io version.
-    pub version: Option<String>,
-    /// A path to a directory containing the crate, relative to the manifest.
-    pub path: Option<String>,
-    /// A git repository URL.
-    pub git: Option<String>,
-    /// The revision `git` is pinned to.
-    pub rev: Option<String>,
-    /// Features to switch on for the dependency.
-    pub features: Vec<String>,
-}
-
-impl PackageRef {
-    /// Which of `version`, `path` or `git` names the source.
-    pub fn source(&self) -> &'static str {
-        if self.path.is_some() {
-            "path"
-        } else if self.git.is_some() {
-            "git"
-        } else {
-            "version"
-        }
-    }
-}
-
-/// One `expose` block: a crate the driver's public types come from, which the
-/// generated project must name so app code can implement its traits.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Expose {
-    pub package: String,
-    pub version: Option<String>,
-}
-
 /// The `recipe` child of a `# devices` element: how to build it from an id,
 /// one pin reference and booleans, with no Rust file of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -401,14 +352,13 @@ pub struct Recipe {
     pub span: Range<usize>,
 }
 
-/// The `device_recipe` child of a `# devices` element: how to build a driver
-/// from one bus, its auxiliary pins and its value slots, with no
-/// Rust file of its own.
+/// A driver recipe: how to build a driver from one bus, its auxiliary pins and
+/// its value slots, with no Rust file of its own.
 ///
 /// The recipe carries data, not code. Each [`DeviceArg`] either maps an ESPF
 /// spelling to the Rust expression it emits, or templates a claimed pin, so the
 /// generic lowerer never parses a Rust expression to fill a placeholder.
-/// The bus modes a `device_recipe` declares it supports.
+/// The bus modes a driver recipe declares it supports.
 ///
 /// One `runtime "blocking"` / `runtime "async"` line per mode. A recipe with
 /// no line is blocking, which is every driver today; a driver that gains an
@@ -552,8 +502,29 @@ impl Default for RmtBusConfig {
     }
 }
 
+/// The `bus "ledc"` block of a driver manifest: a pooled bus binding.
+///
+/// A pool bus has no address or chip select. The device allocates one slot from
+/// the peripheral's published pool (`channel`), claims the pool's pin when it
+/// publishes one, and records the connection values the manifest names (`duty`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeviceRecipe {
+pub struct PoolBus {
+    /// The resource slot the device allocates (`channel`).
+    pub slot: String,
+    /// The pin attribute the device claims (`pin`), when the pool has one.
+    ///
+    /// A class whose slot is not wired (`pcnt`'s counter units) publishes no
+    /// pin: its driver declares the lines it reads through ordinary `pin`
+    /// arguments, and lowering allocates the slot alone.
+    pub pin: Option<String>,
+    /// The direction the pool's pin is claimed with.
+    pub pin_direction: PinDirection,
+    /// The attributes the binding records as its own values (`duty`).
+    pub values: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriverRecipe {
     /// The bus kind the device binds to: `i2c`, `spi`, `uart` or `rmt`.
     ///
     /// The element carries a `bus="$<peripheral id>"` attribute; this word is
@@ -563,6 +534,9 @@ pub struct DeviceRecipe {
     /// The channel settings a `bus "rmt"` driver declared, `None` on every
     /// other bus kind.
     pub rmt: Option<RmtBusConfig>,
+    /// The pooled binding a `bus "ledc"` driver declared, `None` on every
+    /// other bus kind.
+    pub pool: Option<PoolBus>,
     /// The `espforge-drivers` feature the generated project names.
     pub feature: String,
     /// The kind word the diagnostics use ("display").
@@ -575,8 +549,8 @@ pub struct DeviceRecipe {
     /// Whether the constructor returns a `Result`.
     ///
     /// `codegen { fallible #false }` names a crate whose `new()` returns the
-    /// device directly, so the generated call maps no error. A v1 recipe is
-    /// always fallible.
+    /// device directly, so the generated call maps no error. A recipe that
+    /// omits the line is fallible.
     pub fallible: bool,
     /// Crates the generated project must name because of this driver
     /// (`embedded-graphics`).
@@ -635,12 +609,12 @@ pub struct DeviceRecipe {
     /// describes. When non-empty every transport is present, including this
     /// recipe's own, and lowering selects one by the `bus=` reference's kind
     /// (or by its absence, for a `bus "none"` variant).
-    pub transports: Vec<DeviceRecipe>,
-    /// Span of the `device_recipe` node in the schema text.
+    pub transports: Vec<DriverRecipe>,
+    /// Span of the `driver` node in the schema text.
     pub span: Range<usize>,
 }
 
-/// One `compose` block of a [`DeviceRecipe`]: a companion driver on the
+/// One `compose` block of a [`DriverRecipe`]: a companion driver on the
 /// composite's bus, with its attributes filled from the composite's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecipePart {
@@ -759,7 +733,7 @@ impl Step {
     }
 }
 
-/// One `arg` of a [`DeviceRecipe`]: a slot the constructor takes, either a
+/// One `arg` of a [`DriverRecipe`]: a slot the constructor takes, either a
 /// value mapped from the attribute's spelling or a claimed auxiliary pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceArg {
@@ -889,39 +863,6 @@ impl Direction {
     }
 }
 
-/// Which way a v2 manifest's pin line is driven.
-///
-/// A [`Direction`] is what a pin *device* recipe declares: an LED is an output
-/// and a button an input, and the runtime type owns no switching method. A bus
-/// device's pin slot can also name a line the driver switches between the two,
-/// so it needs one value more.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PinDirection {
-    Input,
-    Output,
-    /// A line the driver drives and reads (`esp_hal::gpio::Flex`).
-    Bidirectional,
-    /// A line the driver only ever pulls low or releases, letting an external
-    /// pull-up supply the high level (`tm1637`, `dht11`/`dht22`, 1-Wire).
-    ///
-    /// A claimed `open_drain` line is a bidirectional one: the driver both
-    /// drives and reads it, and the difference from [`Self::Bidirectional`] is
-    /// which wrapper the constructor receives.
-    OpenDrain,
-}
-
-impl PinDirection {
-    /// The ESPF spelling, as written in `direction=".."`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            PinDirection::Input => "input",
-            PinDirection::Output => "output",
-            PinDirection::Bidirectional => "bidirectional",
-            PinDirection::OpenDrain => "open_drain",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Example {
     /// Shown as the title of the example.
@@ -979,24 +920,6 @@ impl AttrKind {
             AttrKind::Ref { to } => format!("ref to {}", to.join(", ")),
             AttrKind::PinOrRef => "pin or ref".into(),
             AttrKind::List(inner) => format!("list of {}", inner.display()),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OptValue {
-    Bool(bool),
-    Str(String),
-    List(Vec<String>),
-}
-
-impl OptValue {
-    /// "Switched on": `true`, a non-empty string, or a non-empty list.
-    pub fn is_on(&self) -> bool {
-        match self {
-            OptValue::Bool(b) => *b,
-            OptValue::Str(s) => !s.is_empty(),
-            OptValue::List(l) => !l.is_empty(),
         }
     }
 }
@@ -1162,6 +1085,7 @@ pub fn load_all(sources: &[&str]) -> Result<Schema, Vec<SchemaError>> {
     for src in sources {
         parse_into(&mut schema, src, &mut errors);
     }
+    peripheral::attach(&mut schema, &mut errors);
 
     check_references(&schema, &mut errors);
     check_compositions(&schema, &mut errors);
@@ -1192,12 +1116,20 @@ pub fn load_composed(sources: &[(String, String)]) -> Result<Schema, Vec<SchemaE
         // empty: duplicates are `extend`'s business, with both labels.
         let mut one = Schema::new();
         one.sections = schema.sections.clone();
+        // The catalogue is visible while this source's drivers parse, so a
+        // `bus "<kind>"` resolves against the peripherals read so far. The
+        // clone is a lookup copy: draining the inherited prefix leaves only
+        // the blocks this source declares for `extend` to append.
+        let inherited = schema.peripherals.len();
+        one.peripherals = schema.peripherals.clone();
         parse_into(&mut one, text, &mut errors);
+        one.peripherals.drain(..inherited);
         if let Err(duplicates) = schema.extend(one, label) {
             errors.extend(duplicates);
         }
     }
 
+    peripheral::attach(&mut schema, &mut errors);
     check_references(&schema, &mut errors);
     check_compositions(&schema, &mut errors);
 
@@ -1224,6 +1156,7 @@ impl Schema {
                 self.sections.push(section);
             }
         }
+        self.peripherals.extend(other.peripherals);
         for option in other.options {
             if self.get(&option.name).is_some() {
                 errors.push(err(
@@ -1290,6 +1223,7 @@ fn parse_into(schema: &mut Schema, src: &str, errors: &mut Vec<SchemaError>) {
             "section" => parse_section(node, schema, errors),
             "element" => parse_element(node, schema, errors),
             "driver" => driver::parse_driver(node, schema, errors),
+            "peripheral" => peripheral::parse_peripheral(node, schema, errors),
             "required" | "options" => parse_options(node, schema, errors),
             other => errors.push(err(
                 node_range(node),
@@ -1442,10 +1376,7 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
     let mut see_also = Vec::new();
     let mut provides = None;
     let mut recipe_node: Option<&KdlNode> = None;
-    let mut device_recipe_node: Option<&KdlNode> = None;
     let mut service_recipe_node: Option<&KdlNode> = None;
-    let mut package_node: Option<&KdlNode> = None;
-    let mut expose_nodes: Vec<&KdlNode> = Vec::new();
     for child in children(node) {
         match child.name().value() {
             "summary" | "description" => {
@@ -1479,17 +1410,15 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
                     recipe_node = Some(child);
                 }
             }
-            "device_recipe" => {
-                if device_recipe_node.is_some() {
-                    errors.push(err(
-                        node_range(child),
-                        "`device_recipe` given twice",
-                        "keep one",
-                    ));
-                } else {
-                    device_recipe_node = Some(child);
-                }
-            }
+            "device_recipe" | "crate" | "expose" => errors.push(err(
+                node_range(child),
+                format!(
+                    "`{}` is part of the removed v1 driver format",
+                    child.name().value()
+                ),
+                "rewrite it as `driver \"<tag>\" { format_version 2 ... }`; \
+                 see docs/002-external-driver-manifest.md",
+            )),
             "service_recipe" => {
                 if service_recipe_node.is_some() {
                     errors.push(err(
@@ -1501,14 +1430,6 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
                     service_recipe_node = Some(child);
                 }
             }
-            "crate" => {
-                if package_node.is_some() {
-                    errors.push(err(node_range(child), "`crate` given twice", "keep one"));
-                } else {
-                    package_node = Some(child);
-                }
-            }
-            "expose" => expose_nodes.push(child),
             "provides" => {
                 let value = positional_strings(child, errors).into_iter().next();
                 if provides.is_some() {
@@ -1548,8 +1469,8 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
             other => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in element `{tag}`"),
-                "expected summary, description, attr, provides, recipe, device_recipe, \
-                 service_recipe, crate, expose, example or see_also",
+                "expected summary, description, attr, provides, recipe, service_recipe, \
+                 example or see_also",
             )),
         }
     }
@@ -1558,45 +1479,8 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
     // `attr` the element declares, wherever the recipe line sits.
     let recipe =
         recipe_node.and_then(|node| parse_recipe(node, &tag, &section_name, &attrs, errors));
-    let device_recipe = device_recipe_node
-        .and_then(|node| parse_device_recipe(node, &tag, &section_name, &attrs, errors));
     let service_recipe = service_recipe_node
         .and_then(|node| parse_service_recipe(node, &tag, &section_name, &attrs, errors));
-    let package = package_node.and_then(|node| parse_package(node, &tag, &section_name, errors));
-    let expose: Vec<Expose> = expose_nodes
-        .iter()
-        .filter_map(|node| parse_expose(node, errors))
-        .collect();
-    let mut dependencies: Vec<Dependency> = Vec::new();
-    if let Some(package) = &package {
-        dependencies.push(Dependency::from_package(package));
-    }
-    dependencies.extend(expose.iter().map(Dependency::from_expose));
-    if let Some(recipe) = &device_recipe {
-        for dep in &recipe.deps {
-            if !dependencies.iter().any(|known| &known.package == dep) {
-                dependencies.push(Dependency {
-                    package: dep.clone(),
-                    version: None,
-                    path: None,
-                    git: None,
-                    rev: None,
-                    features: Vec::new(),
-                    async_features: Vec::new(),
-                    async_default_features: None,
-                    default_features: true,
-                    modes_are_exclusive: false,
-                });
-            }
-        }
-    }
-    if (package.is_some() || !expose.is_empty()) && device_recipe.is_none() {
-        errors.push(err(
-            span.clone(),
-            format!("`{tag}` names a crate but has no `device_recipe`"),
-            "an external driver is a `device_recipe`; a hand-written element lives in a crate",
-        ));
-    }
 
     if summary.is_none() {
         errors.push(err(
@@ -1623,148 +1507,14 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
         see_also,
         provides,
         recipe,
-        device_recipe,
+        driver: None,
+        peripheral: None,
         service_recipe,
-        package,
-        expose,
-        dependencies,
-        format: Format::V1,
+        implementation: None,
+        dependencies: Vec::new(),
         source: None,
         span,
     });
-}
-
-/// Parse the `crate` block of an external driver element.
-///
-/// The block is data the generated `Cargo.toml` copies: a package name and
-/// exactly one source (`version`, `path`, or `git` + `rev`), plus features.
-/// Every rule that could produce an unbuildable dependency line is a load
-/// error here, with the offending node's span.
-fn parse_package(
-    node: &KdlNode,
-    tag: &str,
-    section: &str,
-    errors: &mut Vec<SchemaError>,
-) -> Option<PackageRef> {
-    let span = node_range(node);
-    if section != "devices" {
-        errors.push(err(
-            span,
-            "`crate` is for devices",
-            "only a `# devices` element can be an external driver package",
-        ));
-        return None;
-    }
-    let Some((package, _)) = child_string(node, "package", errors) else {
-        errors.push(err(
-            span.clone(),
-            format!("`crate` in `{tag}` has no `package`"),
-            "name the crate, e.g. `package \"espforge-driver-adxl345\"`",
-        ));
-        return None;
-    };
-    if package.is_empty()
-        || !package
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-    {
-        errors.push(err(
-            span.clone(),
-            format!("`{package}` is not a crate name"),
-            "crate names use letters, digits, `-` and `_`",
-        ));
-        return None;
-    }
-    let version = child_string(node, "version", errors).map(|(value, _)| value);
-    let path = child_string(node, "path", errors).map(|(value, _)| value);
-    let git = child_string(node, "git", errors).map(|(value, _)| value);
-    let rev = child_string(node, "rev", errors).map(|(value, _)| value);
-
-    let chosen = [version.is_some(), path.is_some(), git.is_some()]
-        .into_iter()
-        .filter(|chosen| *chosen)
-        .count();
-    if chosen != 1 {
-        errors.push(err(
-            span.clone(),
-            format!("`crate` in `{tag}` names {chosen} sources"),
-            "write exactly one of `version`, `path` or `git`",
-        ));
-        return None;
-    }
-    if git.is_some() && rev.is_none() {
-        errors.push(err(
-            span.clone(),
-            format!("`crate` in `{tag}` names a `git` without a `rev`"),
-            "pin the revision, e.g. `rev \"<commit>\"`",
-        ));
-    }
-    if rev.is_some() && git.is_none() {
-        errors.push(err(
-            span.clone(),
-            format!("`crate` in `{tag}` names a `rev` without a `git`"),
-            "a revision pins a repository; add `git \"<url>\"` or drop `rev`",
-        ));
-    }
-    if path.as_ref().is_some_and(|path| path.is_empty()) {
-        errors.push(err(
-            span.clone(),
-            "`path` is empty",
-            "name the crate's directory",
-        ));
-    }
-
-    let mut features: Vec<String> = Vec::new();
-    for child in children(node) {
-        match child.name().value() {
-            "package" | "version" | "path" | "git" | "rev" => {}
-            "features" => features.extend(
-                positional_strings(child, errors)
-                    .into_iter()
-                    .map(|(feature, _)| feature),
-            ),
-            other => errors.push(err(
-                node_range(child),
-                format!("unknown node `{other}` in `crate` of `{tag}`"),
-                "expected package, version, path, git, rev or features",
-            )),
-        }
-    }
-
-    Some(PackageRef {
-        package,
-        version,
-        path,
-        git,
-        rev,
-        features,
-    })
-}
-
-/// Parse one `expose` block: a crate the driver's public API comes from.
-fn parse_expose(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Expose> {
-    let span = node_range(node);
-    let mut names = positional_strings(node, errors);
-    if names.is_empty() {
-        errors.push(err(
-            span,
-            "`expose` has no crate",
-            "write `expose \"embedded-graphics\" { version \"0.8\" }`",
-        ));
-        return None;
-    }
-    let (package, _) = names.remove(0);
-    let version = child_string(node, "version", errors).map(|(value, _)| value);
-    for child in children(node) {
-        if child.name().value() != "version" {
-            errors.push(err(
-                node_range(child),
-                format!("unknown node `{}` in `expose`", child.name().value()),
-                "expected `version`",
-            ));
-        }
-    }
-    Some(Expose { package, version })
 }
 
 /// Parse and validate the `recipe` child of an element.
@@ -1914,542 +1664,8 @@ pub(crate) fn is_rust_path(text: &str) -> bool {
         })
 }
 
-/// The `{slot}` names in a Rust type expression, in order.
-fn slots(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    while let Some((_, tail)) = rest.split_once('{') {
-        let Some((name, after)) = tail.split_once('}') else {
-            break;
-        };
-        out.push(name.trim().to_string());
-        rest = after;
-    }
-    out
-}
-
-/// Parse and validate the `device_recipe` child of a `# devices` element.
-///
-/// The recipe is data: the bus attribute, one slot per remaining attribute,
-/// the driver feature and the Rust type and constructor. Filling those slots
-/// is `espforge-elements`'s job, and every rule that could make a slot
-/// unfillable is a load error here.
-fn parse_device_recipe(
-    node: &KdlNode,
-    tag: &str,
-    section: &str,
-    attrs: &[AttrDef],
-    errors: &mut Vec<SchemaError>,
-) -> Option<DeviceRecipe> {
-    let span = node_range(node);
-
-    if section != "devices" {
-        errors.push(err(
-            span,
-            "`device_recipe` is for devices",
-            "only an element in `# devices` has a bus to attach to",
-        ));
-        return None;
-    }
-
-    if !attrs
-        .iter()
-        .any(|attr| attr.name == "id" && attr.kind == AttrKind::Ident)
-    {
-        errors.push(err(
-            span.clone(),
-            format!("`device_recipe` element `{tag}` has no `id`"),
-            "write `attr \"id\" kind=\"ident\" required=#true`",
-        ));
-    }
-
-    for name in [
-        "bus",
-        "feature",
-        "kind",
-        "type",
-        "new",
-        "taken",
-        "endpoint",
-        "spi_config",
-        "cs_polarity",
-    ] {
-        if children(node)
-            .iter()
-            .filter(|child| child.name().value() == name)
-            .count()
-            > 1
-        {
-            errors.push(err(
-                node_range(node),
-                format!("`{name}` given twice"),
-                "keep one",
-            ));
-        }
-    }
-
-    let Some((bus, bus_span)) = child_string(node, "bus", errors) else {
-        errors.push(err(
-            span.clone(),
-            "`device_recipe` has no `bus`",
-            "name the bus kind, e.g. `bus \"i2c\"`",
-        ));
-        return None;
-    };
-    if !matches!(bus.as_str(), "i2c" | "spi" | "uart" | "rmt") {
-        errors.push(err(
-            bus_span,
-            format!("`{bus}` is not a bus kind"),
-            "write `bus \"i2c\"`, `bus \"spi\"`, `bus \"uart\"` or `bus \"rmt\"`",
-        ));
-        return None;
-    }
-    // The element must expose that peripheral as a `bus` reference, so the
-    // recipe and the attributes cannot disagree about what it binds to.
-    match attrs.iter().find(|attr| attr.name == "bus") {
-        Some(AttrDef {
-            kind: AttrKind::Ref { to },
-            ..
-        }) if to.iter().any(|target| target == &bus) => {}
-        _ => {
-            errors.push(err(
-                span.clone(),
-                format!("`<{tag}>` has no `bus` reference to `{bus}`"),
-                format!("write `attr \"bus\" kind=\"ref\" to=\"{bus}\" required=#true`"),
-            ));
-            return None;
-        }
-    }
-
-    let Some((feature, feature_span)) = child_string(node, "feature", errors) else {
-        errors.push(err(
-            span.clone(),
-            "`device_recipe` has no `feature`",
-            "name the `espforge-drivers` feature, e.g. `feature=\"ssd1306\"`",
-        ));
-        return None;
-    };
-    if feature.is_empty() {
-        errors.push(err(
-            feature_span,
-            "`feature` is empty",
-            "name the `espforge-drivers` feature",
-        ));
-        return None;
-    }
-
-    let kind = child_string(node, "kind", errors)
-        .map(|(kind, _)| kind)
-        .unwrap_or_else(|| "device".to_string());
-
-    let Some((ty, ty_span)) = child_string(node, "type", errors) else {
-        errors.push(err(
-            span.clone(),
-            "`device_recipe` has no `type`",
-            "name the generated field's Rust type, e.g. `type=\"espforge_drivers::Scd4x\"`",
-        ));
-        return None;
-    };
-
-    let Some((new, new_span)) = child_string(node, "new", errors) else {
-        errors.push(err(
-            span.clone(),
-            "`device_recipe` has no `new`",
-            "name the constructor, e.g. `new=\"espforge_drivers::Scd4x::new\"`",
-        ));
-        return None;
-    };
-    if !is_rust_path(&new) {
-        errors.push(err(
-            new_span,
-            "`new` must be a Rust path such as `espforge_drivers::Scd4x::new`",
-            "segments are identifiers separated by `::`",
-        ));
-        return None;
-    }
-
-    let address = parse_needs_address(node, errors);
-    let (runtimes, async_mode) = parse_runtimes(node, errors);
-    let endpoint = parse_path_child(node, "endpoint", errors);
-    let spi_config = children(node)
-        .iter()
-        .any(|child| child.name().value() == "spi_config");
-    let cs_polarity = parse_cs_polarity(node, errors);
-
-    // A per-device transfer configuration only makes sense on SPI, and the
-    // element must declare the two attributes the lowerer consumes.
-    if spi_config {
-        if bus != "spi" {
-            errors.push(err(
-                span.clone(),
-                format!("`{tag}` declares `spi_config` but binds to `{bus}`"),
-                "a per-device configuration belongs on an `spi` device",
-            ));
-        }
-        for name in ["mode", "frequency"] {
-            if !attrs.iter().any(|attr| attr.name == name) {
-                errors.push(err(
-                    span.clone(),
-                    format!("`{tag}` declares `spi_config` without a `{name}` attribute"),
-                    format!("write `attr \"{name}\" ...`, or drop `spi_config`"),
-                ));
-            }
-        }
-    }
-
-    // A polarity is a fact about the part's select line, so it is only legal
-    // where there is one.
-    if cs_polarity != CsPolarity::Low && bus != "spi" {
-        errors.push(err(
-            span.clone(),
-            format!("`{tag}` declares `cs_polarity` but binds to `{bus}`"),
-            "chip-select polarity belongs on an `spi` device",
-        ));
-    }
-
-    // A recipe that needs an address is only valid on an I2C device, and the
-    // element must declare the attribute the project fills in.
-    if !matches!(address, AddressNeed::None) {
-        if bus != "i2c" {
-            errors.push(err(
-                span.clone(),
-                format!("`{tag}` needs an I2C address but binds to `{bus}`"),
-                "a `needs_address` recipe belongs on an `i2c` device",
-            ));
-        }
-        if attrs
-            .iter()
-            .find(|attr| attr.name == "address")
-            .map(|attr| &attr.kind)
-            != Some(&AttrKind::Hex)
-        {
-            errors.push(err(
-                span.clone(),
-                format!("`<{tag}>` needs an `address` attribute"),
-                "write `attr \"address\" kind=\"hex\" required=#true`",
-            ));
-        }
-    }
-
-    let mut deps: Vec<String> = Vec::new();
-    for child in children(node) {
-        if child.name().value() == "deps" {
-            deps.extend(
-                positional_strings(child, errors)
-                    .into_iter()
-                    .map(|(dep, _)| dep),
-            );
-        }
-    }
-
-    let mut args: Vec<DeviceArg> = Vec::new();
-    for child in children(node) {
-        match child.name().value() {
-            // The scalars were collected above, by name.
-            "bus" | "feature" | "kind" | "type" | "new" | "deps" | "needs_address" | "runtime"
-            | "endpoint" | "spi_config" | "cs_polarity" => {}
-            "arg" => parse_device_arg(child, tag, attrs, &mut args, errors),
-            other => errors.push(err(
-                node_range(child),
-                format!("unknown node `{other}` in `device_recipe` of `{tag}`"),
-                "expected bus, feature, kind, type, new, deps, needs_address, runtime, \
-                 endpoint, spi_config, cs_polarity or arg",
-            )),
-        }
-    }
-
-    // A slot per attribute, and no attribute without a slot: a device recipe
-    // that reads an attribute nowhere is a mistake, not a fixed value. `id`,
-    // `bus` and the wiring attributes (`address`, `cs`) are consumed by the
-    // lowerer itself, not by a constructor slot.
-    for attr in attrs {
-        if matches!(attr.name.as_str(), "id" | "bus" | "address" | "cs" | "init") {
-            continue;
-        }
-        if spi_config && matches!(attr.name.as_str(), "mode" | "frequency") {
-            continue;
-        }
-        if !args.iter().any(|arg| arg.name == attr.name) {
-            errors.push(err(
-                attr.span.clone(),
-                format!("`{tag}.{}` has no `arg` in `device_recipe`", attr.name),
-                "a device recipe names every attribute except `id` and its `bus`",
-            ));
-        }
-    }
-
-    // Every type placeholder names a slot the recipe fills.
-    for slot in slots(&ty)
-        .into_iter()
-        .chain(async_mode.ty.as_deref().map(slots).unwrap_or_default())
-    {
-        if !args.iter().any(|arg| arg.name == slot) {
-            errors.push(err(
-                ty_span.clone(),
-                format!("`type` uses `{{{slot}}}`, which is not an `arg`"),
-                "add that `arg`, or drop the placeholder",
-            ));
-        }
-    }
-
-    // A v1 recipe wrote `needs_address`, not a `{address}` placeholder, and
-    // always took the bus first: `({bus_device}, [{address}, ..args])`.
-    let mut ctor_args: Vec<CtorArg> = vec![CtorArg::Bus];
-    if matches!(&address, AddressNeed::Any | AddressNeed::Fixed(_)) {
-        ctor_args.push(CtorArg::Address);
-    }
-    ctor_args.extend(args.into_iter().map(CtorArg::Slot));
-
-    Some(DeviceRecipe {
-        bus,
-        rmt: None,
-        feature,
-        kind,
-        ty,
-        new,
-        fallible: true,
-        deps,
-        args: ctor_args,
-        steps: Vec::new(),
-        address,
-        address_default: None,
-        address_allowed: None,
-        address_map: None,
-        parts: Vec::new(),
-        dependencies: Vec::new(),
-        transports: Vec::new(),
-        runtimes,
-        async_mode,
-        endpoint,
-        spi_config,
-        cs_polarity,
-        span,
-    })
-}
-
-/// Parse the `runtime` children of a `device_recipe`.
-///
-/// `runtime "blocking"` and `runtime "async"` may appear together. No line
-/// means blocking (the shape every driver had before the attribute existed);
-/// an unknown or repeated value is a load error, so a typo cannot quietly
-/// narrow what a driver supports.
-fn parse_runtimes(node: &KdlNode, errors: &mut Vec<SchemaError>) -> (Runtimes, AsyncMode) {
-    let mut runtimes = Runtimes {
-        blocking: false,
-        asynchronous: false,
-    };
-    let mut mode = AsyncMode::default();
-    let mut seen = false;
-    for child in children(node) {
-        if child.name().value() != "runtime" {
-            continue;
-        }
-        seen = true;
-        let Some(value) = child.get(0).and_then(|value| value.as_string()) else {
-            errors.push(err(
-                node_range(child),
-                "`runtime` needs a value",
-                "write `runtime \"blocking\"` or `runtime \"async\"`",
-            ));
-            continue;
-        };
-        match value {
-            "blocking" => {
-                if runtimes.blocking {
-                    errors.push(err(
-                        node_range(child),
-                        "`runtime \"blocking\"` given twice",
-                        "keep one line per mode",
-                    ));
-                } else {
-                    runtimes.blocking = true;
-                }
-                if !children(child).is_empty() {
-                    errors.push(err(
-                        node_range(child),
-                        "`runtime \"blocking\"` takes no block",
-                        "the per-mode `type`/`new` block belongs on `runtime \"async\"`",
-                    ));
-                }
-            }
-            "async" => {
-                if runtimes.asynchronous {
-                    errors.push(err(
-                        node_range(child),
-                        "`runtime \"async\"` given twice",
-                        "keep one line per mode",
-                    ));
-                } else {
-                    runtimes.asynchronous = true;
-                }
-                for entry in children(child) {
-                    let name = entry.name().value();
-                    if !matches!(name, "type" | "new" | "feature" | "endpoint") {
-                        errors.push(err(
-                            node_range(entry),
-                            format!("unknown node `{name}` in `runtime \"async\"`"),
-                            "expected type, new, feature or endpoint",
-                        ));
-                        continue;
-                    }
-                    let Some((text, span)) = child_string(child, name, errors) else {
-                        continue;
-                    };
-                    if name == "new" && !is_rust_path(&text) {
-                        errors.push(err(
-                            span,
-                            format!("`{name}` must be a Rust path"),
-                            "segments are identifiers separated by `::`",
-                        ));
-                        continue;
-                    }
-                    // An `endpoint` is a type, so a generic one is legal; it
-                    // takes no `{placeholder}`.
-                    if name == "endpoint" {
-                        if let Some(placeholder) = driver::first_placeholder(&text) {
-                            errors.push(err(
-                                span,
-                                format!("`{name}` takes no `{{placeholder}}`"),
-                                format!(
-                                    "remove `{{{placeholder}}}`: an endpoint is a type, not a template"
-                                ),
-                            ));
-                            continue;
-                        }
-                        driver::validate_type_in(&text, name, span.clone(), errors);
-                    }
-                    if name == "feature" && text.is_empty() {
-                        errors.push(err(span, "`feature` is empty", "name the async feature"));
-                        continue;
-                    }
-                    let slot = match name {
-                        "type" => &mut mode.ty,
-                        "new" => &mut mode.new,
-                        "feature" => &mut mode.feature,
-                        _ => &mut mode.endpoint,
-                    };
-                    if slot.is_some() {
-                        errors.push(err(
-                            span,
-                            format!("`{name}` given twice in `runtime \"async\"`"),
-                            "keep one",
-                        ));
-                    } else {
-                        *slot = Some(text);
-                    }
-                }
-                if mode.ty.is_none() || mode.new.is_none() {
-                    errors.push(err(
-                        node_range(child),
-                        "`runtime \"async\"` needs `type` and `new`",
-                        "name both the async field type and its constructor",
-                    ));
-                }
-            }
-            other => errors.push(err(
-                node_range(child),
-                format!("`{other}` is not a bus mode"),
-                "write `runtime \"blocking\"` or `runtime \"async\"`",
-            )),
-        }
-    }
-    if seen {
-        (runtimes, mode)
-    } else {
-        (Runtimes::blocking(), mode)
-    }
-}
-
-/// The first positional string of the optional child `name`, validated as a
-/// Rust type when present.
-///
-/// Only `endpoint` uses this: it is the type the bus helper already returns, so
-/// a generic type is legal and there is nothing for a `{placeholder}` to fill.
-fn parse_path_child(node: &KdlNode, name: &str, errors: &mut Vec<SchemaError>) -> Option<String> {
-    let (text, span) = child_string(node, name, errors)?;
-    if let Some(placeholder) = driver::first_placeholder(&text) {
-        errors.push(err(
-            span,
-            format!("`{name}` takes no `{{placeholder}}`"),
-            format!("remove `{{{placeholder}}}`: an endpoint is a type, not a template"),
-        ));
-        return None;
-    }
-    driver::validate_type_in(&text, name, span, errors);
-    Some(text)
-}
-
-/// The optional `cs_polarity` child: `"low"` (the default) or `"high"`.
-fn parse_cs_polarity(node: &KdlNode, errors: &mut Vec<SchemaError>) -> CsPolarity {
-    let Some((text, span)) = child_string(node, "cs_polarity", errors) else {
-        return CsPolarity::Low;
-    };
-    match text.as_str() {
-        "low" => CsPolarity::Low,
-        "high" => CsPolarity::High,
-        other => {
-            errors.push(err(
-                span,
-                format!("`{other}` is not a chip-select polarity"),
-                "write `cs_polarity \"low\"` or `cs_polarity \"high\"`",
-            ));
-            CsPolarity::Low
-        }
-    }
-}
-
-/// Parse the `needs_address` child of a `device_recipe`, which is optional.
-///
-/// Bare (`needs_address`) means the project's `.espf` picks any usable
-/// address; with a value (`needs_address "0x62"`) the part fixes it. A value
-/// outside [`USABLE_I2C_ADDRESSES`] is a load error, with its own span.
-fn parse_needs_address(node: &KdlNode, errors: &mut Vec<SchemaError>) -> AddressNeed {
-    let mut seen: Option<&KdlNode> = None;
-    for child in children(node) {
-        if child.name().value() != "needs_address" {
-            continue;
-        }
-        if seen.is_some() {
-            errors.push(err(
-                node_range(child),
-                "`needs_address` given twice",
-                "keep one",
-            ));
-            continue;
-        }
-        seen = Some(child);
-    }
-    let Some(child) = seen else {
-        return AddressNeed::None;
-    };
-
-    let values = positional_strings(child, errors);
-    match values.as_slice() {
-        [] => AddressNeed::Any,
-        [(text, at)] => match hex_byte(text) {
-            Some(address) if USABLE_I2C_ADDRESSES.contains(&address) => AddressNeed::Fixed(address),
-            _ => {
-                errors.push(err(
-                    at.clone(),
-                    format!("`{text}` is not a usable I2C address"),
-                    "write a 7-bit address in 0x08..=0x77, for example `0x62`",
-                ));
-                AddressNeed::None
-            }
-        },
-        _ => {
-            errors.push(err(
-                node_range(child),
-                "`needs_address` takes one address",
-                "write `needs_address` or `needs_address \"0x62\"`",
-            ));
-            AddressNeed::None
-        }
-    }
-}
-
 /// A `0x..` or decimal byte.
-pub(crate) fn hex_byte(text: &str) -> Option<u8> {
+pub fn hex_byte(text: &str) -> Option<u8> {
     match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         Some(hex) => u8::from_str_radix(hex, 16).ok(),
         None => text.parse().ok(),
@@ -2478,163 +1694,6 @@ pub(crate) fn child_string(
             None
         }
     }
-}
-
-/// Parse and validate one `arg` slot of a [`DeviceRecipe`].
-fn parse_device_arg(
-    node: &KdlNode,
-    tag: &str,
-    attrs: &[AttrDef],
-    args: &mut Vec<DeviceArg>,
-    errors: &mut Vec<SchemaError>,
-) {
-    let span = node_range(node);
-    let mut names = positional_strings(node, errors);
-    if names.is_empty() {
-        errors.push(err(span, "`arg` has no name", "write `arg \"attr\" ...`"));
-        return;
-    }
-    let (name, name_span) = names.remove(0);
-    if args.iter().any(|arg| arg.name == name) {
-        errors.push(err(
-            name_span,
-            format!("duplicate `arg` `{name}`"),
-            "each argument slot is declared once",
-        ));
-        return;
-    }
-    let Some(attr) = attrs.iter().find(|attr| attr.name == name) else {
-        errors.push(err(
-            name_span,
-            format!("`<{tag}>` has no attribute `{name}`"),
-            "an `arg` reads one of the element's own attributes",
-        ));
-        return;
-    };
-
-    let pin = prop(node, "pin", errors).map(|(template, _)| template);
-    let mut map: Vec<(String, String)> = Vec::new();
-    for child in children(node) {
-        match child.name().value() {
-            "map" => {
-                let strings = positional_strings(child, errors);
-                if strings.len() != 2 {
-                    errors.push(err(
-                        node_range(child),
-                        "`map` takes a spelling and an expression",
-                        "write `map \"128x64\" \"espforge_drivers::Oled128x64\"`",
-                    ));
-                    continue;
-                }
-                map.push((strings[0].0.clone(), strings[1].0.clone()));
-            }
-            other => errors.push(err(
-                node_range(child),
-                format!("unknown node `{other}` in `arg` `{name}`"),
-                "expected `map`",
-            )),
-        }
-    }
-
-    let direction = match prop(node, "direction", errors) {
-        Some((direction, direction_span)) => match direction.as_str() {
-            "input" => PinDirection::Input,
-            "output" => PinDirection::Output,
-            "bidirectional" => PinDirection::Bidirectional,
-            other => {
-                errors.push(err(
-                    direction_span,
-                    "`direction` must be `input`, `output` or `bidirectional`",
-                    format!("`{other}` is none of them"),
-                ));
-                PinDirection::Output
-            }
-        },
-        None => PinDirection::Output,
-    };
-
-    match (&pin, map.is_empty()) {
-        (Some(_), false) => {
-            errors.push(err(
-                span,
-                format!("`arg \"{name}\"` has both `pin=` and a `map`"),
-                "a slot is either a claimed pin or a mapped value",
-            ));
-            return;
-        }
-        (None, true) => {
-            errors.push(err(
-                span,
-                format!("`arg \"{name}\"` has neither `pin=` nor a `map`"),
-                "write `pin=\"..{n}..\"` or `map \"spelling\" \"expression\"`",
-            ));
-            return;
-        }
-        _ => {}
-    }
-
-    if let Some(template) = &pin {
-        if !matches!(attr.kind, AttrKind::Ref { .. }) {
-            errors.push(err(
-                name_span,
-                format!("`{tag}.{name}` is `{}`", attr.kind.display()),
-                "a `pin` slot reads a `ref` attribute, usually to `gpio`",
-            ));
-        }
-        if !template.contains("{n}") {
-            errors.push(err(
-                span.clone(),
-                format!("`arg \"{name}\"` has no `{{n}}` in its `pin=`"),
-                "the claimed pin number is substituted for `{n}`",
-            ));
-        }
-    } else {
-        // Every value the attribute allows is mapped, and nothing else is:
-        // that is what keeps a `choice` from reaching emission unmapped.
-        let spellings: Vec<String> = match &attr.kind {
-            AttrKind::Choice(choices) => choices.clone(),
-            AttrKind::Bool => vec!["true".to_string(), "false".to_string()],
-            other => {
-                errors.push(err(
-                    name_span,
-                    format!("`{tag}.{name}` is `{}`", other.display()),
-                    "a `map` slot reads a `choice` or `bool` attribute",
-                ));
-                Vec::new()
-            }
-        };
-        for spelling in &spellings {
-            if !map.iter().any(|(mapped, _)| mapped == spelling) {
-                errors.push(err(
-                    span.clone(),
-                    format!("`arg \"{name}\"` has no mapping for `{spelling}`"),
-                    "every value the attribute allows needs a `map`",
-                ));
-            }
-        }
-        for (mapped, _) in &map {
-            if !spellings.is_empty() && !spellings.contains(mapped) {
-                errors.push(err(
-                    span.clone(),
-                    format!("`{mapped}` is not a value of `{tag}.{name}`"),
-                    format!("choices: {}", spellings.join(", ")),
-                ));
-            }
-        }
-    }
-
-    args.push(DeviceArg {
-        name,
-        map: (!map.is_empty()).then_some(map),
-        pin,
-        direction,
-        // The v2 `pin "<name>"` declarations carry these; this older `arg`
-        // form leaves them at the runtime's own defaults.
-        open_drain: false,
-        level: None,
-        pull: None,
-        span,
-    });
 }
 
 /// Parse and validate the `service_recipe` child of a `# services` element.
@@ -2928,14 +1987,14 @@ fn parse_service_field(
         ));
         return;
     }
-    if !attrs.iter().any(|attr| attr.name == name) {
+    let Some(declared) = attrs.iter().find(|attr| attr.name == name) else {
         errors.push(err(
             name_span,
             format!("`<{tag}>` has no attribute `{name}`"),
             "a `field` reads one of the element's own attributes",
         ));
         return;
-    }
+    };
 
     let expr = prop(node, "as", errors).map(|(expr, _)| expr);
     let min = prop_u32(node, "min", errors);
@@ -2957,10 +2016,6 @@ fn parse_service_field(
     let is_const = prop_flag(node, "const");
 
     if is_const {
-        let declared = attrs
-            .iter()
-            .find(|attr| attr.name == name)
-            .expect("the attribute was found above");
         if expr.is_some() {
             errors.push(err(
                 span.clone(),
@@ -3194,10 +2249,7 @@ pub(crate) fn parse_attr(node: &KdlNode, attrs: &mut Vec<AttrDef>, errors: &mut 
         }
     }
 
-    let default = props(node, "default", errors)
-        .into_iter()
-        .next()
-        .map(|(d, _)| d);
+    let default = props(node, "default", errors).into_iter().next();
     let range = match props(node, "range", errors).into_iter().next() {
         Some((text, span)) => match parse_range(&text) {
             Some((low, high)) if low <= high => Some((low, high)),
@@ -3248,6 +2300,21 @@ pub(crate) fn parse_attr(node: &KdlNode, attrs: &mut Vec<AttrDef>, errors: &mut 
     let of = props(node, "of", errors).into_iter().next();
     let kind = build_kind(&name, &kind_name, kind_span, choices, to, of, errors);
 
+    // A default is a value like any other: check it against the kind, the
+    // range and the choices here, so a bad `.kdl` is a load error rather than
+    // a value lowering has to trust. `parse_option` checks its own the same
+    // way.
+    let default = match default {
+        Some((text, span)) => match check_default(&text, &kind, range) {
+            Ok(()) => Some(text),
+            Err((summary, detail)) => {
+                errors.push(err(span, summary, detail));
+                None
+            }
+        },
+        None => None,
+    };
+
     attrs.push(AttrDef {
         name,
         kind,
@@ -3257,6 +2324,43 @@ pub(crate) fn parse_attr(node: &KdlNode, attrs: &mut Vec<AttrDef>, errors: &mut 
         help,
         span,
     });
+}
+
+/// Check a declared `default=` against the attribute's kind, `range` and
+/// `choices`.
+///
+/// Only a `str`, `freq`, `ref` and `pin_or_ref` default is accepted as written:
+/// the first two are free text, and a reference is checked where it resolves.
+fn check_default(
+    text: &str,
+    kind: &AttrKind,
+    range: Option<(u32, u32)>,
+) -> Result<(), (String, String)> {
+    let accepted = match kind {
+        AttrKind::List(_) => {
+            return Err((
+                "a list attribute cannot have a default".to_string(),
+                "remove `default=`".to_string(),
+            ));
+        }
+        AttrKind::Bool => matches!(text, "true" | "false"),
+        AttrKind::Pin => text.parse::<u8>().is_ok(),
+        AttrKind::Hex => hex_byte(text).is_some(),
+        AttrKind::U32 => match text.parse::<u32>() {
+            Ok(number) => range.is_none_or(|(low, high)| (low..=high).contains(&number)),
+            Err(_) => false,
+        },
+        AttrKind::Choice(choices) => choices.iter().any(|choice| choice == text),
+        AttrKind::Ident => !text.is_empty(),
+        AttrKind::Str | AttrKind::Freq | AttrKind::Ref { .. } | AttrKind::PinOrRef => true,
+    };
+    if accepted {
+        return Ok(());
+    }
+    Err((
+        "default is not a value of this kind".to_string(),
+        format!("`{text}` is not {}", kind.display()),
+    ))
 }
 
 /// Parse a `range="0..=3"` property into its inclusive bounds.
@@ -3602,7 +2706,7 @@ fn check_references(schema: &Schema, errors: &mut Vec<SchemaError>) {
 /// name the spec element writes.
 fn check_compositions(schema: &Schema, errors: &mut Vec<SchemaError>) {
     for element in &schema.elements {
-        let Some(recipe) = &element.device_recipe else {
+        let Some(recipe) = &element.driver else {
             continue;
         };
         for part in &recipe.parts {
@@ -3614,11 +2718,11 @@ fn check_compositions(schema: &Schema, errors: &mut Vec<SchemaError>) {
                 ));
                 continue;
             };
-            let Some(part_recipe) = &part_element.device_recipe else {
+            let Some(part_recipe) = &part_element.driver else {
                 errors.push(err(
                     part.span.clone(),
                     format!("`<{}>` is not a driver", part.tag),
-                    "`compose` builds a device, so the tag must declare a device recipe",
+                    "`compose` builds a device, so the tag must declare a driver recipe",
                 ));
                 continue;
             };
@@ -3804,9 +2908,9 @@ options {
             assert!(schema.section_named(section).is_some(), "{section}");
         }
         // The `# devices` elements live beside the drivers that implement
-        // them (`espforge-drivers/drivers.schema.kdl`), so this file is the
-        // core vocabulary only: 23 elements.
-        assert_eq!(schema.elements.len(), 23);
+        // them (`espforge-schema/manifests/*.kdl`), so this file is the core
+        // vocabulary only: 26 elements.
+        assert_eq!(schema.elements.len(), 26);
         for tag in [
             "project",
             "chip",
@@ -3819,7 +2923,10 @@ options {
             "i2c",
             "spi",
             "uart",
+            "ledc",
+            "pcnt",
             "rmt",
+            "reserve",
             "wifi",
             "led",
             "button",
@@ -3834,7 +2941,7 @@ options {
         ] {
             assert!(schema.element(tag).is_some(), "{tag}");
         }
-        assert_eq!(schema.elements_in("peripherals").count(), 6);
+        assert_eq!(schema.elements_in("peripherals").count(), 9);
         assert_eq!(schema.elements_in("devices").count(), 4);
         assert_eq!(schema.elements_in("services").count(), 6);
 
@@ -4052,6 +3159,33 @@ element "led" section="peripherals" {
     }
 
     #[test]
+    fn a_default_outside_its_kind_range_or_choices_is_a_load_error() {
+        let src = r##"
+section "peripherals" { summary "s"; description "d" }
+element "gpio" section="peripherals" {
+    summary "A pin"
+    attr "pin" kind="pin" required=#true default="999"
+    attr "speed" kind="u32" range="0..=3" default="9"
+    attr "mode" kind="choice" default="sideways" { choices "fast" "slow" }
+    example "one" #"<gpio pin="4" />"#
+}
+"##;
+        let errors = load(src).unwrap_err();
+        let messages: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(messages.len(), 3, "{messages:?}");
+        assert!(
+            messages
+                .iter()
+                .all(|m| m.contains("default is not a value of this kind")),
+            "{messages:?}"
+        );
+        assert!(
+            errors.iter().all(|e| !e.label.is_empty()),
+            "every error explains itself"
+        );
+    }
+
+    #[test]
     fn reserved_names_and_missing_summaries_are_errors() {
         let src = r##"
 section "devices" { summary "s"; description "d" }
@@ -4076,6 +3210,32 @@ element "bare" section="devices" {
         assert!(
             messages.iter().any(|m| m.contains("no example")),
             "{messages:?}"
+        );
+    }
+
+    /// The v1 `element` front end is gone, so its children are refused with a
+    /// message that names the replacement format instead of "unknown node".
+    #[test]
+    fn a_v1_device_recipe_is_refused() {
+        let src = r##"
+section "devices" { summary "s"; description "d" }
+element "sensor" section="devices" {
+    summary "A sensor"
+    device_recipe {
+        bus "i2c"
+        feature "sensor"
+        type "demo::Sensor"
+        new "demo::Sensor::new"
+    }
+    example "minimal" #"<sensor id="air" />"#
+}
+"##;
+        let errors = load(src).unwrap_err();
+        assert!(
+            errors.iter().any(|error| error
+                .message
+                .contains("`device_recipe` is part of the removed v1 driver format")),
+            "{errors:?}"
         );
     }
 
@@ -4314,78 +3474,64 @@ element "gpio" section="peripherals" {
         assert_eq!(only_message(&src), "`recipe` given twice");
     }
 
-    /// A schema with one I2C peripheral and one device bound to it.
-    const DEVICE_RECIPE: &str = r##"
-section "peripherals" { summary "s"; description "d" }
-section "devices" { summary "s"; description "d" }
-element "i2c" section="peripherals" {
-    summary "An I2C bus"
-    attr "id" kind="ident" required=#true
-    example "minimal" #"<i2c id="i2c0" />"#
-}
-element "sensor" section="devices" {
-    summary "A sensor"
-    device_recipe {
-        bus "i2c"
-        feature "sensor"
-        kind "sensor"
-        type "espforge_drivers::Sensor"
-        new "espforge_drivers::Sensor::new"
-        needs_address "0x62"
-    }
-    attr "id" kind="ident" required=#true
-    attr "bus" kind="ref" to="i2c" required=#true
-    attr "address" kind="hex" required=#true
-    example "minimal" #"<sensor id="air" bus="$i2c0" address="0x62" />"#
-}
-"##;
-
-    #[test]
-    fn needs_address_parses_bare_and_with_a_fixed_value() {
-        let schema = load(DEVICE_RECIPE).unwrap();
-        let recipe = schema
-            .element("sensor")
-            .unwrap()
-            .device_recipe
-            .as_ref()
-            .unwrap();
-        assert_eq!(recipe.address, AddressNeed::Fixed(0x62));
-
-        // Bare: any usable address the `.espf` declares.
-        let src = DEVICE_RECIPE.replace(" needs_address \"0x62\"", " needs_address");
-        let schema = load(&src).unwrap();
-        let recipe = schema
-            .element("sensor")
-            .unwrap()
-            .device_recipe
-            .as_ref()
-            .unwrap();
-        assert_eq!(recipe.address, AddressNeed::Any);
-
-        // Absent: the device takes whatever handle it is given.
-        let src = DEVICE_RECIPE.replace("        needs_address \"0x62\"\n", "");
-        let schema = load(&src).unwrap();
-        let recipe = schema
-            .element("sensor")
-            .unwrap()
-            .device_recipe
-            .as_ref()
-            .unwrap();
-        assert_eq!(recipe.address, AddressNeed::None);
+    fn dependency(package: &str, version: Option<&str>) -> Dependency {
+        Dependency {
+            package: package.into(),
+            version: version.map(str::to_string),
+            path: None,
+            git: None,
+            rev: None,
+            features: Vec::new(),
+            async_features: Vec::new(),
+            async_default_features: None,
+            default_features: true,
+            modes_are_exclusive: false,
+        }
     }
 
     #[test]
-    fn a_reserved_fixed_address_is_refused() {
-        let src = DEVICE_RECIPE.replace("\"0x62\"", "\"0x7F\"");
-        assert_eq!(only_message(&src), "`0x7F` is not a usable I2C address");
-    }
-
-    #[test]
-    fn a_second_needs_address_is_refused() {
-        let src = DEVICE_RECIPE.replace(
-            "        needs_address \"0x62\"\n",
-            "        needs_address \"0x62\"\n        needs_address \"0x62\"\n",
+    fn near_versions_of_one_crate_are_one_source() {
+        assert!(
+            dependency("embedded-graphics", Some("0.8.1"))
+                .same_source(&dependency("embedded-graphics", Some("0.8.2")))
         );
-        assert_eq!(only_message(&src), "`needs_address` given twice");
+        assert!(
+            !dependency("embedded-graphics", Some("0.8.1"))
+                .same_source(&dependency("embedded-graphics", Some("0.9.0")))
+        );
+    }
+
+    #[test]
+    fn a_missing_version_is_compatible_with_any_version() {
+        assert!(
+            dependency("embedded-graphics", None)
+                .same_source(&dependency("embedded-graphics", Some("0.8.1")))
+        );
+    }
+
+    #[test]
+    fn a_different_revision_is_a_different_source() {
+        let mut left = dependency("esp-hal", Some("1.2.2"));
+        let mut right = dependency("esp-hal", Some("1.2.2"));
+        left.git = Some("https://example.invalid/hal".into());
+        left.rev = Some("aaa".into());
+        right.git = left.git.clone();
+        right.rev = Some("bbb".into());
+        assert!(!left.same_source(&right));
+    }
+
+    #[test]
+    fn absorbing_keeps_the_stricter_requirement_and_both_feature_sets() {
+        let mut left = dependency("embedded-graphics", Some("0.8.1"));
+        left.features = vec!["font".into()];
+        let mut right = dependency("embedded-graphics", Some("0.8.2"));
+        right.features = vec!["font".into(), "fixed".into()];
+        right.default_features = false;
+
+        left.absorb(&right);
+
+        assert_eq!(left.version.as_deref(), Some("0.8.2"));
+        assert_eq!(left.features, ["font", "fixed"]);
+        assert!(!left.default_features);
     }
 }

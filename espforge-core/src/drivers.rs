@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use espforge_elements::Board;
+use espforge_ir::model::Board;
 use espforge_schema::{Element, Schema};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -58,7 +58,7 @@ pub struct Manifest {
 #[derive(Debug, Clone, Default)]
 pub struct Manifests {
     pub files: Vec<Manifest>,
-    /// `SCHEMA_V1_DEPRECATED` lines, one per v1 file read.
+    /// Warnings to print with this run, one line each.
     pub warnings: Vec<String>,
 }
 
@@ -130,7 +130,6 @@ fn read_dir(dir: &Path, tier: Tier, manifests: &mut Manifests) -> Result<(), Str
         if path.is_file() && path.extension().is_some_and(|ext| ext == "kdl") {
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| format!("cannot read '{}': {e}", path.display()))?;
-            warn_v1(&path, &text, manifests);
             manifests.files.push(Manifest { path, tier, text });
         }
     }
@@ -172,7 +171,6 @@ fn read_locked_cache(
         }
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read '{}': {e}", path.display()))?;
-        warn_v1(&path, &text, manifests);
         manifests.files.push(Manifest {
             path,
             tier: Tier::Cache,
@@ -180,19 +178,6 @@ fn read_locked_cache(
         });
     }
     Ok(())
-}
-
-fn warn_v1(path: &Path, text: &str, manifests: &mut Manifests) {
-    if text.contains("device_recipe")
-        && text
-            .lines()
-            .any(|line| line.trim_start().starts_with("element "))
-    {
-        manifests.warnings.push(format!(
-            "SCHEMA_V1_DEPRECATED: '{}' uses the v1 `element` format; run `espforge driver migrate` to convert it (v1 support is removed one release after v2 ships)",
-            path.display()
-        ));
-    }
 }
 
 // ------------------------------------------------------------------ lockfile
@@ -275,6 +260,17 @@ pub struct LockCrate {
     pub path: Option<String>,
 }
 
+impl LockCrate {
+    /// The lock's crate half for the dependency that implements a driver.
+    fn from_dependency(dependency: &espforge_schema::Dependency) -> Self {
+        Self {
+            package: dependency.package.clone(),
+            version: dependency.version.clone(),
+            path: dependency.path.clone(),
+        }
+    }
+}
+
 /// The metadata written beside a cache entry.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct SourceMeta {
@@ -355,7 +351,7 @@ pub fn used(schema: &Schema, manifests: &Manifests, board: &Board) -> Vec<UsedDr
     let tags: std::collections::BTreeSet<&str> = board
         .devices
         .iter()
-        .filter_map(espforge_elements::Device::as_bus)
+        .filter_map(espforge_ir::model::Device::as_bus)
         .map(|device| device.tag.as_str())
         .collect();
     schema
@@ -394,11 +390,10 @@ fn lock_entry(element: &Element, file: &Manifest) -> LockEntry {
                 payload_sha256: meta.payload_sha256,
                 dependencies,
                 cache_path: Some(file.path.clone()),
-                krate: element.package.as_ref().map(|package| LockCrate {
-                    package: package.package.clone(),
-                    version: package.version.clone(),
-                    path: package.path.clone(),
-                }),
+                krate: element
+                    .implementation
+                    .as_ref()
+                    .map(LockCrate::from_dependency),
                 package_sha256: None,
             };
         }
@@ -416,11 +411,10 @@ fn lock_entry(element: &Element, file: &Manifest) -> LockEntry {
         source: file.path.display().to_string(),
         manifest_sha256: sha256_hex(file.text.as_bytes()),
         dependencies,
-        krate: element.package.as_ref().map(|package| LockCrate {
-            package: package.package.clone(),
-            version: package.version.clone(),
-            path: package.path.clone(),
-        }),
+        krate: element
+            .implementation
+            .as_ref()
+            .map(LockCrate::from_dependency),
         ..LockEntry::default()
     }
 }
@@ -526,76 +520,6 @@ pub fn verify(lock: Option<&DriversLock>, used: &[UsedDriver]) -> Result<(), Vec
     }
 }
 
-/// Resolve every driver dependency's `path` to an absolute path.
-///
-/// The path is relative to the manifest that declared it. It must stay inside
-/// the project or inside that manifest's directory, so a fetched manifest
-/// cannot name a crate anywhere on the machine.
-pub fn resolve_package_paths(board: &mut Board, project_dir: &Path) -> Result<(), String> {
-    let root = project_dir
-        .canonicalize()
-        .unwrap_or_else(|_| project_dir.to_path_buf());
-    for (driver, tag) in board.devices.iter_mut().filter_map(|device| match device {
-        espforge_elements::Device::Bus(device) => Some((&mut device.driver, device.tag.as_str())),
-        espforge_elements::Device::Pins(device) => {
-            Some((&mut device.driver, device.tag.as_str()))
-        }
-        espforge_elements::Device::Pin(_) | espforge_elements::Device::Rmt(_) => None,
-    }) {
-        let base = driver
-            .manifest
-            .as_deref()
-            .and_then(|manifest| Path::new(manifest).parent())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| root.clone());
-        let base = base.canonicalize().unwrap_or(base);
-        let allowed = if base.starts_with(&root) {
-            root.clone()
-        } else {
-            base.parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| base.clone())
-        };
-        for dependency in &mut driver.dependencies {
-            let Some(path) = dependency.path.clone() else {
-                continue;
-            };
-            let resolved = resolve_one(&base, &allowed, tag, &dependency.package, &path)?;
-            dependency.path = Some(resolved);
-        }
-        if let Some(package) = &mut driver.package
-            && let Some(path) = package.path.clone()
-        {
-            let resolved = resolve_one(&base, &allowed, tag, &package.package, &path)?;
-            package.path = Some(resolved);
-        }
-    }
-    Ok(())
-}
-
-fn resolve_one(
-    base: &Path,
-    allowed: &Path,
-    tag: &str,
-    package: &str,
-    path: &str,
-) -> Result<String, String> {
-    let joined = base.join(path);
-    let canonical = joined.canonicalize().map_err(|error| {
-        format!(
-            "driver `<{tag}>`: cannot read crate path '{package}' at '{}': {error}",
-            joined.display()
-        )
-    })?;
-    if !canonical.starts_with(allowed) && !canonical.starts_with(base) {
-        return Err(format!(
-            "driver `<{tag}>`: crate path '{path}' escapes '{}'",
-            allowed.display()
-        ));
-    }
-    Ok(canonical.to_string_lossy().replace('\\', "/"))
-}
-
 // ------------------------------------------------------- add/fetch/verify
 
 /// Read a manifest and return the one element it declares.
@@ -613,6 +537,7 @@ fn manifest_element_text(path: &Path, text: &str) -> Result<(String, Element), S
     let schema = espforge_schema::load_all(&[
         espforge_schema::SCHEMA_KDL,
         espforge_schema::SERVICES_SCHEMA_KDL,
+        espforge_schema::PERIPHERALS_SCHEMA_KDL,
         text,
     ])
     .map_err(|errors| {
@@ -629,7 +554,7 @@ fn manifest_element_text(path: &Path, text: &str) -> Result<(String, Element), S
         .find(|element| core.element(&element.tag).is_none())
         .ok_or_else(|| {
             format!(
-                "'{}' declares no `driver`/`element` beyond the core schema",
+                "'{}' declares no `driver` beyond the core schema",
                 path.display()
             )
         })?;
@@ -670,19 +595,18 @@ pub fn add(project_dir: &Path, manifest: &Path, local: bool) -> Result<String, S
                     path: dependency.path.clone(),
                 })
                 .collect(),
-            krate: element.package.as_ref().map(|package| LockCrate {
-                package: package.package.clone(),
-                version: package.version.clone(),
-                path: package.path.clone(),
-            }),
+            krate: element
+                .implementation
+                .as_ref()
+                .map(LockCrate::from_dependency),
             ..LockEntry::default()
         },
     );
     write_lock(project_dir, &lock)?;
     let crate_name = element
-        .package
+        .implementation
         .as_ref()
-        .map(|package| package.package.as_str())
+        .map(|dependency| dependency.package.as_str())
         .unwrap_or("espforge-drivers");
     Ok(format!(
         "added `<{tag}>` from '{}' -> {} (sha256 {})",
@@ -928,11 +852,10 @@ fn install_cache(
                 })
                 .collect(),
             cache_path: Some(manifest_path.clone()),
-            krate: element.package.as_ref().map(|package| LockCrate {
-                package: package.package.clone(),
-                version: package.version.clone(),
-                path: package.path.clone(),
-            }),
+            krate: element
+                .implementation
+                .as_ref()
+                .map(LockCrate::from_dependency),
             package_sha256: None,
         },
     );
@@ -1086,11 +1009,10 @@ pub fn update(
                             path: dependency.path.clone(),
                         })
                         .collect();
-                    entry.krate = element.package.as_ref().map(|package| LockCrate {
-                        package: package.package.clone(),
-                        version: package.version.clone(),
-                        path: package.path.clone(),
-                    });
+                    entry.krate = element
+                        .implementation
+                        .as_ref()
+                        .map(LockCrate::from_dependency);
                     entry.manifest_sha256.clone()
                 };
                 write_lock(project_dir, &lock)?;
@@ -1186,357 +1108,6 @@ pub fn remove(project_dir: &Path, tag: &str, prune_cache: bool) -> Result<(), St
         }
     }
     write_lock(project_dir, &lock)
-}
-
-// -------------------------------------------------------------- migration
-
-/// Rewrite a v1 `element` manifest as a v2 `driver` file.
-///
-/// Returns the new text; the caller prints it or writes it with `--write`.
-/// Recipes with a pin template v2 cannot express (input pins, arbitrary Rust)
-/// are refused with a named reason.
-pub fn migrate(path: &Path) -> Result<String, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| format!("cannot read '{}': {error}", path.display()))?;
-    let schema = espforge_schema::load_all(&[
-        espforge_schema::SCHEMA_KDL,
-        espforge_schema::SERVICES_SCHEMA_KDL,
-        &text,
-    ])
-    .map_err(|errors| {
-        let mut message = format!("'{}' is not a v1 driver manifest:", path.display());
-        for error in errors {
-            message.push_str(&format!("\n  {}: {}", error.span.start, error.message));
-        }
-        message
-    })?;
-    let core = espforge_schema::schema();
-    let mut out = String::new();
-    for element in &schema.elements {
-        if core.element(&element.tag).is_some() {
-            continue;
-        }
-        let migrated = migrate_element(element)?;
-        out.push_str(&migrated);
-        out.push('\n');
-    }
-    if out.trim().is_empty() {
-        return Err(format!(
-            "'{}' declares no driver beyond the core schema",
-            path.display()
-        ));
-    }
-    Ok(out)
-}
-
-fn migrate_element(element: &Element) -> Result<String, String> {
-    let recipe = element
-        .device_recipe
-        .as_ref()
-        .ok_or_else(|| format!("`<{}>` is not a device recipe", element.tag))?;
-    let mut out = String::new();
-    out.push_str(&format!("driver \"{}\" {{\n", element.tag));
-    out.push_str("    format_version 2\n");
-    out.push_str(&format!("    summary \"{}\"\n", escape(&element.summary)));
-    if let Some(description) = &element.description {
-        out.push_str(&format!("    description \"{}\"\n", escape(description)));
-    }
-    out.push_str(&format!("    category \"{}\"\n", escape(&recipe.kind)));
-
-    if let Some(package) = &element.package {
-        out.push_str(&format!("    dependency \"{}\" {{\n", package.package));
-        if let Some(version) = &package.version {
-            out.push_str(&format!("        version \"{}\"\n", escape(version)));
-        }
-        if let Some(path) = &package.path {
-            out.push_str(&format!("        path \"{}\"\n", escape(path)));
-        }
-        if let Some(git) = &package.git {
-            out.push_str(&format!("        git \"{}\"\n", escape(git)));
-        }
-        if let Some(rev) = &package.rev {
-            out.push_str(&format!("        rev \"{}\"\n", escape(rev)));
-        }
-        if !package.features.is_empty() {
-            out.push_str("        features ");
-            for feature in &package.features {
-                out.push_str(&format!("\"{}\" ", escape(feature)));
-            }
-            out.push('\n');
-        }
-        out.push_str("    }\n");
-    }
-    if element.package.is_none() {
-        for dependency in &element.dependencies {
-            if dependency.package == "espforge-drivers" {
-                continue;
-            }
-            out.push_str(&format!("    dependency \"{}\" {{\n", dependency.package));
-            match (&dependency.version, &dependency.path, &dependency.git) {
-                (Some(version), _, _) => {
-                    out.push_str(&format!("        version \"{}\"\n", escape(version)))
-                }
-                (_, Some(path), _) => out.push_str(&format!("        path \"{}\"\n", escape(path))),
-                (_, _, Some(git)) => out.push_str(&format!("        git \"{}\"\n", escape(git))),
-                _ => {
-                    out.push_str("        version \"0.8.1\"\n");
-                }
-            }
-            if let Some(rev) = &dependency.rev {
-                out.push_str(&format!("        rev \"{}\"\n", escape(rev)));
-            }
-            out.push_str("    }\n");
-        }
-    } else {
-        for dependency in &element.dependencies {
-            if Some(&dependency.package) == element.package.as_ref().map(|p| &p.package) {
-                continue;
-            }
-            out.push_str(&format!("    dependency \"{}\" {{\n", dependency.package));
-            if let Some(version) = &dependency.version {
-                out.push_str(&format!("        version \"{}\"\n", escape(version)));
-            } else {
-                out.push_str("        version \"0.8.1\"\n");
-            }
-            out.push_str("    }\n");
-        }
-    }
-
-    match recipe.bus.as_str() {
-        "i2c" => {
-            let mut inner = String::new();
-            match recipe.address {
-                espforge_schema::AddressNeed::Fixed(address) => {
-                    inner.push_str(&format!("        address fixed=\"0x{address:02X}\"\n"));
-                }
-                espforge_schema::AddressNeed::Any => {
-                    inner.push_str("        address");
-                    if let Some(default) = recipe.address_default {
-                        inner.push_str(&format!(" default=\"0x{default:02X}\""));
-                    }
-                    if let Some((low, high)) = recipe.address_allowed {
-                        inner.push_str(&format!(" allowed=\"0x{low:02X}..=0x{high:02X}\""));
-                    }
-                    inner.push('\n');
-                }
-                espforge_schema::AddressNeed::None => {}
-            }
-            if inner.is_empty() {
-                out.push_str("    bus \"i2c\"\n");
-            } else {
-                out.push_str("    bus \"i2c\" {\n");
-                out.push_str(&inner);
-                out.push_str("    }\n");
-            }
-        }
-        "spi" => {
-            out.push_str("    bus \"spi\" {\n");
-            if recipe.spi_config {
-                let mode = element
-                    .attrs
-                    .iter()
-                    .find(|attr| attr.name == "mode")
-                    .and_then(|attr| attr.default.clone())
-                    .unwrap_or_else(|| "0".into());
-                let frequency = element
-                    .attrs
-                    .iter()
-                    .find(|attr| attr.name == "frequency")
-                    .and_then(|attr| attr.default.clone())
-                    .unwrap_or_else(|| "40000kHz".into());
-                out.push_str(&format!("        mode {mode}\n"));
-                out.push_str(&format!("        frequency \"{}\"\n", escape(&frequency)));
-            }
-            if recipe.cs_polarity == espforge_schema::CsPolarity::High {
-                out.push_str("        cs_polarity \"active-high\"\n");
-            }
-            out.push_str("    }\n");
-        }
-        "uart" => out.push_str("    bus \"uart\"\n"),
-        other => {
-            return Err(format!(
-                "`<{}>` binds to unknown bus `{other}`",
-                element.tag
-            ));
-        }
-    }
-
-    let mut pin_names = Vec::new();
-    for arg in recipe.args.iter().filter_map(|arg| arg.slot()) {
-        let Some(template) = arg.pin.as_deref() else {
-            continue;
-        };
-        if !template.contains("esp_hal::gpio::Output::new") {
-            return Err(format!(
-                "`<{}>` pin `{}` is not an output pin v2 can express\n   fix: keep it as a v1 manifest or migrate it by hand",
-                element.tag, arg.name
-            ));
-        }
-        let level = if template.contains("Level::High") {
-            "high"
-        } else {
-            "low"
-        };
-        let optional = element
-            .attrs
-            .iter()
-            .find(|attr| attr.name == arg.name)
-            .is_some_and(|attr| !attr.required);
-        pin_names.push(arg.name.clone());
-        out.push_str(&format!(
-            "    pin \"{}\" direction=\"output\" default_level=\"{level}\"{}\n",
-            arg.name,
-            if optional { " optional=#true" } else { "" }
-        ));
-    }
-
-    out.push_str("    codegen {\n");
-    if !recipe.feature.is_empty() {
-        out.push_str(&format!(
-            "        feature \"{}\"\n",
-            escape(&recipe.feature)
-        ));
-    }
-    if recipe.runtimes.blocking {
-        out.push_str("        runtime \"blocking\" {\n");
-        out.push_str(&format!("            type \"{}\"\n", escape(&recipe.ty)));
-        out.push_str(&format!(
-            "            constructor \"{}\"\n",
-            escape(&constructor(recipe, &recipe.new))
-        ));
-        if let Some(endpoint) = &recipe.endpoint {
-            out.push_str(&format!("            endpoint \"{}\"\n", escape(endpoint)));
-        }
-        out.push_str("        }\n");
-    }
-    if recipe.runtimes.asynchronous {
-        out.push_str("        runtime \"async\" {\n");
-        if let Some(feature) = &recipe.async_mode.feature {
-            out.push_str(&format!("            feature \"{}\"\n", escape(feature)));
-        }
-        out.push_str(&format!(
-            "            type \"{}\"\n",
-            escape(recipe.async_mode.ty.as_deref().unwrap_or(&recipe.ty))
-        ));
-        out.push_str(&format!(
-            "            constructor \"{}\"\n",
-            escape(&constructor(
-                recipe,
-                recipe.async_mode.new.as_deref().unwrap_or(&recipe.new)
-            ))
-        ));
-        if let Some(endpoint) = &recipe.async_mode.endpoint {
-            out.push_str(&format!("            endpoint \"{}\"\n", escape(endpoint)));
-        }
-        out.push_str("        }\n");
-    }
-    for arg in recipe.args.iter().filter_map(|arg| arg.slot()) {
-        let Some(map) = arg.map.as_ref() else {
-            continue;
-        };
-        if pin_names.contains(&arg.name) {
-            continue;
-        }
-        out.push_str(&format!("        map \"{}\" {{\n", arg.name));
-        let is_type = recipe.ty.contains(&format!("{{{}}}", arg.name))
-            || recipe
-                .async_mode
-                .ty
-                .as_deref()
-                .is_some_and(|ty| ty.contains(&format!("{{{}}}", arg.name)));
-        for (spelling, value) in map {
-            out.push_str(&format!(
-                "            \"{}\" {{ {} \"{}\" }}\n",
-                escape(spelling),
-                if is_type { "type" } else { "expr" },
-                escape(value)
-            ));
-        }
-        out.push_str("        }\n");
-    }
-    out.push_str("    }\n");
-
-    for attr in &element.attrs {
-        if matches!(
-            attr.name.as_str(),
-            "id" | "bus" | "address" | "cs" | "mode" | "frequency"
-        ) || pin_names.contains(&attr.name)
-        {
-            continue;
-        }
-        let kind = match &attr.kind {
-            espforge_schema::AttrKind::Ident => "ident".to_string(),
-            espforge_schema::AttrKind::Str => "str".to_string(),
-            espforge_schema::AttrKind::Pin => "pin".to_string(),
-            espforge_schema::AttrKind::Freq => "freq".to_string(),
-            espforge_schema::AttrKind::Hex => "hex".to_string(),
-            espforge_schema::AttrKind::U32 => "u32".to_string(),
-            espforge_schema::AttrKind::Bool => "bool".to_string(),
-            espforge_schema::AttrKind::Choice(_) => "choice".to_string(),
-            espforge_schema::AttrKind::Ref { .. } => "ref".to_string(),
-            espforge_schema::AttrKind::PinOrRef => "pin_or_ref".to_string(),
-            espforge_schema::AttrKind::List(_) => "list".to_string(),
-        };
-        out.push_str(&format!(
-            "    attr \"{}\" kind=\"{kind}\"{}{}",
-            attr.name,
-            if let Some(default) = &attr.default {
-                format!(" default=\"{}\"", escape(default))
-            } else {
-                String::new()
-            },
-            if attr.required { " required=#true" } else { "" }
-        ));
-        let mut inner = String::new();
-        if let espforge_schema::AttrKind::Choice(choices) = &attr.kind {
-            inner.push_str("        choices ");
-            for choice in choices {
-                inner.push_str(&format!("\"{}\" ", escape(choice)));
-            }
-            inner.push('\n');
-        }
-        if let Some(help) = &attr.help {
-            inner.push_str(&format!("        help \"{}\"\n", escape(help)));
-        }
-        if inner.is_empty() {
-            out.push('\n');
-        } else {
-            out.push_str(" {\n");
-            out.push_str(&inner);
-            out.push_str("    }\n");
-        }
-    }
-
-    for example in &element.examples {
-        out.push_str(&format!(
-            "    example \"{}\" \"{}\"\n",
-            escape(&example.title),
-            escape(&example.fragment)
-        ));
-    }
-    for target in &element.see_also {
-        out.push_str(&format!("    see_also \"{}\"\n", escape(target)));
-    }
-    out.push_str("}\n");
-    Ok(out)
-}
-
-fn constructor(recipe: &espforge_schema::DeviceRecipe, new: &str) -> String {
-    let args: Vec<String> = recipe
-        .args
-        .iter()
-        .map(|arg| match arg {
-            espforge_schema::CtorArg::Bus => "{bus_device}".to_string(),
-            espforge_schema::CtorArg::Address => "{address}".to_string(),
-            espforge_schema::CtorArg::Slot(slot) => format!("{{{}}}", slot.name),
-            espforge_schema::CtorArg::Fixed { text, .. } => text.clone(),
-        })
-        .collect();
-    format!("{new}({})", args.join(", "))
-}
-
-fn escape(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 #[cfg(test)]
@@ -1639,6 +1210,43 @@ mod tests {
         assert!(problems[0].to_string().contains("driver add --local"));
     }
 
+    /// The lock's crate half names the dependency that implements the driver,
+    /// and a bundled feature driver records no crate at all.
+    #[test]
+    fn a_lock_entry_names_the_implementing_crate() {
+        let file = Manifest {
+            path: PathBuf::from("espforge-schema/manifests/sht31.kdl"),
+            tier: Tier::Bundled,
+            text: String::new(),
+        };
+        let schema = espforge_schema::load_all(&[
+            espforge_schema::SCHEMA_KDL,
+            espforge_schema::PERIPHERALS_SCHEMA_KDL,
+            include_str!("../../espforge-schema/manifests/sht31.kdl"),
+        ])
+        .expect("the external manifest loads");
+        assert_eq!(
+            lock_entry(schema.element("sht31").expect("the sensor"), &file).krate,
+            Some(LockCrate {
+                package: "embedded-sht3x".into(),
+                version: Some("0.2.0".into()),
+                path: None,
+            })
+        );
+
+        let schema = espforge_schema::load_all(&[
+            espforge_schema::SCHEMA_KDL,
+            espforge_schema::PERIPHERALS_SCHEMA_KDL,
+            include_str!("../../espforge-schema/manifests/ssd1306.kdl"),
+        ])
+        .expect("the bundled manifest loads");
+        assert_eq!(
+            lock_entry(schema.element("ssd1306").expect("the display"), &file).krate,
+            None,
+            "a bundled feature records no crate"
+        );
+    }
+
     #[test]
     fn a_v1_lock_reads_and_upgrades_in_memory() {
         let text = r#"{"version":1,"drivers":{"demo":{"source":"drivers/demo.kdl","manifest_sha256":"abc"}}}"#;
@@ -1694,34 +1302,5 @@ mod tests {
         );
         let mut manifests = Manifests::default();
         assert!(read_locked_cache(&cache, &lock, &mut manifests).is_err());
-    }
-
-    #[test]
-    fn migration_rewrites_the_bundled_v1_fixture() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("testing/fixtures/schema-v1/drivers.schema.kdl");
-        let text = migrate(&path).expect("the fixture migrates");
-        assert!(text.contains("driver \"ssd1306\""));
-        assert!(text.contains("format_version 2"));
-        assert!(!text.contains("device_recipe"));
-        // The output is itself a valid v2 manifest.
-        let schema = espforge_schema::load_all(&[
-            espforge_schema::SCHEMA_KDL,
-            espforge_schema::SERVICES_SCHEMA_KDL,
-            &text,
-        ])
-        .expect("the migrated file loads");
-        // The frozen fixture predates `sht31`, which ships only in v2, so the
-        // migrated text has no block for it; every tag it does carry must
-        // still come out as a v2 `driver`.
-        for tag in espforge_drivers::TAGS {
-            let Some(element) = schema.element(tag) else {
-                continue;
-            };
-            assert_eq!(element.format, espforge_schema::Format::V2);
-            assert!(element.device_recipe.is_some());
-        }
     }
 }

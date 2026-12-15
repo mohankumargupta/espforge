@@ -25,7 +25,11 @@ use esp_hal::Async;
 use esp_hal::Blocking;
 use esp_hal::DriverMode;
 use esp_hal::gpio::{InputPin, OutputPin};
-use esp_hal::uart::{Config as EspConfig, DataBits, Instance, Parity, StopBits, Uart};
+use esp_hal::uart::{Config as EspConfig, Instance, Uart};
+
+/// The framing values a generated `UartConfig` spells. Re-exported so the
+/// emitted text names `espforge_runtime::Parity` rather than `esp_hal`.
+pub use esp_hal::uart::{DataBits, Parity, StopBits};
 
 /// Minimal UART configuration: baudrate plus the stable framing fields.
 #[derive(Debug, Clone, Copy)]
@@ -71,6 +75,9 @@ pub enum UartError {
     Config(esp_hal::uart::ConfigError),
     Write(esp_hal::uart::TxError),
     Read(esp_hal::uart::RxError),
+    /// No `\n` arrived before the deadline. A peer that never answers must not
+    /// wedge a `forever()` loop.
+    Timeout,
 }
 
 // `embedded_io 0.7`'s `Error` is a stronger trait than the 0.6 one: it
@@ -83,6 +90,7 @@ impl core::fmt::Display for UartError {
             UartError::Config(error) => write!(f, "uart configuration failed: {error:?}"),
             UartError::Write(error) => write!(f, "uart write failed: {error:?}"),
             UartError::Read(error) => write!(f, "uart read failed: {error:?}"),
+            UartError::Timeout => write!(f, "uart read timed out before a line arrived"),
         }
     }
 }
@@ -95,6 +103,7 @@ impl embedded_io::Error for UartError {
             // Construction happened in `build`, so a reader only sees this if
             // the device was reused across a reconfiguration.
             UartError::Config(_) => embedded_io::ErrorKind::InvalidInput,
+            UartError::Timeout => embedded_io::ErrorKind::TimedOut,
             UartError::Write(_) | UartError::Read(_) => embedded_io::ErrorKind::Other,
         }
     }
@@ -112,6 +121,17 @@ pub struct UartDevice<Dm: DriverMode + 'static> {
         Uart<'static, Dm>,
     >,
 }
+
+/// The blocking UART endpoint a manifest names in `type`/`endpoint`.
+///
+/// The port is generic over `DriverMode`, and a manifest used to spell the mode
+/// as `esp_hal::Blocking`. These two aliases are the only spellings a `.kdl`
+/// file needs.
+pub type BlockingUartEndpoint = UartDevice<esp_hal::Blocking>;
+
+/// The async UART endpoint, for a driver whose port is driven by the executor.
+#[cfg(feature = "embassy")]
+pub type AsyncUartEndpoint = UartDevice<esp_hal::Async>;
 
 // ---------------------------------------------------------------------------
 // Blocking build + API
@@ -161,15 +181,33 @@ impl UartDevice<Blocking> {
     }
 
     /// Read until `\n` (or `buf` full). Returns total bytes read.
+    ///
+    /// Unbounded on purpose: a peer that keeps talking eventually fills `buf`.
+    /// A peer that goes silent does not, which is why [`Self::read_line_timeout`]
+    /// exists.
     pub fn read_line(&self, buf: &mut [u8]) -> Result<usize, UartError> {
+        self.read_line_timeout(buf, u32::MAX)
+    }
+
+    /// [`Self::read_line`], giving up after `timeout_ms` with no progress.
+    ///
+    /// The deadline counts idle milliseconds, so a slow but live peer still
+    /// gets its line; a disconnected one returns [`UartError::Timeout`]
+    /// instead of parking the loop forever.
+    pub fn read_line_timeout(&self, buf: &mut [u8], timeout_ms: u32) -> Result<usize, UartError> {
         let mut total = 0;
+        let mut waited = 0;
         while total < buf.len() {
             let n = self.read_buffered(&mut buf[total..])?;
             if n == 0 {
                 if total > 0 && buf[..total].contains(&b'\n') {
                     break;
                 }
+                if waited >= timeout_ms {
+                    return Err(UartError::Timeout);
+                }
                 esp_hal::delay::Delay::new().delay_millis(1);
+                waited += 1;
                 continue;
             }
             total += n;

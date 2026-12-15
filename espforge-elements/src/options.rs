@@ -18,40 +18,21 @@
 //! Derived option names come from `derived=#true` in the schema; there is no
 //! hand-kept list.
 
-use crate::chips;
-use crate::model::{Console, Meta, Runtime};
 use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espf::value::Value;
 use espforge_diagnostics::{Diagnostic, codes};
+use espforge_ir::chips;
+use espforge_ir::model::{Console, Meta, Runtime};
 use espforge_schema::{Kind, OptValue, OptionDef, Schema, schema};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 // ------------------------------------------------------------------ answers
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Origin {
-    /// Given in the `.espf`; span of the value.
-    Espf(Range<usize>),
-    /// Given on the command line.
-    Flag,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Answer {
-    pub value: OptValue,
-    pub origin: Origin,
-}
-
-/// What the user asked for explicitly: `<options .../>` plus flags.
-#[derive(Debug, Clone)]
-pub struct Answers {
-    pub defaults: bool,
-    pub values: BTreeMap<String, Answer>,
-    /// Span used for errors caused by defaults.
-    pub fallback_span: Range<usize>,
-}
+pub use espforge_ir::options::{
+    Answer, Answers, DerivedInputs, OptionValueState, Origin, Resolved, ResolvedOptions, Why,
+};
 
 fn expected_kind(kind: &Kind) -> &'static str {
     match kind {
@@ -62,35 +43,39 @@ fn expected_kind(kind: &Kind) -> &'static str {
     }
 }
 
-fn parse_value(def: &OptionDef, key: &str, value: &Value) -> Result<OptValue, Diagnostic> {
+/// The value one answer carries, or the problem with it.
+///
+/// The error is boxed: a `Diagnostic` is 136 bytes, and a `Result` that holds
+/// one by value is larger than `clippy::result_large_err` allows.
+fn parse_value(def: &OptionDef, key: &str, value: &Value) -> Result<OptValue, Box<Diagnostic>> {
     match (&def.kind, value) {
         (Kind::Bool, Value::Str(s)) => match s.value.as_str() {
             "true" => Ok(OptValue::Bool(true)),
             "false" => Ok(OptValue::Bool(false)),
-            other => Err(Diagnostic::error(
+            other => Err(Box::new(Diagnostic::error(
                 codes::VALUE_NOT_BOOLEAN,
                 s.span.clone(),
                 format!("`{key}` is not a boolean"),
                 format!("\"{other}\" must be \"true\" or \"false\""),
-            )),
+            ))),
         },
         (Kind::String, Value::Str(s)) => Ok(OptValue::Str(s.value.clone())),
         (Kind::Choice(choices), Value::Str(s)) => {
             if choices.contains(&s.value) {
                 Ok(OptValue::Str(s.value.clone()))
             } else {
-                Err(Diagnostic::error(
+                Err(Box::new(Diagnostic::error(
                     codes::OPTION_INVALID_VALUE,
                     s.span.clone(),
                     format!("`{key}` has an invalid value"),
                     format!("\"{}\" is not one of: {}", s.value, choices.join(", ")),
-                ))
+                )))
             }
         }
         (Kind::List, Value::Array(items)) => Ok(OptValue::List(
             items.iter().map(|i| i.value.clone()).collect(),
         )),
-        (_, other) => Err(Diagnostic::error(
+        (_, other) => Err(Box::new(Diagnostic::error(
             codes::VALUE_WRONG_TYPE,
             other.span(),
             format!("`{key}` has the wrong type"),
@@ -99,137 +84,116 @@ fn parse_value(def: &OptionDef, key: &str, value: &Value) -> Result<OptValue, Di
                 expected_kind(&def.kind),
                 other.describe()
             ),
-        )),
+        ))),
     }
 }
 
-impl Answers {
-    /// No explicit answers; `fallback` is where default-caused errors point.
-    pub fn empty(fallback: Range<usize>) -> Self {
-        Self {
-            defaults: true,
-            values: BTreeMap::new(),
-            fallback_span: fallback,
-        }
-    }
+/// Read the `<options>` element (if any). `fallback` is the span to use
+/// when there is no element, typically the `# espforge` header.
+pub fn answers_from_node(
+    schema: &Schema,
+    node: Option<&ParsedNode>,
+    fallback: Range<usize>,
+) -> Result<Answers, Vec<Diagnostic>> {
+    let mut me = Answers::empty(fallback);
+    let Some(node) = node else {
+        return Ok(me);
+    };
+    me.fallback_span = node_span(node);
+    let obj = node.to_object()?;
+    let mut errors = Vec::new();
 
-    /// Read the `<options>` element (if any). `fallback` is the span to use
-    /// when there is no element, typically the `# espforge` header.
-    pub fn from_node(
-        schema: &Schema,
-        node: Option<&ParsedNode>,
-        fallback: Range<usize>,
-    ) -> Result<Self, Vec<Diagnostic>> {
-        let mut me = Self::empty(fallback);
-        let Some(node) = node else {
-            return Ok(me);
+    match obj.get_bool("defaults") {
+        Ok(Some(b)) => me.defaults = b.value,
+        Ok(None) => {}
+        Err(e) => errors.push(e),
+    }
+    for (key, value) in &obj.fields {
+        if key == "defaults" || key == "id" {
+            continue;
+        }
+        let key_span = node
+            .attributes
+            .iter()
+            .find(|a| a.key == key.as_str())
+            .map(|a| a.key_offset..a.key_offset + a.key.len())
+            .unwrap_or_else(|| value.span());
+        let Some(def) = schema.get(key) else {
+            errors.push(Diagnostic::error(
+                codes::OPTION_UNKNOWN,
+                key_span,
+                format!("unknown option `{key}`"),
+                "this is not an option in espf.schema.kdl",
+            ));
+            continue;
         };
-        me.fallback_span = node_span(node);
-        let obj = node.to_object()?;
-        let mut errors = Vec::new();
-
-        match obj.get_bool("defaults") {
-            Ok(Some(b)) => me.defaults = b.value,
-            Ok(None) => {}
-            Err(e) => errors.push(e),
-        }
-        for (key, value) in &obj.fields {
-            if key == "defaults" || key == "id" {
-                continue;
+        match parse_value(def, key, value) {
+            Ok(v) => {
+                me.values.insert(
+                    key.clone(),
+                    Answer {
+                        value: v,
+                        origin: Origin::Espf(value.span()),
+                    },
+                );
             }
-            let key_span = node
-                .attributes
-                .iter()
-                .find(|a| a.key == key.as_str())
-                .map(|a| a.key_offset..a.key_offset + a.key.len())
-                .unwrap_or_else(|| value.span());
-            let Some(def) = schema.get(key) else {
-                errors.push(Diagnostic::error(
-                    codes::OPTION_UNKNOWN,
-                    key_span,
-                    format!("unknown option `{key}`"),
-                    "this is not an option in espf.schema.kdl",
-                ));
-                continue;
-            };
-            match parse_value(def, key, value) {
-                Ok(v) => {
-                    me.values.insert(
-                        key.clone(),
-                        Answer {
-                            value: v,
-                            origin: Origin::Espf(value.span()),
-                        },
-                    );
-                }
-                Err(e) => errors.push(e),
-            }
-        }
-        if errors.is_empty() {
-            Ok(me)
-        } else {
-            errors.sort_by_key(|e| e.primary.start);
-            Err(errors)
+            Err(e) => errors.push(*e),
         }
     }
-
-    /// Apply a command-line flag (`--option name=value`); it wins over the
-    /// espf. Returns the answer it replaced, so the caller can print a notice.
-    pub fn apply_flag(
-        &mut self,
-        schema: &Schema,
-        name: &str,
-        raw: &str,
-    ) -> Result<Option<Answer>, String> {
-        let def = schema
-            .get(name)
-            .ok_or_else(|| format!("unknown option `{name}`"))?;
-        let value = match &def.kind {
-            Kind::Bool => match raw {
-                "true" => OptValue::Bool(true),
-                "false" => OptValue::Bool(false),
-                _ => return Err(format!("`{name}` must be true or false, got \"{raw}\"")),
-            },
-            Kind::String => OptValue::Str(raw.to_string()),
-            Kind::Choice(cs) if cs.iter().any(|c| c == raw) => OptValue::Str(raw.to_string()),
-            Kind::Choice(cs) => {
-                return Err(format!("`{name}` must be one of: {}", cs.join(", ")));
-            }
-            Kind::List => OptValue::List(raw.split(',').map(|s| s.trim().to_string()).collect()),
-        };
-        Ok(self.values.insert(
-            name.to_string(),
-            Answer {
-                value,
-                origin: Origin::Flag,
-            },
-        ))
+    if errors.is_empty() {
+        Ok(me)
+    } else {
+        errors.sort_by_key(|e| e.primary.start);
+        Err(errors)
     }
+}
+
+/// Apply a command-line flag (`--option name=value`); it wins over the
+/// espf. Returns the answer it replaced, so the caller can print a notice.
+pub fn apply_flag(
+    answers: &mut Answers,
+    schema: &Schema,
+    name: &str,
+    raw: &str,
+) -> Result<Option<Answer>, String> {
+    let def = schema
+        .get(name)
+        .ok_or_else(|| format!("unknown option `{name}`"))?;
+    let value = match &def.kind {
+        Kind::Bool => match raw {
+            "true" => OptValue::Bool(true),
+            "false" => OptValue::Bool(false),
+            _ => return Err(format!("`{name}` must be true or false, got \"{raw}\"")),
+        },
+        Kind::String => OptValue::Str(raw.to_string()),
+        Kind::Choice(cs) if cs.iter().any(|c| c == raw) => OptValue::Str(raw.to_string()),
+        Kind::Choice(cs) => {
+            return Err(format!("`{name}` must be one of: {}", cs.join(", ")));
+        }
+        Kind::List => OptValue::List(raw.split(',').map(|s| s.trim().to_string()).collect()),
+    };
+    Ok(answers.values.insert(
+        name.to_string(),
+        Answer {
+            value,
+            origin: Origin::Flag,
+        },
+    ))
 }
 
 // ------------------------------------------------------------ derived inputs
 
-/// Facts the derived flags and checks are computed from.
-#[derive(Debug, Clone, Default)]
-pub struct DerivedInputs {
-    /// Tag and span of every element in `# peripherals`.
-    pub peripherals: Vec<(String, Range<usize>)>,
-    /// Span of `<console>` in `# espforge`, if present.
-    pub console_span: Option<Range<usize>>,
-}
-
-impl DerivedInputs {
-    pub fn from_nodes(espforge: &[ParsedNode], peripherals: &[ParsedNode]) -> Self {
-        Self {
-            peripherals: peripherals
-                .iter()
-                .map(|n| (n.tag_name.to_string(), node_span(n)))
-                .collect(),
-            console_span: espforge
-                .iter()
-                .find(|n| n.tag_name == "console")
-                .map(node_span),
-        }
+/// Facts the derived flags and checks are computed from, read from the nodes.
+pub fn derived_inputs(espforge: &[ParsedNode], peripherals: &[ParsedNode]) -> DerivedInputs {
+    DerivedInputs {
+        peripherals: peripherals
+            .iter()
+            .map(|n| (n.tag_name.to_string(), node_span(n)))
+            .collect(),
+        console_span: espforge
+            .iter()
+            .find(|n| n.tag_name == "console")
+            .map(node_span),
     }
 }
 
@@ -283,71 +247,6 @@ fn derived_flag(
     }
 }
 
-// ------------------------------------------------------------------- results
-
-/// Why an option has its value.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Why {
-    Explicit(Origin),
-    Default,
-    /// Computed; optional span of what it was computed from, and a reason.
-    Derived(Option<Range<usize>>, String),
-    /// Turned on because another option requires it.
-    Implied(String),
-}
-
-impl Why {
-    fn span(&self) -> Option<Range<usize>> {
-        match self {
-            Why::Explicit(Origin::Espf(s)) => Some(s.clone()),
-            Why::Derived(Some(s), _) => Some(s.clone()),
-            _ => None,
-        }
-    }
-
-    fn describe(&self) -> String {
-        match self {
-            Why::Explicit(Origin::Espf(_)) => "set in <options>".into(),
-            Why::Explicit(Origin::Flag) => "set by a command-line flag".into(),
-            Why::Default => "its default".into(),
-            Why::Derived(_, reason) => reason.clone(),
-            Why::Implied(by) => format!("implied by `{by}`"),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Resolved {
-    pub value: OptValue,
-    pub why: Why,
-}
-
-impl Resolved {
-    pub fn is_on(&self) -> bool {
-        self.value.is_on()
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct ResolvedOptions {
-    entries: BTreeMap<String, Resolved>,
-}
-
-impl ResolvedOptions {
-    pub fn get(&self, name: &str) -> Option<&Resolved> {
-        self.entries.get(name)
-    }
-    pub fn value(&self, name: &str) -> Option<&OptValue> {
-        self.entries.get(name).map(|r| &r.value)
-    }
-    pub fn is_on(&self, name: &str) -> bool {
-        self.entries.get(name).is_some_and(Resolved::is_on)
-    }
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &Resolved)> {
-        self.entries.iter()
-    }
-}
-
 // ------------------------------------------------------------------ resolver
 
 /// Resolve against the option schema embedded from `espf.schema.kdl`.
@@ -365,27 +264,75 @@ pub fn resolve_with(
     answers: &Answers,
     derived: &DerivedInputs,
 ) -> Result<ResolvedOptions, Vec<Diagnostic>> {
-    let anchor = answers.fallback_span.clone();
-    let mut errors: Vec<Diagnostic> = Vec::new();
-    let mut map: BTreeMap<String, Resolved> = BTreeMap::new();
+    let mut res = Resolution::new(schema, core, answers, derived);
+    // The order is the module's documented order. No pass returns early: a
+    // later pass names a different cause, and the corpus expects every cause.
+    seed_explicit(&mut res);
+    fill_defaults(&mut res);
+    apply_derived(&mut res);
+    propagate_requires(&mut res);
+    filter_compat(&mut res);
+    enforce_groups(&mut res);
+    check_console(&mut res);
+    finish(res)
+}
 
-    // 1. explicit values.
-    for (name, a) in &answers.values {
-        map.insert(
+/// The state the seven passes share, so no pass needs eight arguments.
+struct Resolution<'a> {
+    schema: &'a Schema,
+    core: &'a Meta,
+    answers: &'a Answers,
+    derived: &'a DerivedInputs,
+    /// Span a diagnostic points at when the cause is a default.
+    anchor: Range<usize>,
+    map: BTreeMap<String, Resolved>,
+    errors: Vec<Diagnostic>,
+}
+
+impl<'a> Resolution<'a> {
+    fn new(
+        schema: &'a Schema,
+        core: &'a Meta,
+        answers: &'a Answers,
+        derived: &'a DerivedInputs,
+    ) -> Self {
+        Self {
+            schema,
+            core,
+            answers,
+            derived,
+            anchor: answers.fallback_span.clone(),
+            map: BTreeMap::new(),
+            errors: Vec::new(),
+        }
+    }
+}
+
+/// Pass 1: the values the user wrote, in the espf and then on the flags.
+fn seed_explicit(res: &mut Resolution<'_>) {
+    for (name, a) in &res.answers.values {
+        res.map.insert(
             name.clone(),
             Resolved {
                 value: a.value.clone(),
                 why: Why::Explicit(a.origin.clone()),
+                state: OptionValueState::Explicit,
             },
         );
     }
+}
 
-    // 2. defaults.
+/// Pass 2: the schema's defaults fill what the user left out. With
+/// `defaults="false"` a bool is off and every other kind stays unset.
+fn fill_defaults(res: &mut Resolution<'_>) {
+    let schema = res.schema;
+    let defaults = res.answers.defaults;
+    let map = &mut res.map;
     for def in &schema.options {
         if map.contains_key(&def.name) {
             continue;
         }
-        let value = if answers.defaults {
+        let value = if defaults {
             def.default.clone()
         } else if def.kind == Kind::Bool {
             Some(OptValue::Bool(false))
@@ -398,13 +345,19 @@ pub fn resolve_with(
                 Resolved {
                     value,
                     why: Why::Default,
+                    state: OptionValueState::Defaulted,
                 },
             );
         }
     }
+}
 
-    // 3. derived flags; users may not set them. The names come from the
-    // schema (`derived=#true`), not from a constant in this file.
+/// Pass 3: the flags a stage computes. A user may not set one.
+fn apply_derived(res: &mut Resolution<'_>) {
+    let anchor = res.anchor.clone();
+    let (schema, core, derived) = (res.schema, res.core, res.derived);
+    let map = &mut res.map;
+    let errors = &mut res.errors;
     for def in schema.options.iter().filter(|d| d.derived) {
         let Some((on, span, reason)) = derived_flag(&def.name, core, derived) else {
             continue;
@@ -430,11 +383,19 @@ pub fn resolve_with(
             Resolved {
                 value: OptValue::Bool(on),
                 why: Why::Derived(span, reason),
+                state: OptionValueState::Derived,
             },
         );
     }
+}
 
-    // 4. requires propagation (to a fixpoint).
+/// Pass 4: `requires` propagation to a fixpoint. A required flag is turned
+/// on; if the user turned it off, that is an error, reported once per pair.
+fn propagate_requires(res: &mut Resolution<'_>) {
+    let anchor = res.anchor.clone();
+    let schema = res.schema;
+    let map = &mut res.map;
+    let errors = &mut res.errors;
     let mut reported: BTreeSet<(String, String)> = BTreeSet::new();
     loop {
         let mut changed = false;
@@ -476,6 +437,7 @@ pub fn resolve_with(
                             Resolved {
                                 value: OptValue::Bool(true),
                                 why: Why::Implied(name.clone()),
+                                state: OptionValueState::Implied,
                             },
                         );
                         changed = true;
@@ -487,8 +449,15 @@ pub fn resolve_with(
             break;
         }
     }
+}
 
-    // 5. chip compatibility.
+/// Pass 5: chip compatibility. A default the chip hides is silently switched
+/// off; anything the user asked for is an error.
+fn filter_compat(res: &mut Resolution<'_>) {
+    let anchor = res.anchor.clone();
+    let (schema, core) = (res.schema, res.core);
+    let map = &mut res.map;
+    let errors = &mut res.errors;
     let names: Vec<String> = map.keys().cloned().collect();
     for name in names {
         let Some(def) = schema.get(&name) else {
@@ -508,6 +477,7 @@ pub fn resolve_with(
                 Resolved {
                     value: OptValue::Bool(false),
                     why: Why::Default,
+                    state: OptionValueState::SuppressedByCompat,
                 },
             );
         } else {
@@ -524,8 +494,15 @@ pub fn resolve_with(
             ));
         }
     }
+}
 
-    // 6. selection groups: at most one option on per group.
+/// Pass 6: at most one option on per `selection_group`. A default gives way
+/// to a deliberate choice; two deliberate choices are an error.
+fn enforce_groups(res: &mut Resolution<'_>) {
+    let anchor = res.anchor.clone();
+    let schema = res.schema;
+    let map = &mut res.map;
+    let errors = &mut res.errors;
     let mut groups: BTreeMap<&str, Vec<&OptionDef>> = BTreeMap::new();
     for def in &schema.options {
         if let Some(g) = &def.selection_group {
@@ -553,6 +530,7 @@ pub fn resolve_with(
                             Resolved {
                                 value: OptValue::Bool(false),
                                 why: Why::Default,
+                                state: OptionValueState::SuppressedByGroup,
                             },
                         );
                     }
@@ -580,8 +558,13 @@ pub fn resolve_with(
             ));
         }
     }
+}
 
-    // 7. console vs chip.
+/// Pass 7: the console needs the silicon it names.
+fn check_console(res: &mut Resolution<'_>) {
+    let anchor = res.anchor.clone();
+    let (core, derived) = (res.core, res.derived);
+    let errors = &mut res.errors;
     if core.console == Console::JtagSerial && !chips::has_usb_serial_jtag(&core.chip) {
         errors.push(Diagnostic::error(
             codes::OPTION_NO_CONSOLE,
@@ -593,12 +576,15 @@ pub fn resolve_with(
             "this chip has no native USB serial; use <console type=\"uart\" />",
         ));
     }
+}
 
-    if errors.is_empty() {
-        Ok(ResolvedOptions { entries: map })
+/// Hand back the resolved set, or every error in source order.
+fn finish(mut res: Resolution<'_>) -> Result<ResolvedOptions, Vec<Diagnostic>> {
+    if res.errors.is_empty() {
+        Ok(ResolvedOptions::from_entries(res.map))
     } else {
-        errors.sort_by_key(|e| e.primary.start);
-        Err(errors)
+        res.errors.sort_by_key(|e| e.primary.start);
+        Err(res.errors)
     }
 }
 
@@ -639,8 +625,8 @@ options {
         let header = p.header_offsets["espforge"];
         let nodes = &p.sections["espforge"];
         let (core, opt) = core_from_section(header, nodes).unwrap();
-        let answers = Answers::from_node(&schema, opt, header..header)?;
-        let derived = DerivedInputs::from_nodes(nodes, &p.sections["peripherals"]);
+        let answers = answers_from_node(&schema, opt, header..header)?;
+        let derived = derived_inputs(nodes, &p.sections["peripherals"]);
         resolve_with(&schema, &core, &answers, &derived)
     }
 
@@ -651,6 +637,7 @@ options {
         assert!(!r.is_on("alloc"));
         assert_eq!(r.value("mode"), Some(&OptValue::Str("fast".into())));
         assert_eq!(r.get("log").unwrap().why, Why::Default);
+        assert_eq!(r.get("log").unwrap().state, OptionValueState::Defaulted);
     }
 
     #[test]
@@ -706,6 +693,8 @@ options {
         assert!(r.is_on("embassy") && r.is_on("wifi"));
         assert!(r.is_on("alloc") && r.is_on("unstable-hal"));
         assert!(matches!(&r.get("alloc").unwrap().why, Why::Implied(by) if by == "wifi"));
+        assert_eq!(r.get("alloc").unwrap().state, OptionValueState::Implied);
+        assert_eq!(r.get("embassy").unwrap().state, OptionValueState::Derived);
         let r = run(&file("esp32c3", "blocking", "", "")).unwrap();
         assert!(!r.is_on("embassy") && !r.is_on("wifi"));
     }
@@ -820,8 +809,39 @@ options {
     fn incompatible_default_is_silently_off() {
         let r = run(&file("esp32c3", "blocking", "", "")).unwrap();
         assert!(!r.is_on("dflt-esp32"));
+        assert_eq!(
+            r.get("dflt-esp32").unwrap().state,
+            OptionValueState::SuppressedByCompat
+        );
         let r = run(&file("esp32", "blocking", "", "")).unwrap();
         assert!(r.is_on("dflt-esp32"));
+    }
+
+    /// A default in a selection group gives way to a deliberate choice: the
+    /// value goes off, and the state says the group did it.
+    #[test]
+    fn a_default_gives_way_to_a_group_choice() {
+        const GROUPED: &str = r#"
+options {
+    option "g1" selection_group="grp" {}
+    option "g2" default=#true selection_group="grp" {}
+}
+"#;
+        let schema = load(GROUPED).unwrap();
+        let src = file("esp32c3", "blocking", "  <options g1=\"true\" />\n", "");
+        let p = parse_espf(&src);
+        let header = p.header_offsets["espforge"];
+        let nodes = &p.sections["espforge"];
+        let (core, opt) = core_from_section(header, nodes).unwrap();
+        let answers = answers_from_node(&schema, opt, header..header).unwrap();
+        let derived = derived_inputs(nodes, &p.sections["peripherals"]);
+        let r = resolve_with(&schema, &core, &answers, &derived).unwrap();
+        assert!(r.is_on("g1"));
+        assert!(!r.is_on("g2"));
+        assert_eq!(
+            r.get("g2").unwrap().state,
+            OptionValueState::SuppressedByGroup
+        );
     }
 
     #[test]
@@ -876,12 +896,12 @@ options {
     fn flags_override_the_espf() {
         let schema = load(SCHEMA).unwrap();
         let mut a = Answers::empty(0..0);
-        a.apply_flag(&schema, "log", "false").unwrap();
+        apply_flag(&mut a, &schema, "log", "false").unwrap();
         assert_eq!(a.values["log"].origin, Origin::Flag);
-        let prev = a.apply_flag(&schema, "log", "true").unwrap();
+        let prev = apply_flag(&mut a, &schema, "log", "true").unwrap();
         assert!(prev.is_some());
-        assert!(a.apply_flag(&schema, "nope", "1").is_err());
-        assert!(a.apply_flag(&schema, "log", "maybe").is_err());
+        assert!(apply_flag(&mut a, &schema, "nope", "1").is_err());
+        assert!(apply_flag(&mut a, &schema, "log", "maybe").is_err());
     }
 
     #[test]
@@ -901,8 +921,8 @@ options {
         assert_eq!(core.chip, "esp32c3");
         assert_eq!(core.runtime, Runtime::Blocking);
         assert_eq!(core.console, Console::Uart);
-        let answers = Answers::from_node(schema(), opt, header..header).unwrap();
-        let derived = DerivedInputs::from_nodes(nodes, &p.sections["peripherals"]);
+        let answers = answers_from_node(schema(), opt, header..header).unwrap();
+        let derived = derived_inputs(nodes, &p.sections["peripherals"]);
         let r = resolve(&core, &answers, &derived).unwrap();
         assert!(r.is_on("unstable-hal"));
         assert!(r.is_on("alloc"));
