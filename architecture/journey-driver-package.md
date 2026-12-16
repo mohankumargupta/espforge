@@ -5,18 +5,9 @@ This walkthrough follows one driver that does not live in the bundled schema:
 `testing/fixtures/fx-accel-driver`, used by
 `testing/fixtures/local-driver/project.espf`.
 
-The point of the phase is that the tag, the crate and the manifest's bytes are
-all recorded. A project can use a bundled driver, a project driver or a fetched
-one, and be able to say which one it used.
-
-> **Historical walkthrough.** This document records the phase that introduced
-> project driver packages, when an `element` manifest was the only shape. That
-> v1 form, its `device_recipe` block and `espforge driver migrate` were removed
-> in `0.9.5`, so nothing below loads today: §2, §3 and §5 show the retired
-> format (including `device_recipes()`, now `driver_recipes()`). The live
-> fixture is `testing/fixtures/drivers/accel.kdl`, written in the `driver`
-> format described in
-> [`journey-driver-manifest-v2.md`](journey-driver-manifest-v2.md).
+The tag, the crate and the manifest's bytes are all recorded. A project can
+use a bundled driver, a project driver or a fetched one, and can say which one
+it used.
 
 ---
 
@@ -37,182 +28,263 @@ one, and be able to say which one it used.
 # services
 ```
 
-`fx_accel` is not in `espf.schema.kdl`, `services.schema.kdl` or
-`espforge-drivers/drivers.schema.kdl`. Without a manifest, lowering says the
-tag is not an element.
+`fx_accel` is not in `espf.schema.kdl`, `services.schema.kdl`,
+`peripherals.kdl` or any bundled manifest. Without a driver manifest, lowering
+says the tag is not an element.
 
 ---
 
 ## 2. The manifest
 
+`testing/fixtures/drivers/accel.kdl` uses the v2 `driver` format:
+
 ```kdl
-element "fx_accel" section="devices" {
+driver "fx_accel" {
+    format_version 2
     summary "Fixture accelerometer from a project driver package"
-    crate {
-        package "espforge-driver-fx-accel"
+    description "A two-byte identity sensor used to prove the package path end to end."
+    category "sensor"
+
+    dependency "espforge-driver-fx-accel" {
         path "../fx-accel-driver"
     }
-    expose "embedded-graphics" { version "0.8" }
-    device_recipe {
-        bus "i2c"
-        feature "fx-accel"
-        runtime "blocking"
-        kind "sensor"
-        type "espforge_driver_fx_accel::FxAccel"
-        new "espforge_driver_fx_accel::FxAccel::new"
-        needs_address
+    dependency "embedded-graphics" {
+        version "0.8.1"
     }
-    attr "id" kind="ident" required=#true
-    attr "bus" kind="ref" to="i2c" required=#true
-    attr "address" kind="hex" required=#true
-    attr "init" kind="choice" default="boot" { choices "boot" "deferred" }
+
+    bus "i2c" {
+        address fixed="0x10"
+    }
+
+    codegen {
+        runtime "blocking" {
+            type "espforge_driver_fx_accel::FxAccel"
+            constructor "espforge_driver_fx_accel::FxAccel::new({bus_device}, {address})"
+        }
+    }
+
+    attr "init" kind="choice" default="boot" {
+        choices "boot" "deferred"
+        help "boot builds the sensor before setup; deferred builds it when the app calls init()."
+    }
+
     example "minimal" #"<fx_accel id="accel" bus="$i2c0" address="0x10" />"#
+    see_also "peripherals/i2c"
 }
 ```
 
-Three things are load-bearing:
+The load-bearing parts are:
 
-- `crate` names the Rust package, and exactly one of `version`, `path` or
-  `git` + `rev`. The schema refuses a manifest that names none or several, so
-  the generated dependency line is never ambiguous.
-- `expose` names a crate the driver's public types come from; the generated
-  project names it once, even with two devices from the same package.
-- `device_recipe` is unchanged from a bundled driver. The lowerer that reads it
-  knows no tag, so an external driver is the same data in a different file.
-
-`needs_address` makes the device declare its own 7-bit address, which lowering
-checks against the usable range and passes as the constructor's second
-argument.
+- `driver "fx_accel"` and `format_version 2` declare the tag and format. A v1
+  `element`/`device_recipe` file is refused with a "removed v1 driver format"
+  error.
+- `dependency` names each crate the manifest uses. Exactly one of `version`,
+  `path` or `git` (with a pinned `rev`) names the source. `espforge-drivers`
+  has no feature for this driver; the generated project depends on
+  `espforge-driver-fx-accel` directly.
+- `bus "i2c"` with `address fixed="0x10"` synthesises `id`, `bus` and
+  `address`, and fixes the address. Lowering checks the 7-bit range.
+- `codegen` names the Rust type and constructor in typed templates. The
+  endpoints are lowerer-supplied: blocking I2C gets
+  `CriticalSectionDevice::new(i2c0_bus.cs_cell())`, and `{address}` becomes the
+  decimal argument `16`.
 
 ---
 
 ## 3. Where the tag comes from
 
-`espforge-core/src/drivers.rs` collects four tiers in precedence order:
+`espforge-core/src/drivers.rs` collects four tiers:
 
-| Precedence | Source | Where |
+| Tier | Source | Where |
 |---|---|---|
-| 1 | project | `<spec dir>/drivers/*.kdl` |
-| 2 | explicit | `--driver-dir <dir>` (repeatable) |
-| 3 | cache | `$XDG_CACHE_HOME/espforge/drivers/<tag>/<version>/driver.kdl` |
-| 4 | bundled | `espforge-drivers/drivers.schema.kdl` |
+| project | `<spec dir>/drivers/*.kdl` | beside the `.espf` |
+| directory | `--driver-dir <dir>` (repeatable) | explicit path |
+| cache | locked cache entries only | `$XDG_CACHE_HOME/espforge/drivers/<tag>/<version>/driver.kdl` |
+| bundled | `espforge-schema/manifests/*.kdl` | embedded in `espforge-schema` |
 
-The labels are paths, so the composed schema records the file each element came
-from (`Element::source`). A tag declared twice is one `SchemaError` naming both
-files; precedence is not a shadowing rule, because silently changing which
-driver a tag means is exactly the failure this phase exists to prevent.
+A tag declared twice is a schema error naming both files. Precedence is not a
+shadowing rule: the schema composer refuses the duplicate instead of silently
+changing what a tag means.
 
-`cargo run -p espforge -- check testing/fixtures/local-driver/project.espf \
-    --driver-dir testing/fixtures/drivers` composes the bundled files with the
-fixture manifest. The element reaches the registry through the same
-`device_recipes()` door a bundled one uses; `generated::validate` returns `None`
-for it, and `espforge-elements/src/dynamic_attrs.rs` validates it from the
-schema instead. The wording is the same `Issue` the generated readers produce,
-so a missing or invalid attribute reads the same whether the driver is bundled
-or not.
+The cache is shared by every project on the machine and can hold several
+versions of one tag. `collect` reads only the `cache_path` values recorded in
+the project's lock, and refuses a `cache_path` outside the cache root.
+
+`cargo run -p espforge -- check testing/fixtures/local-driver/project.espf
+--driver-dir <dir>` composes the bundled schema with the directories you pass.
+`<dir>` must contain `accel.kdl` and sit beside `fx-accel-driver`, because the
+manifest's `path` resolves as `../fx-accel-driver`. The element reaches the
+registry through the same `driver_recipes()` path as a bundled driver;
+`espforge-elements/src/dynamic_attrs.rs` validates project-driver attributes
+from the schema, so missing or invalid attribute errors use the same `Issue`
+wording as bundled readers.
 
 ---
 
 ## 4. The generated Cargo.toml
 
-The package's `path` is relative to the manifest, resolved and containment
-checked by `espforge-core::drivers::resolve_package_paths`, then written as an
-absolute path:
+Each driver dependency's relative `path` is resolved against the manifest that
+declared it, then checked to stay inside the project or the manifest's parent
+directory. The resolved canonical path is written as an absolute path:
 
 ```toml
 espforge-driver-fx-accel = { path = "/…/testing/fixtures/fx-accel-driver" }
-embedded-graphics = "0.8"
+embedded-graphics = "0.8.1"
 ```
 
-There is no `espforge-drivers` line: the fixture is not a bundled driver, so
-its feature does not belong to the umbrella crate. A project that uses both
-gets both lines, and two devices from the fixture share the one package line.
+The fixture manifest names both dependencies, so both appear. There is no
+`espforge-drivers` line because this driver has no feature in the umbrella
+crate. A project that uses both a bundled driver and the fixture gets both
+lines, and two devices from the fixture share the one package line.
 
-A `path` crate is the development form. The shareable form is `version` (a
-crates.io release) or `git` + `rev`; both emit the dependency line cargo
-expects.
+A `path` dependency is the development form. The shareable forms are `version`
+(a crates.io release) and `git` plus a pinned `rev`; each emits the dependency
+line Cargo expects.
 
 ---
 
 ## 5. The lockfile
 
+`gen` writes `.espforge/drivers.lock` beside the `.espf` — not in the build
+output directory, which is disposable. For the fixture project the lock has
+version 2 and, for example:
+
 ```json
 {
-  "version": 1,
+  "version": 2,
   "drivers": {
     "fx_accel": {
+      "kind": "local",
       "source": "testing/fixtures/drivers/accel.kdl",
+      "manifest_sha256": "…",
+      "dependencies": [
+        { "package": "espforge-driver-fx-accel", "path": "../fx-accel-driver" },
+        { "package": "embedded-graphics" }
+      ],
       "crate": {
         "package": "espforge-driver-fx-accel",
         "path": "../fx-accel-driver"
-      },
-      "manifest_sha256": "4e0708…"
+      }
     }
   }
 }
 ```
 
-`gen` writes it to `.espforge/drivers.lock` in the generated project. A later
-`gen` recomputes the hash of every manifest it reads and compares:
+`crate` is kept from the v1 lock shape and names the implementing dependency;
+`dependencies` lists every dependency the manifest declares. A fetched driver
+also records `payload_sha256`, `cache_path` and its requested revision or
+commit.
 
-- a changed manifest is `DRIVER_LOCK_STALE`, with the expected and found
-  hashes and `espforge driver update <tag>` as the fix;
-- a manifest the lock does not mention is `DRIVER_LOCK_MISSING`, with
+A later `check` or `gen` recomputes the hash of every manifest the project
+uses and compares it with the lock:
+
+- a changed manifest is `DRIVER_LOCK_STALE`, with expected and found hashes and
+  `espforge driver update <tag>` as the fix;
+- a manifest the existing lock does not mention is `DRIVER_LOCK_MISSING`, with
   `espforge driver add --local <manifest>` as the fix;
 - no lock at all is the first generation, which records one.
 
-The lock is about espforge's inputs, not Rust resolution: the generated
-project's own `Cargo.lock` stays cargo's business.
+`gen` merges entries into an existing lock: entries for drivers the current
+spec does not use stay, so dropping an element for one run does not delete the
+entry that makes its cached manifest readable again. The lock is about
+espforge's inputs, not Rust resolution; the generated project's `Cargo.lock`
+stays Cargo's business.
+
+`gen` also prints each project driver it used:
+
+```text
+  driver: fx_accel -> /…/drivers/accel.kdl
+```
 
 ---
 
 ## 6. Adding a driver
 
+Run `espforge driver [FILE] <command>` from the project directory, or pass the
+`.espf` or project directory before the command:
+
 ```sh
-espforge driver add testing/fixtures/drivers/accel.kdl   # copy into drivers/
-espforge driver add --local path/to/manifest.kdl         # record in place
-espforge driver list                                     # tag, crate, source
-espforge driver update fx_accel                          # after editing it
-espforge driver remove fx_accel                          # forget and delete the copy
+espforge driver add path/to/accel.kdl          # validate and copy into drivers/<tag>.kdl
+espforge driver add --local path/to/accel.kdl  # validate and record in place
+espforge driver add --dry-run path/to/accel.kdl
+espforge driver list                           # tag, kind, crate, source, short hash
+espforge driver update fx_accel                # re-hash a local driver, or re-fetch a remote one
+espforge driver remove fx_accel --prune-cache  # forget it and delete an unused cache entry
+espforge driver verify                         # re-hash the lock's drivers
+espforge driver verify --refresh               # re-fetch recorded remote sources
 ```
 
 `add` validates the manifest against the core schema before writing anything,
-so a duplicate tag or a malformed recipe is refused with the schema's own span.
-`gen`, `build` and `check` never fetch: they read `drivers/`, `--driver-dir`,
-the cache and the lock.
+so a duplicate tag or a malformed manifest is refused with the schema's own
+span. `gen`, `build` and `check` never fetch: they read `drivers/`,
+`--driver-dir` and the cache. Only `driver add`, `driver update` and
+`driver verify --refresh` reach a remote source.
+
+Other `add` sources are an HTTPS gzipped tar archive (optionally pinned with
+`--sha256`), `git+https://…#<rev>` (or `--rev`), and
+`<tag>@<version> --registry https://…/index.json`. `file://` and `http://` need
+`--allow-local-source` and are for fixtures.
 
 ---
 
 ## 7. The trust boundary
 
-A manifest is executable input: its Rust type and constructor paths and its
-dependency block are injected into generated code. Phase 7 therefore:
+A manifest is executable input: its Rust type and constructor templates and
+its dependency block are injected into generated code. The current checks are:
 
-- fetches only through an explicit `driver add` (the first release uses the
-  directory form; archive download is deferred);
-- accepts `https://` and `file://` sources in the lock, and a local path only
-  when it is inside the project or the explicit driver directory;
-- records a checksum and refuses a changed manifest;
-- does not sign. A signature without a published key and a revocation story is
-  theater; the checksum is the half that protects a build today. Phase 8 owns
-  identity, a registry index and semver ranges.
+- manifests are parsed and validated before use; codegen templates are checked
+  with `syn`, so unknown placeholders and malformed Rust are load errors;
+- archive fetches are capped at 32 MiB download and 64 MiB / 4096 entries
+  extracted, and refuse absolute paths, `..`, links and device nodes;
+- Git fetches are pinned to a revision and run with prompts, hooks, system
+  config and submodules disabled; the full commit is recorded;
+- local dependency `path` values must stay inside the project or the manifest's
+  parent directory;
+- the lock records the manifest hash, the payload hash for fetched packages,
+  and the exact source of every driver.
 
-The rule the phase leaves behind: **any byte that changes generated code is
-either in the lockfile or in the curated schema, and a driver the project did
-not explicitly add never runs.**
+There is still no signature scheme. The checksum and lock protect a build
+against a changed manifest; they do not prove who published it.
 
 ---
 
 ## 8. Build
 
+The fixture manifest expects its crate at `../fx-accel-driver`, and the
+fixture crate's `Cargo.toml` expects `espforge-runtime` at a repository
+relative path. A working staged arrangement copies both and points the
+crate's runtime path at the checkout:
+
 ```sh
-espforge gen testing/fixtures/local-driver/project.espf \
-    --driver-dir testing/fixtures/drivers \
-    --runtime-path "$PWD/espforge-runtime" --out target/p7-local
-cd target/p7-local && cargo build --target riscv32imc-unknown-none-elf
+tmp=$(mktemp -d)
+mkdir -p "$tmp/src" "$tmp/drivers"
+cp testing/fixtures/local-driver/project.espf "$tmp/src/"
+cp -r testing/fixtures/local-driver/app "$tmp/src/app"
+cp -r testing/fixtures/fx-accel-driver "$tmp/fx-accel-driver"
+cp testing/fixtures/drivers/accel.kdl "$tmp/drivers/"
+sed -i "s|../../../espforge-runtime|$PWD/espforge-runtime|" \
+    "$tmp/fx-accel-driver/Cargo.toml"
+
+espforge gen "$tmp/src/project.espf" \
+    --driver-dir "$tmp/drivers" \
+    --runtime-path "$PWD/espforge-runtime" --out "$tmp/build"
+cd "$tmp/build" && cargo build --target riscv32imc-unknown-none-elf
 ```
 
 The generated `src/generated.rs` names `espforge_driver_fx_accel::FxAccel` and
-its constructor; the address is a constant argument the lowerer inserted. No
-`espforge-drivers` feature is involved, and the boot log names `accel` if the
-constructor returns an error.
+builds it as:
+
+```rust
+espforge_driver_fx_accel::FxAccel::new(
+        espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice::new(
+            i2c0_bus.cs_cell(),
+        ),
+        16,
+    )
+    .map_err(|_| espforge_runtime::DeviceError {
+        device: "accel",
+        kind: espforge_runtime::DeviceErrorKind::Init,
+    })?
+```
+
+The boot log names `accel` if the constructor fails.

@@ -1,8 +1,7 @@
 # The Journey of `spi_multi`: Two Parts, Two Configs, One Controller
 
-This is the phase-6 walkthrough for the SPI device tier: an ILI9341 panel and
-an ADXL345 accelerometer share `SPI2` while asking for different clocks and
-modes.
+This walkthrough covers the blocking SPI device tier: an ILI9341 panel and an
+ADXL345 accelerometer share `SPI2` while asking for different clocks and modes.
 
 ---
 
@@ -29,65 +28,103 @@ modes.
 ```
 
 The bus is declared at the panel's speed, but that is only its initial
-configuration. Both device recipes declare `spi_config`, so each part owns a
-mode and frequency, and lowering refuses a device config the bus cannot carry
-(more than 80MHz, or a mode outside `0..=3`).
+configuration. Both device manifests declare their own mode and frequency, so
+each part owns a configuration, and lowering refuses a device config the bus
+cannot carry (more than 80 MHz, or a mode outside `0..=3`).
 
 ---
 
 ## 2. `src/generated.rs`
 
-One `SpiBusStorage`, one bus, two device endpoints:
+`Devices::new` takes the claimed handles by value. It builds one `SpiBus` and
+two device endpoints:
 
 ```rust
-let spi2_bus: espforge_runtime::SpiBus = espforge_runtime::SpiBus::build_in(
-        &__SPI2_STORAGE,
-        unsafe { registry.peripherals.SPI2.clone_unchecked() },
-        unsafe { registry.peripherals.GPIO8.clone_unchecked() },
-        unsafe { registry.peripherals.GPIO7.clone_unchecked() },
-        unsafe { registry.peripherals.GPIO6.clone_unchecked() },
-        espforge_runtime::SpiConfig {
-            frequency: esp_hal::time::Rate::from_khz(40000),
-            mode: esp_hal::spi::Mode::_0,
-        },
-    )
-    .expect("SPI bus configuration failed");
+static __SPI2_STORAGE: espforge_runtime::SpiBusStorage =
+    espforge_runtime::SpiBusStorage::new();
 
-Ok(Self {
-    tft: espforge_drivers::Ili9341Display::new(
-            espforge_runtime::ConfiguredSpiDevice::new(
-                spi2_bus,
-                esp_hal::gpio::Output::new(
-                    unsafe { registry.peripherals.GPIO9.clone_unchecked() },
-                    esp_hal::gpio::Level::High,
-                    esp_hal::gpio::OutputConfig::default(),
-                ),
-                espforge_runtime::Delay::new(),
+pub struct Devices {
+    pub tft: espforge_drivers::Ili9341Display,
+    pub accel: espforge_drivers::Adxl345,
+}
+
+impl Devices {
+    #[allow(non_snake_case)]
+    pub fn new(
+        GPIO10: esp_hal::peripherals::GPIO10<'static>,
+        GPIO3: esp_hal::peripherals::GPIO3<'static>,
+        GPIO4: esp_hal::peripherals::GPIO4<'static>,
+        GPIO5: esp_hal::peripherals::GPIO5<'static>,
+        GPIO6: esp_hal::peripherals::GPIO6<'static>,
+        GPIO7: esp_hal::peripherals::GPIO7<'static>,
+        GPIO8: esp_hal::peripherals::GPIO8<'static>,
+        GPIO9: esp_hal::peripherals::GPIO9<'static>,
+        SPI2: esp_hal::peripherals::SPI2<'static>,
+    ) -> Result<Self, espforge_runtime::DeviceError> {
+        let spi2_bus: espforge_runtime::SpiBus = espforge_runtime::SpiBus::build_in(
+                &__SPI2_STORAGE,
+                SPI2,
+                GPIO8,
+                GPIO7,
+                GPIO6,
                 espforge_runtime::SpiConfig {
-                    frequency: esp_hal::time::Rate::from_khz(40000),
-                    mode: esp_hal::spi::Mode::_0,
+                    frequency: espforge_runtime::Frequency::from_khz(40000),
+                    mode: espforge_runtime::SpiMode::_0,
                 },
-                espforge_runtime::CsPolarity::ActiveLow,
-            ),
-            /* dc, reset, backlight, rotation, colour order … */
-        )?,
-    accel: espforge_drivers::Adxl345::new(
-            espforge_runtime::ConfiguredSpiDevice::new(
-                spi2_bus,
-                esp_hal::gpio::Output::new(
-                    unsafe { registry.peripherals.GPIO10.clone_unchecked() },
-                    esp_hal::gpio::Level::High,
-                    esp_hal::gpio::OutputConfig::default(),
-                ),
-                espforge_runtime::Delay::new(),
-                espforge_runtime::SpiConfig {
-                    frequency: esp_hal::time::Rate::from_khz(5000),
-                    mode: esp_hal::spi::Mode::_3,
-                },
-                espforge_runtime::CsPolarity::ActiveLow,
-            ),
-        )?,
-})
+            )
+            .expect("SPI bus configuration failed");
+        Ok(Self {
+            tft: espforge_drivers::Ili9341Display::new(
+                    espforge_runtime::ConfiguredSpiDevice::new(
+                        spi2_bus,
+                        espforge_runtime::output_pin(
+                            GPIO9,
+                            espforge_runtime::Level::High,
+                        ),
+                        espforge_runtime::Delay::new(),
+                        espforge_runtime::SpiConfig {
+                            frequency: espforge_runtime::Frequency::from_khz(40000),
+                            mode: espforge_runtime::SpiMode::_0,
+                        },
+                        espforge_runtime::CsPolarity::ActiveLow,
+                    ),
+                    espforge_runtime::output_pin(GPIO4, espforge_runtime::Level::Low),
+                    espforge_runtime::output_pin(GPIO5, espforge_runtime::Level::High),
+                    Some(
+                        espforge_runtime::output_pin(
+                            GPIO3,
+                            espforge_runtime::Level::High,
+                        ),
+                    ),
+                    espforge_drivers::Orientation::Landscape,
+                    espforge_drivers::ColorOrder::Bgr,
+                )
+                .map_err(|kind| espforge_runtime::DeviceError {
+                    device: "tft",
+                    kind,
+                })?,
+            accel: espforge_drivers::Adxl345::new(
+                    espforge_runtime::ConfiguredSpiDevice::new(
+                        spi2_bus,
+                        espforge_runtime::output_pin(
+                            GPIO10,
+                            espforge_runtime::Level::High,
+                        ),
+                        espforge_runtime::Delay::new(),
+                        espforge_runtime::SpiConfig {
+                            frequency: espforge_runtime::Frequency::from_khz(5000),
+                            mode: espforge_runtime::SpiMode::_3,
+                        },
+                        espforge_runtime::CsPolarity::ActiveLow,
+                    ),
+                )
+                .map_err(|kind| espforge_runtime::DeviceError {
+                    device: "accel",
+                    kind,
+                })?,
+        })
+    }
+}
 ```
 
 Things to notice:
@@ -98,11 +135,10 @@ Things to notice:
 2. The bus remembers the last configuration as a packed `(kHz, mode)` atomic.
    A transaction whose config matches does no extra bus work; alternating
    parts do one `apply_config` each.
-3. `CsPolarity::ActiveLow` is the default. A local driver recipe can say
-   `cs_polarity "high"` and get the same adapter driving an active-high
-   select; no bundled part needs it.
-4. Both parts are built inside `Devices::new`, after the one bus. The `?:`
-   maps each driver failure to a `DeviceError` naming `tft` or `accel`.
+3. `CsPolarity::ActiveLow` is the default. A driver manifest can set
+   `cs_polarity "active-high"` in its SPI `bus` block; no bundled part does.
+4. Both parts are built inside `Devices::new` after the one bus. Each
+   constructor error maps to a `DeviceError` naming `tft` or `accel`.
 
 ---
 
@@ -110,6 +146,9 @@ Things to notice:
 
 ```rust
 pub fn setup(ctx: &mut Context) {
+    let logger = ctx.logger;
+    logger.info("SPI multi-device example");
+
     let tft = device!(ctx, tft);
     Rectangle::new(Point::zero(), Size::new(320, 240))
         .into_styled(PrimitiveStyle::with_fill(Rgb565::new(0, 0, 20)))
@@ -117,32 +156,45 @@ pub fn setup(ctx: &mut Context) {
         .ok();
 
     match device!(ctx, accel).read() {
-        Ok(reading) => ctx.logger.info(format_args!("ADXL345 {:?} mg", reading.milli_g())),
-        Err(error) => ctx.logger.warn(format_args!("ADXL345 read failed: {error:?}")),
+        Ok(reading) => {
+            let (x, y, z) = reading.milli_g();
+            logger.info(format_args!("ADXL345 {x} {y} {z} mg"));
+            let style = MonoTextStyle::new(&FONT_9X18_BOLD, Rgb565::YELLOW);
+            Text::new("ADXL345 online", Point::new(20, 40), style)
+                .draw(tft)
+                .ok();
+        }
+        Err(error) => {
+            logger.warn(format_args!("ADXL345 read failed: {error:?}"));
+        }
     }
 }
 ```
 
-`forever` repeats the read every 200ms. The two `device!` borrows never
-overlap: the panel borrow ends before the sensor's begins.
+On blocking, `device!` expands to `&mut $ctx.devices.$name`. `forever` reads
+the sensor, draws a line on the panel, and delays 200 ms.
 
 ---
 
 ## 4. Boot and build
 
-- `main` builds the bus and both devices, logging a named `DeviceError` if
-  either part does not answer.
-- `espforge gen --example 04.Communication/spi_multi` writes the project;
-  `cargo build --target riscv32imc-unknown-none-elf` compiles it.
-- The Wokwi diagram wires the shared SCLK/MOSI/MISO, CS9 for the panel, CS10
-  for the sensor, and the panel's DC/reset/backlight pins.
+`main` destructures `Peripherals` and moves the claimed GPIO and SPI handles
+into `Devices::new`. A constructor failure is logged as a named `DeviceError`
+and halts in a one-second delay loop.
+
+```sh
+espforge gen --example 04.Communication/spi_multi --out build
+cd build && cargo build --target riscv32imc-unknown-none-elf
+```
+
+The Wokwi diagram wires the shared SCLK/MOSI/MISO, CS9 for the panel, CS10
+for the sensor, and the panel's DC/reset/backlight pins.
 
 ---
 
-## 7. The async counterpart
+## 5. The async counterpart
 
-`04.Communication.spi_async` is the async end of the same tier: one ADXL345 on
+`04.Communication/spi_async` is the async end of the same tier: one ADXL345 on
 an `AsyncSpiBus`, with `ConfiguredAsyncSpiDevice` applying its own mode and
-clock before CS. This example remains blocking on purpose — it is the proof
-that per-device configuration works on the blocking path, and its goldens are
-byte-identical in 0.8.0.
+clock before CS. `spi_multi` remains blocking on purpose, so the blocking
+`ConfiguredSpiDevice` path stays covered.

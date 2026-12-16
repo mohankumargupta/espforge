@@ -1,8 +1,8 @@
 # The Journey of `ssd1306_async`: An Async Panel on a Deferred Bus
 
-This is the phase-6 walkthrough: a project whose panel is built **after** boot
-and whose transfers **await** the bus. It follows the same spec →
-`generated.rs` → `app.rs` path as `blink`, with the device tier doing the work.
+This walkthrough follows a project whose panel is built **after** boot and
+whose transfers **await** the bus. It follows the same spec → `generated.rs` →
+`app.rs` path as `blink`, with the device tier doing the work.
 
 ---
 
@@ -25,17 +25,17 @@ and whose transfers **await** the bus. It follows the same spec →
 
 Three decisions meet here:
 
-- `<runtime type="embassy">` chooses the scheduler, as in phase 4.
-- `<ssd1306>` is a **dual-mode** driver. Its recipe declares a blocking type
+- `<runtime type="embassy">` chooses the scheduler.
+- `<ssd1306>` is a **dual-mode** driver. Its manifest declares a blocking type
   and a `runtime "async"` block; on an embassy project the bus resolves async
   and the async block is the one emitted.
 - An async device is always **deferred**: `Devices::new` is synchronous and
   runs before the executor, so the constructor is stored as a factory and the
   app awaits `init()`.
 
-`espforge check` accepts this project and `espforge gen` writes it with the
-driver feature `ssd1306-async`, which turns on `espforge-runtime/embassy` and
-`ssd1306/async`.
+`espforge check` accepts this project. `espforge gen` writes it with the
+`espforge-runtime` feature `embassy` and the `espforge-drivers` feature
+`ssd1306-async`.
 
 ---
 
@@ -55,7 +55,11 @@ pub struct OledFactory {
 impl espforge_runtime::AsyncDeferredInit for OledFactory {
     type Device = espforge_drivers::AsyncSsd1306Display<espforge_drivers::Oled128x64>;
 
-    fn init(self) -> impl core::future::Future<Output = Result<Self::Device, espforge_runtime::DeviceError>> {
+    fn init(
+        self,
+    ) -> impl core::future::Future<
+        Output = Result<Self::Device, espforge_runtime::DeviceError>,
+    > {
         async move {
             espforge_drivers::AsyncSsd1306Display::new(
                     self.endpoint,
@@ -64,7 +68,10 @@ impl espforge_runtime::AsyncDeferredInit for OledFactory {
                     espforge_drivers::DisplayRotation::Rotate0,
                 )
                 .await
-                .map_err(|kind| espforge_runtime::DeviceError { device: "oled", kind })
+                .map_err(|kind| espforge_runtime::DeviceError {
+                    device: "oled",
+                    kind,
+                })
         }
     }
 }
@@ -74,14 +81,19 @@ pub struct Devices {
 }
 
 impl Devices {
-    pub fn new(registry: &mut PeripheralRegistry) -> Result<Self, espforge_runtime::DeviceError> {
+    #[allow(non_snake_case)]
+    pub fn new(
+        GPIO6: esp_hal::peripherals::GPIO6<'static>,
+        GPIO7: esp_hal::peripherals::GPIO7<'static>,
+        I2C0: esp_hal::peripherals::I2C0<'static>,
+    ) -> Result<Self, espforge_runtime::DeviceError> {
         let i2c0_bus: espforge_runtime::AsyncI2cBus = espforge_runtime::AsyncI2cBus::build_in(
                 &__I2C0_STORAGE,
-                unsafe { registry.peripherals.I2C0.clone_unchecked() },
-                unsafe { registry.peripherals.GPIO6.clone_unchecked() },
-                unsafe { registry.peripherals.GPIO7.clone_unchecked() },
+                I2C0,
+                GPIO6,
+                GPIO7,
                 espforge_runtime::I2cConfig {
-                    frequency: esp_hal::time::Rate::from_khz(400),
+                    frequency: espforge_runtime::Frequency::from_khz(400),
                 },
             )
             .expect("I2C bus configuration failed");
@@ -96,80 +108,104 @@ impl Devices {
 
 Things to notice:
 
-1. `I2cBusStorage` never appears: the async project builds an `AsyncI2cBus`,
-   whose storage is a mutex-armoured cell.
-2. The factory holds only the endpoint and the constants the constructor needs
-   (address, size, rotation). No bus traffic happens in `Devices::new`.
-3. The field is an `AsyncMutex`, not a `RefCell`: the guard is `Send`-free but
-   may be held across `.await`, which a `RefCell` borrow may not.
-4. The factory's future is **not** declared `Send`. esp-hal's async bus
-   handles contain `PhantomData<*const ()>`, so a `Send` bound would reject
-   every real panel; the entry point awaits `init` before spawning anything.
+1. The bus uses `AsyncI2cBusStorage` and `AsyncI2cBus`, not the blocking
+   `I2cBusStorage` and `I2cBus`.
+2. `Devices::new` takes the claimed `Peripherals` handles by value. `main()`
+   destructures `Peripherals` first, so a double claim is a Rust move error.
+3. The factory holds only the `AsyncI2cEndpoint` and the constants the
+   constructor needs: address `0x3C` becomes decimal `60`, size and rotation.
+   No bus traffic happens in `Devices::new`.
+4. The field is an `AsyncMutex` wrapping `AsyncDeferred<OledFactory>`. Its
+   guard may be held across `.await`, so the app can await `init()` and
+   `flush()` while holding the same guard.
 
 ---
 
 ## 3. `src/lib.rs`
 
+The same `device!` macro is used on both runtimes. On embassy it awaits the
+device's mutex:
+
 ```rust
 #[macro_export]
-macro_rules! async_device {
+macro_rules! device {
     ($ctx:expr, $name:ident) => {
         $ctx.devices.$name.lock().await
     };
 }
 ```
 
-`device!` still exists and expands to `borrow_mut()`; on an async device that
-is a compile error, which is the intended nudge towards `async_device!`.
+There is no separate `async_device!` macro. A blocking board expands
+`device!` to `&mut $ctx.devices.$name`. An embassy project also gets a
+`signal!` macro for a cross-task `embassy_sync::signal::Signal`.
 
 ---
 
 ## 4. `src/app.rs`
 
 ```rust
-pub async fn setup(ctx: &'static Context, _spawner: Spawner) {
-    let mut slot = async_device!(ctx, oled);
+pub async fn setup(ctx: &'static Context, _spawner: embassy_executor::Spawner) {
+    let logger = ctx.logger;
+    logger.info("async SSD1306 example");
+
+    let mut slot = device!(ctx, oled);
     let oled = match slot.init().await {
         Ok(oled) => oled,
         Err(error) => {
-            ctx.logger.error(format_args!("SSD1306 init failed: {error}"));
+            logger.error(format_args!("SSD1306 init failed: {error}"));
             return;
         }
     };
 
+    let text_style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
+    Circle::new(Point::new(4, 4), 24)
+        .into_styled(PrimitiveStyle::with_stroke(BinaryColor::On, 1))
+        .draw(oled)
+        .ok();
     Text::new("ESPFORGE ASYNC", Point::new(36, 20), text_style)
         .draw(oled)
         .ok();
+
     if let Err(()) = oled.flush().await {
-        ctx.logger.warn("SSD1306 flush failed");
+        logger.warn("SSD1306 flush failed");
     }
 }
 ```
 
 `init()` runs the constructor and its I2C probe the first time it is awaited;
 a later call returns the same device. The guard lives across both `.await`
-points, which is safe because it is a mutex guard rather than a `RefCell`
-borrow.
+points, which is safe because it is an `AsyncMutex` guard rather than a
+`RefCell` borrow.
 
 ---
 
 ## 5. Boot and build
 
-- `main` builds the async bus and the factory, then starts `esp_rtos`; the
-  panel's first transfer happens in `setup`.
-- `espforge gen --example 06.Displays/ssd1306_async` writes the project;
-  `cargo build --target riscv32imc-unknown-none-elf` compiles it.
-- `ssd1306` 0.9 expands its async impls with `maybe-async-cfg`; the driver
-  feature pins that crate to 0.2.4 because 0.2.5 mis-expands them.
+`main` destructures `Peripherals`, builds `Devices::new(GPIO6, GPIO7, I2C0)`,
+starts `esp_rtos` with `TimerGroup::new(TIMG0).timer0` and `FROM_CPU_INTR0`,
+then calls `app::setup(ctx, spawner).await` and loops on `app::forever(ctx)`.
+If `Devices::new` returns a `DeviceError`, it logs the error and halts in a
+one-second delay loop.
+
+```sh
+espforge gen --example 06.Displays/ssd1306_async --out build
+cd build && cargo build --target riscv32imc-unknown-none-elf
+```
 
 ---
 
-## 6. The guard rule is a test
+## 6. Compile gate
 
-The rule that a `RefCell` borrow must not be held across `.await` is no longer
-documentation only: `espforge/tests/compile_fail.rs` generates a project,
-breaks one line, and asserts the compiler's complaint. It is `#[ignore]` like
-the golden compile gate and runs in the release gate:
+`espforge/tests/compile_fail.rs` generates real embassy projects, replaces
+one app file, and asserts the unified `device!` guard compiles. Two ignored
+tests cover the async shapes:
+
+- `a_device_guard_may_be_held_across_await` holds a guard in a spawned task
+  across a timer await.
+- `device_works_on_an_async_panel` uses `device!` and `slot.init().await` on
+  `ssd1306_async`.
+
+They run in the release gate:
 
 ```sh
 cargo test -p espforge --test compile_fail -- --ignored
