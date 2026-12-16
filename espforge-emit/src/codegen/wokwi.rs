@@ -25,12 +25,16 @@ pub const SERIAL_MONITOR: &str = "$serialMonitor";
 /// caller has a fresh `Chip` only for a known chip, and asks
 /// [`Chip::resolve`](super::chip::Chip::resolve) first.
 pub fn board(chip: &str) -> Option<&'static str> {
-    espforge_schema::chips::def(chip).map(|def| def.wokwi_board)
+    espforge_schema::chips::def(chip).map(|def| def.wokwi_board.as_str())
 }
 
 /// The emitted `wokwi.toml`.
 pub fn build(meta: &Meta, chip: &Chip) -> Result<String> {
-    let firmware = format!("target/{}/debug/{}", chip.rust_target, meta.crate_name());
+    let firmware = format!(
+        "target/{}/debug/{}",
+        chip.rust_target,
+        crate::naming::crate_name(&meta.name)
+    );
     let mut wokwi = Table::new();
     wokwi["version"] = value(1);
     wokwi["gdbServerPort"] = value(3333);
@@ -90,7 +94,7 @@ pub fn validate_chip_name(name: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::codegen::test_support::{case, chip};
-    use espforge_ir::model::Runtime;
+    use espforge_schema::Runtime;
 
     fn build_wokwi(meta: &Meta, chip_name: &str) -> String {
         build(meta, &chip(chip_name)).unwrap()

@@ -35,13 +35,14 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 /// `(crate directory, production panic sites)`. Shrink-only. Targets per phase
 /// are in `rewrite-solidcraft-principles.md` §4: C took every crate but
 /// `espforge-elements`, D took that last one, so the table is all zeros.
-const BUDGET: [(&str, usize); 8] = [
+const BUDGET: [(&str, usize); 9] = [
     ("espf", 0),
     ("espforge-diagnostics", 0),
     ("espforge-ir", 0),
     ("espforge-schema", 0),
     ("espforge-elements", 0),
     ("espforge-core", 0),
+    ("espforge-pkg", 0),
     ("espforge-emit", 0),
     ("espforge", 0),
 ];
@@ -100,17 +101,16 @@ fn count(tokens: &[TokenTree]) -> usize {
                     total += 1;
                 }
             }
-            TokenTree::Ident(name) => {
-                // `panic!`, `unreachable!`, `todo!`, `unimplemented!`.
+            TokenTree::Ident(name)
                 if matches!(
                     name.to_string().as_str(),
                     "panic" | "unreachable" | "todo" | "unimplemented"
                 ) && matches!(
                     tokens.get(index + 1),
                     Some(TokenTree::Punct(punct)) if punct.as_char() == '!'
-                ) {
-                    total += 1;
-                }
+                ) =>
+            {
+                total += 1;
             }
             _ => {}
         }
@@ -121,7 +121,7 @@ fn count(tokens: &[TokenTree]) -> usize {
 
 /// `quote! { … }` (also `quote::quote!`) and the group it takes.
 fn is_quote(tokens: &[TokenTree], index: usize) -> bool {
-    matches!(tokens.get(index), Some(TokenTree::Ident(name)) if name.to_string() == "quote")
+    matches!(tokens.get(index), Some(TokenTree::Ident(name)) if *name == "quote")
         && matches!(
             tokens.get(index + 1),
             Some(TokenTree::Punct(punct)) if punct.as_char() == '!'

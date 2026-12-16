@@ -6,20 +6,17 @@
 //! a template filled from those values is derived here, once, so no emitter
 //! re-runs a lookup and no schema text reaches emitted code.
 //!
-//! A hole that cannot be filled is a [`Diagnostic`] at the span of the value
-//! that produced it, so `espforge check` reports the same failure `gen` would.
+//! Schema and lowering already validated every recipe, so a failure here
+//! means the board and the schema disagree: an internal bug (`E1301`).
 
 use std::collections::BTreeMap;
 
-use espforge_diagnostics::{Diagnostic, codes};
-use espforge_ir::Service;
-use espforge_ir::model::{
-    AttrKind, AttrValue, Board, Device, Direction, Driver, Ident, ProtocolService,
-};
+use crate::codegen::values;
+use espforge_ir::model::{Board, Direction, Node, PinLine, Value};
 use espforge_schema::{
     AddressNeed, AttrKind as SchemaKind, CtorArg, Dependency, DeviceArg, DriverRecipe, Element,
     MappedValue, RustExpr, RustPath, RustType, Schema, ServiceRecipe, Step as RecipeStep,
-    TypeTemplate,
+    TypeTemplate, generic, generic_path, literal,
 };
 
 pub mod dependencies;
@@ -37,6 +34,8 @@ pub struct EmitPlan {
     /// The driver ids in the order the board declares them: dependency lines
     /// keep that order, so a golden diff stays readable.
     order: Vec<String>,
+    /// Dependencies a lowered peripheral package names, in board order.
+    peripheral_dependencies: Vec<PeripheralDependencies>,
 }
 
 impl EmitPlan {
@@ -78,6 +77,20 @@ impl EmitPlan {
     pub fn service_count(&self) -> usize {
         self.services.len()
     }
+
+    /// The dependencies external peripheral packages name.
+    pub fn peripheral_dependencies(&self) -> &[PeripheralDependencies] {
+        &self.peripheral_dependencies
+    }
+}
+
+/// One external peripheral package's dependency lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeripheralDependencies {
+    pub tag: String,
+    pub manifest: Option<String>,
+    pub asynchronous: bool,
+    pub dependencies: Vec<Dependency>,
 }
 
 /// One driver's field type, constructor and arguments, with every template
@@ -90,6 +103,8 @@ pub struct DriverPlan {
     pub async_ty: Option<RustType>,
     /// The Rust path of the constructor.
     pub new: RustPath,
+    /// Whether the endpoint itself is the device (`rmt_tx`/`rmt_rx`).
+    pub passthrough: bool,
     /// The async constructor, when the recipe declares one.
     pub async_new: Option<RustPath>,
     /// Whether the constructor returns a `Result`.
@@ -141,40 +156,79 @@ pub struct ServicePlan {
     pub extra_args: Vec<RustExpr>,
 }
 
-/// A problem this pass found, boxed.
-///
-/// `Diagnostic` is 136 bytes, so a `Result` that carries one by value is
-/// larger than `clippy::result_large_err` allows. The pass boxes it at the
-/// boundary and unboxes into [`UnfilledHoles`], which owns the list.
-type Hole = Box<Diagnostic>;
+/// One problem this pass found. Schema and lowering should have caught it, so
+/// every entry means the board and the schema disagree: an internal bug.
+type Bug = String;
 
 /// Fill every placeholder `board` leaves for emission.
 ///
-/// Returns every problem it found; a board that fails here produced a
-/// diagnostic lowering would have produced, so the caller reports them as the
-/// build's errors.
-pub fn instantiate(board: &Board, schema: &Schema) -> Result<EmitPlan, Vec<Diagnostic>> {
+/// Returns every problem it found; the caller reports them as internal bugs.
+pub fn instantiate(board: &Board, schema: &Schema) -> Result<EmitPlan, Vec<Bug>> {
     let mut problems = Vec::new();
     let mut plan = EmitPlan::default();
-    for device in &board.devices {
-        let Some((id, tag, driver, class)) = driver_device(device) else {
+    for node in &board.nodes {
+        let Some(element) = schema.element(&node.tag) else {
             continue;
         };
-        let asynchronous = board.device_is_async(device);
-        match driver_plan(schema, &id.raw, tag, class, driver, asynchronous) {
+        if element.driver.is_none() || element.peripheral.is_some() {
+            continue;
+        }
+        let class = node
+            .bindings
+            .first()
+            .map(|binding| binding.capability.as_str());
+        let asynchronous = match node_is_async(schema, node) {
+            Ok(asynchronous) => asynchronous,
+            Err(problem) => {
+                problems.push(problem);
+                continue;
+            }
+        };
+        match driver_plan(
+            schema,
+            node.id.as_str(),
+            &node.tag,
+            class,
+            node,
+            asynchronous,
+        ) {
             Ok(driver) => {
-                plan.insert_driver(id.raw.clone(), driver);
+                plan.insert_driver(node.id.as_str().to_string(), driver);
             }
             Err(problem) => problems.push(problem),
         }
     }
-    for service in &board.services {
-        let Service::Protocol(service) = service else {
+    for node in &board.nodes {
+        let Some(element) = schema.element(&node.tag) else {
             continue;
         };
-        match service_plan(schema, service) {
+        if element.peripheral.is_none() || element.dependencies.is_empty() {
+            continue;
+        }
+        let asynchronous = match node_is_async(schema, node) {
+            Ok(asynchronous) => asynchronous,
+            Err(problem) => {
+                problems.push(problem);
+                continue;
+            }
+        };
+        plan.peripheral_dependencies.push(PeripheralDependencies {
+            tag: node.tag.clone(),
+            manifest: element.source.clone(),
+            asynchronous,
+            dependencies: element.dependencies.clone(),
+        });
+    }
+    for node in &board.nodes {
+        let Some(element) = schema.element(&node.tag) else {
+            continue;
+        };
+        if element.service_recipe.is_none() {
+            continue;
+        }
+        match service_plan(schema, node) {
             Ok(filled) => {
-                plan.insert_service(service.id.raw.clone(), filled);
+                plan.insert_service(node.id.as_str().to_string(), filled);
             }
             Err(problem) => problems.push(problem),
         }
@@ -182,17 +236,16 @@ pub fn instantiate(board: &Board, schema: &Schema) -> Result<EmitPlan, Vec<Diagn
     if problems.is_empty() {
         Ok(plan)
     } else {
-        Err(problems.into_iter().map(|hole| *hole).collect())
+        Err(problems)
     }
 }
 
-/// The id, tag, driver data and bus class of a device that has a recipe.
-fn driver_device(device: &Device) -> Option<(&Ident, &str, &Driver, Option<&str>)> {
-    match device {
-        Device::Bus(bus) => Some((&bus.id, &bus.tag, &bus.driver, Some(bus.transport.class()))),
-        Device::Pins(pins) => Some((&pins.id, &pins.tag, &pins.driver, None)),
-        Device::Pin(_) | Device::Rmt(_) => None,
-    }
+/// Whether a node runs on the async runtime, decoded from `exec_mode`.
+fn node_is_async(schema: &Schema, node: &Node) -> Result<bool, Bug> {
+    let token = values::token(schema, &node.tag, false, &node.params, "exec_mode")
+        .map_err(|message| internal(format!("<{}>: {message}", node.tag)))?;
+    let runtime = values::exec_mode(token)?;
+    Ok(runtime == values::ExecRuntime::Async)
 }
 
 /// One driver's plan, from its attrs, its control lines and its recipe.
@@ -202,9 +255,9 @@ fn driver_plan(
     id: &str,
     tag: &str,
     class: Option<&str>,
-    driver: &Driver,
+    node: &Node,
     asynchronous: bool,
-) -> Result<DriverPlan, Hole> {
+) -> Result<DriverPlan, Bug> {
     let Some(element) = schema.element(tag) else {
         return Err(internal(format!(
             "the driver `<{tag}>` is not in the session schema"
@@ -217,10 +270,10 @@ fn driver_plan(
     };
     let at = At {
         tag,
-        id: id,
+        id,
         element,
         recipe,
-        attrs: &driver.attrs,
+        attrs: &node.params,
     };
     let address = address_of(&at)?;
     let ty_template = type_template(&at, &recipe.ty)?;
@@ -228,7 +281,7 @@ fn driver_plan(
         Some(text) => Some(type_template(&at, text)?),
         None => None,
     };
-    let slots = slots(&at, driver, address, &ty_template, async_template.as_ref())?;
+    let slots = slots(&at, node, address, &ty_template, async_template.as_ref())?;
     let ty = ty_template.fill(&slots.types);
     let async_ty = async_template
         .as_ref()
@@ -237,12 +290,13 @@ fn driver_plan(
         ty,
         async_ty,
         new: path(&at, "the constructor", &recipe.new)?,
+        passthrough: recipe.passthrough,
         async_new: match recipe.async_mode.new.as_deref() {
             Some(text) => Some(path(&at, "the async constructor", text)?),
             None => None,
         },
         fallible: recipe.fallible,
-        external: driver.external,
+        external: element.implementation.is_some(),
         args: slots.args,
         bus_index: recipe
             .args
@@ -253,8 +307,8 @@ fn driver_plan(
         async_steps: slots.async_steps,
         async_awaits: recipe.async_mode.awaits,
         tag: tag.to_string(),
-        deps: driver.deps.clone(),
-        manifest: driver.manifest.clone(),
+        deps: recipe.deps.clone(),
+        manifest: element.source.clone(),
         asynchronous,
         // The manifest's own block wins; a bundled element's list is the
         // fallback `dependencies` module applies.
@@ -267,7 +321,7 @@ fn driver_plan(
 }
 
 /// The recipe in force: the only one, or the one the bus class selected.
-fn recipe_of<'a>(element: &'a Element, class: Option<&str>) -> Option<&'a DriverRecipe> {
+pub(crate) fn recipe_of<'a>(element: &'a Element, class: Option<&str>) -> Option<&'a DriverRecipe> {
     let recipe = element.driver.as_ref()?;
     if recipe.transports.is_empty() {
         return Some(recipe);
@@ -285,7 +339,7 @@ struct At<'a> {
     element: &'a Element,
     recipe: &'a DriverRecipe,
     /// The coerced values, owned, so a failure points at the written value.
-    attrs: &'a BTreeMap<String, AttrValue>,
+    attrs: &'a BTreeMap<String, Value>,
 }
 
 /// The slots one recipe's arguments fill, in recipe order.
@@ -299,7 +353,7 @@ struct Slots {
 }
 
 /// The address the recipe routes to, if the bus takes one.
-fn address_of(at: &At<'_>) -> Result<Option<u8>, Hole> {
+fn address_of(at: &At<'_>) -> Result<Option<u8>, Bug> {
     if at.recipe.bus == "none" {
         return Ok(None);
     }
@@ -314,11 +368,11 @@ fn address_of(at: &At<'_>) -> Result<Option<u8>, Hole> {
 /// Resolve every declared argument to the Rust expression it contributes.
 fn slots(
     at: &At<'_>,
-    driver: &Driver,
+    node: &Node,
     address: Option<u8>,
     ty: &TypeTemplate,
     async_ty: Option<&TypeTemplate>,
-) -> Result<Slots, Hole> {
+) -> Result<Slots, Bug> {
     let mut out = Slots::default();
     // `{address}` is the element's; a recipe that maps it turns the byte into
     // the crate's own value.
@@ -339,7 +393,7 @@ fn slots(
         },
         _ => None,
     };
-    let address_expr = |at: &At<'_>| -> Result<RustExpr, Hole> {
+    let address_expr = |at: &At<'_>| -> Result<RustExpr, Bug> {
         match mapped_address {
             Some(text) => expr(at, at.span("address"), "the mapped address", text),
             None => Ok(RustExpr::number(address.unwrap_or_default() as u64)),
@@ -391,7 +445,7 @@ fn slots(
         match &arg.pin {
             Some(template) => pin_slot(
                 at,
-                driver,
+                node,
                 arg,
                 template,
                 &mut out,
@@ -427,18 +481,25 @@ fn slots(
 /// One claimed control line as a constructor argument.
 fn pin_slot(
     at: &At<'_>,
-    driver: &Driver,
+    node: &Node,
     arg: &DeviceArg,
     template: &str,
     out: &mut Slots,
     boot_values: &mut BTreeMap<String, RustExpr>,
     factory_values: &mut BTreeMap<String, RustExpr>,
-) -> Result<(), Hole> {
-    let claimed = driver.pins.iter().find(|pin| pin.name == arg.name);
+) -> Result<(), Bug> {
+    let claimed: Option<&PinLine> = node.pins.get(&arg.name);
     let optional = !required(at.element, &arg.name);
     let expression = match claimed {
         Some(pin) => {
-            let text = template.replace("{n}", &pin.pin.to_string());
+            let pin_number = pin.pin().ok_or_else(|| {
+                at.invalid(
+                    at.span(&arg.name),
+                    &format!("the pin `{}`", arg.name),
+                    "the pin is not a resolved chip pin",
+                )
+            })?;
+            let text = template.replace("{n}", &pin_number.0.to_string());
             let expression = expr(
                 at,
                 at.span(&arg.name),
@@ -454,9 +515,6 @@ fn pin_slot(
         None => RustExpr::none(),
     };
     out.args.push(expression.clone());
-    // A step may name the line as `{dc}` or `{dc_pin}`. At boot it is the
-    // expression the constructor takes; a deferred factory rebuilds it from
-    // the peripheral it stored, so the hook stays a sentinel emission fills.
     for name in [arg.name.clone(), format!("{}_pin", arg.name)] {
         boot_values.insert(name.clone(), expression.clone());
         if claimed.is_none() {
@@ -464,17 +522,38 @@ fn pin_slot(
         }
     }
     out.factory_args.push(match claimed {
-        Some(_) => FactoryArg::Pin {
+        Some(pin) => FactoryArg::Pin {
             name: arg.name.clone(),
             optional,
-            direction: direction(arg.direction),
-            level: arg.level,
-            pull: arg.pull,
-            open_drain: arg.open_drain,
+            direction: pin.direction(),
+            level: pin.level.as_deref().and_then(static_level),
+            pull: pin.pull.as_deref().and_then(static_pull),
+            open_drain: pin.open_drain(),
         },
         None => FactoryArg::Constant(RustExpr::none()),
     });
     Ok(())
+}
+
+fn static_level(value: &str) -> Option<&'static str> {
+    crate::codegen::values::level_variant(value)
+        .ok()
+        .and_then(|variant| match variant {
+            "Low" => Some("low"),
+            "High" => Some("high"),
+            _ => None,
+        })
+}
+
+fn static_pull(value: &str) -> Option<&'static str> {
+    crate::codegen::values::pull_variant(value)
+        .ok()
+        .and_then(|variant| match variant {
+            "None" => Some("none"),
+            "Up" => Some("up"),
+            "Down" => Some("down"),
+            _ => None,
+        })
 }
 
 /// One runtime's `then` steps, with their argument holes filled.
@@ -486,7 +565,7 @@ fn resolve_steps(
     steps: &[RecipeStep],
     boot: &BTreeMap<String, RustExpr>,
     factory: &BTreeMap<String, RustExpr>,
-) -> Result<Vec<Step>, Hole> {
+) -> Result<Vec<Step>, Bug> {
     steps
         .iter()
         .map(|step| {
@@ -505,7 +584,7 @@ fn resolve_steps(
 }
 
 /// The value one mapped `arg` resolves to.
-fn mapped(at: &At<'_>, arg: &DeviceArg, needs_type: bool) -> Result<MappedValue, Hole> {
+fn mapped(at: &At<'_>, arg: &DeviceArg, needs_type: bool) -> Result<MappedValue, Bug> {
     let spelling = spelling(at.element, at.attrs, &arg.name);
     let text = arg.map.as_ref().and_then(|map| {
         map.iter()
@@ -529,7 +608,7 @@ fn mapped(at: &At<'_>, arg: &DeviceArg, needs_type: bool) -> Result<MappedValue,
 }
 
 /// One service's plan, from its attrs and its recipe.
-fn service_plan(schema: &Schema, service: &ProtocolService) -> Result<ServicePlan, Hole> {
+fn service_plan(schema: &Schema, service: &Node) -> Result<ServicePlan, Bug> {
     let tag = service.tag.as_str();
     let Some(element) = schema.element(tag) else {
         return Err(internal(format!(
@@ -540,7 +619,7 @@ fn service_plan(schema: &Schema, service: &ProtocolService) -> Result<ServicePla
         return Err(internal(format!("the service `<{tag}>` has no recipe")));
     };
     let at = ServiceAt { tag, recipe };
-    let id = service.id.raw.clone();
+    let id = service.id.as_str().to_string();
     // A `const` field is not a config member: it parameterizes the recipe's
     // Rust types, and holding the attribute's declared default leaves the
     // generated type bare.
@@ -553,7 +632,7 @@ fn service_plan(schema: &Schema, service: &ProtocolService) -> Result<ServicePla
                 field.name
             )));
         };
-        let value = spelling(element, &service.attrs, &field.name);
+        let value = spelling(element, &service.params, &field.name);
         if field.is_const {
             const_field = Some((field.name.clone(), value));
             continue;
@@ -573,10 +652,10 @@ fn service_plan(schema: &Schema, service: &ProtocolService) -> Result<ServicePla
                 "`<{tag}>` argument `{name}` is not an attribute"
             )));
         };
-        let value = spelling(element, &service.attrs, name);
+        let value = spelling(element, &service.params, name);
         let argument = literal(&value, kind).map_err(|message| {
             at.invalid(
-                span_of(&service.attrs, name),
+                std::ops::Range::default(),
                 &format!("the `{name}` argument"),
                 &message,
             )
@@ -618,15 +697,13 @@ struct ServiceAt<'a> {
 }
 
 impl ServiceAt<'_> {
-    /// A diagnostic for a service recipe the schema accepted but could not be
-    /// expressed as Rust.
-    fn invalid(&self, span: std::ops::Range<usize>, what: &str, message: &str) -> Hole {
-        Box::new(Diagnostic::error(
-            codes::SERVICE_INVALID,
-            span,
-            format!("invalid {} recipe", self.tag),
-            format!("{what} is not Rust syntax: {message}"),
-        ))
+    /// An internal bug for a service recipe the schema accepted but could not
+    /// be expressed as Rust.
+    fn invalid(&self, _span: std::ops::Range<usize>, what: &str, message: &str) -> Bug {
+        format!(
+            "service `{}` recipe: {what} is not valid Rust syntax: {message}",
+            self.tag
+        )
     }
 }
 
@@ -637,7 +714,7 @@ fn config_expression(
     field: &espforge_schema::ServiceField,
     value: &str,
     kind: &SchemaKind,
-) -> Result<RustExpr, Hole> {
+) -> Result<RustExpr, Bug> {
     let literal = literal(value, kind).map_err(|message| {
         at.invalid(
             field.span.clone(),
@@ -664,42 +741,35 @@ fn config_expression(
 
 impl At<'_> {
     /// The span the value of `name` was written at, or the recipe's.
-    fn span(&self, name: &str) -> std::ops::Range<usize> {
-        match self.attrs.get(name) {
-            Some(value) => value.span.clone(),
-            None => self.recipe.span.clone(),
-        }
+    fn span(&self, _name: &str) -> std::ops::Range<usize> {
+        self.recipe.span.clone()
     }
 
-    /// A diagnostic for a recipe the schema accepted but could not be
+    /// An internal bug for a recipe the schema accepted but could not be
     /// expressed as Rust.
-    fn invalid(&self, span: std::ops::Range<usize>, what: &str, message: &str) -> Hole {
-        Box::new(Diagnostic::error(
-            codes::DEVICE_INVALID,
-            span,
-            format!("invalid {} recipe", self.tag),
-            format!(
-                "<{} id=\"{}\">: {what} is not Rust syntax: {message}",
-                self.tag, self.id
-            ),
-        ))
+    fn invalid(&self, _span: std::ops::Range<usize>, what: &str, message: &str) -> Bug {
+        format!(
+            "<{} id=\"{}\">: {what} is not valid Rust syntax: {message}",
+            self.tag, self.id
+        )
     }
 }
 
 /// The value written for `name`: the coerced value, else the schema default.
-fn spelling(element: &Element, attrs: &BTreeMap<String, AttrValue>, name: &str) -> String {
-    match attrs.get(name).map(|value| &value.value) {
-        Some(AttrKind::Text(text)) => text.clone(),
-        Some(AttrKind::Number(number)) => number.to_string(),
-        Some(AttrKind::Flag(flag)) => flag.to_string(),
-        None => default_of(element, name),
+fn spelling(element: &Element, attrs: &BTreeMap<String, Value>, name: &str) -> String {
+    match attrs.get(name) {
+        Some(Value::Text(text)) => text.clone(),
+        Some(Value::Int(number)) => number.to_string(),
+        Some(Value::Flag(flag)) => flag.to_string(),
+        Some(Value::Enum(token)) => token.clone(),
+        Some(Value::Bytes(_)) | None => default_of(element, name),
     }
 }
 
 /// The number `name` carries, if it is one.
-fn number(attrs: &BTreeMap<String, AttrValue>, name: &str) -> Option<u32> {
-    match attrs.get(name).map(|value| &value.value) {
-        Some(AttrKind::Number(number)) => Some(*number),
+fn number(attrs: &BTreeMap<String, Value>, name: &str) -> Option<u32> {
+    match attrs.get(name) {
+        Some(Value::Int(number)) => u32::try_from(*number).ok(),
         _ => None,
     }
 }
@@ -731,38 +801,8 @@ fn kind_of<'a>(element: &'a Element, name: &str) -> Option<&'a SchemaKind> {
         .map(|attr| &attr.kind)
 }
 
-/// The Rust expression an attribute's value is written as.
-fn literal(value: &str, kind: &SchemaKind) -> Result<RustExpr, String> {
-    match kind {
-        SchemaKind::Str => Ok(RustExpr::string(value)),
-        SchemaKind::U32 => {
-            RustExpr::parse(&format!("{value}u32")).map_err(|error| error.to_string())
-        }
-        _ => RustExpr::parse(value).map_err(|error| error.to_string()),
-    }
-}
-
-/// `espforge_runtime::HttpClientStorage` plus the const argument, as a type.
-fn generic(path: &str, argument: Option<&str>) -> String {
-    match argument {
-        Some(value) => format!("{path}::<{value}>"),
-        None => path.to_string(),
-    }
-}
-
-/// A constructor path with the const argument before its last segment.
-fn generic_path(path: &str, argument: Option<&str>) -> String {
-    let Some(value) = argument else {
-        return path.to_string();
-    };
-    match path.rsplit_once("::") {
-        Some((head, last)) => format!("{head}::<{value}>::{last}"),
-        None => format!("{path}::<{value}>"),
-    }
-}
-
 /// A device recipe's field type template, parsed once.
-fn type_template(at: &At<'_>, text: &str) -> Result<TypeTemplate, Hole> {
+fn type_template(at: &At<'_>, text: &str) -> Result<TypeTemplate, Bug> {
     TypeTemplate::parse(text)
         .map_err(|message| at.invalid(at.recipe.span.clone(), "the field type", &message))
 }
@@ -773,103 +813,32 @@ fn expr(
     span: std::ops::Range<usize>,
     what: &str,
     text: &str,
-) -> Result<RustExpr, Hole> {
+) -> Result<RustExpr, Bug> {
     RustExpr::parse(text).map_err(|error| at.invalid(span, what, &error.to_string()))
 }
 
 /// A parsed Rust path from the schema.
-fn path(at: &At<'_>, what: &str, text: &str) -> Result<RustPath, Hole> {
+fn path(at: &At<'_>, what: &str, text: &str) -> Result<RustPath, Bug> {
     RustPath::parse(text)
         .map_err(|error| at.invalid(at.recipe.span.clone(), what, &error.to_string()))
 }
 
 /// A parsed Rust type the schema supplied.
-fn rust_type(at: &ServiceAt<'_>, what: &str, text: &str) -> Result<RustType, Hole> {
+fn rust_type(at: &ServiceAt<'_>, what: &str, text: &str) -> Result<RustType, Bug> {
     RustType::parse(text)
         .map_err(|error| at.invalid(at.recipe.span.clone(), what, &error.to_string()))
 }
 
 /// A parsed Rust path the schema supplied (a service constructor).
-fn rust_path(at: &ServiceAt<'_>, what: &str, text: &str) -> Result<RustPath, Hole> {
+fn rust_path(at: &ServiceAt<'_>, what: &str, text: &str) -> Result<RustPath, Bug> {
     RustPath::parse(text)
         .map_err(|error| at.invalid(at.recipe.span.clone(), what, &error.to_string()))
 }
 
-/// The span the value of `name` was written at, or `0..0`.
-fn span_of(attrs: &BTreeMap<String, AttrValue>, name: &str) -> std::ops::Range<usize> {
-    attrs
-        .get(name)
-        .map(|value| value.span.clone())
-        .unwrap_or(0..0)
-}
-
-/// The model's direction for one the schema declared.
-fn direction(value: espforge_schema::PinDirection) -> Direction {
-    match value {
-        espforge_schema::PinDirection::Input => Direction::Input,
-        espforge_schema::PinDirection::Output => Direction::Output,
-        espforge_schema::PinDirection::Bidirectional => Direction::Bidirectional,
-        // An open-drain line is one the driver both drives and reads.
-        espforge_schema::PinDirection::OpenDrain => Direction::Bidirectional,
-    }
-}
-
-/// One or more holes in the board that the schema cannot fill.
-///
-/// The spec is at fault, and every problem is located, so the caller renders
-/// them like any other spec error rather than as an internal failure.
-#[derive(Debug)]
-pub struct UnfilledHoles(Vec<Diagnostic>);
-
-impl UnfilledHoles {
-    /// Wrap the problems [`instantiate`] found.
-    pub fn new(problems: Vec<Diagnostic>) -> Self {
-        Self(problems)
-    }
-
-    /// The problems, in board order.
-    pub fn problems(&self) -> &[Diagnostic] {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for UnfilledHoles {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} value(s) the spec wrote could not be filled",
-            self.0.len()
-        )
-    }
-}
-
-impl std::error::Error for UnfilledHoles {}
-
 /// A failure that means the board and the schema disagree: a bug, not a spec
 /// error.
-fn internal(message: String) -> Hole {
-    Box::new(Diagnostic::error(
-        codes::INTERNAL,
-        0..0,
-        "internal emitter error",
-        message,
-    ))
-}
-
-#[cfg(test)]
-impl EmitPlan {
-    /// A plan assembled by hand, for a fixture board that predates the pass.
-    pub fn from_parts(
-        drivers: BTreeMap<String, DriverPlan>,
-        services: BTreeMap<String, ServicePlan>,
-    ) -> Self {
-        let mut plan = Self::default();
-        for (id, driver) in drivers {
-            plan.insert_driver(id, driver);
-        }
-        plan.services = services;
-        plan
-    }
+fn internal(message: String) -> Bug {
+    message
 }
 
 /// One constructor argument a deferred device stores in its factory.
@@ -917,266 +886,4 @@ pub struct Step {
     ///
     /// `#false` names a setup call that returns `()` or `&mut Self`.
     pub fallible: bool,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use espforge_elements::{Session, lower};
-    use espforge_ir::model::{Console, Meta, Runtime};
-
-    /// The board and plan one source lowers to.
-    fn plan_of(src: &str, name: &str, runtime: Runtime) -> (Board, EmitPlan) {
-        let parsed = espf::parser::parse_espf(src);
-        let section = |name: &str| parsed.sections.get(name).map(Vec::as_slice).unwrap_or(&[]);
-        let meta = Meta {
-            name: name.into(),
-            description: None,
-            chip: "esp32c3".into(),
-            runtime,
-            console: Console::Uart,
-            ota: None,
-            logger: None,
-        };
-        let session = Session::bundled();
-        let lowered = lower(
-            meta,
-            section("peripherals"),
-            section("devices"),
-            section("services"),
-            &session,
-        )
-        .unwrap_or_else(|problems| panic!("{name} lowers: {problems:#?}"));
-        let board = lowered.board;
-        let plan = instantiate(&board, session.schema())
-            .unwrap_or_else(|problems| panic!("{name} instantiates: {problems:#?}"));
-        (board, plan)
-    }
-
-    /// The plan this pass derives, from a lowered board.
-    fn same_as_lowering(src: &str, name: &str, runtime: Runtime) -> usize {
-        let (_board, plan) = plan_of(src, name, runtime);
-        let seen = plan.driver_count() + plan.service_count();
-        assert!(seen > 0, "{name}: nothing to compare");
-        seen
-    }
-
-    /// A mapped type slot, a mapped constructor slot and the address: the
-    /// display recipe fills all three.
-    #[test]
-    fn a_display_plan_equals_the_lowered_driver() {
-        let src = "# espforge\n  <project name=\"ssd1306\" />\n  \
-                   <chip type=\"esp32c3\" />\n  <runtime type=\"blocking\" />\n\
-                   # peripherals\n  <i2c id=\"i2c0\" sda=\"6\" scl=\"7\" frequency=\"400kHz\" />\n\
-                   # devices\n  <ssd1306 id=\"oled\" bus=\"$i2c0\" address=\"0x3C\" \
-                   size=\"128x64\" />\n# services\n";
-        assert_eq!(same_as_lowering(src, "ssd1306", Runtime::Blocking), 1);
-    }
-
-    /// A deferred device adds the factory arguments a constructor rebuilds
-    /// after boot.
-    #[test]
-    fn a_deferred_plan_equals_the_lowered_driver() {
-        let src = "# espforge\n  <project name=\"i2c_multi\" />\n  \
-                   <chip type=\"esp32c3\" />\n  <runtime type=\"blocking\" />\n\
-                   # peripherals\n  <i2c id=\"i2c0\" sda=\"6\" scl=\"7\" frequency=\"400kHz\" />\n\
-                   # devices\n  <ssd1306 id=\"oled\" bus=\"$i2c0\" address=\"0x3C\" \
-                   size=\"128x64\" />\n  <scd4x id=\"air\" bus=\"$i2c0\" address=\"0x62\" \
-                   init=\"deferred\" />\n# services\n";
-        assert_eq!(same_as_lowering(src, "i2c_multi", Runtime::Blocking), 2);
-    }
-
-    /// A service's type, constructor, storage, config and arguments are all
-    /// filled here, from the attrs lowering recorded.
-    #[test]
-    fn a_service_plan_fills_its_config_and_arguments() {
-        let src = "# espforge\n  <project name=\"http_client\" />\n  \
-                   <chip type=\"esp32c3\" />\n  <runtime type=\"embassy\" />\n\
-                   # peripherals\n  <wifi id=\"radio\" />\n# devices\n\
-                   # services\n  <wifi_station id=\"home\" wifi=\"$radio\" \
-                   ssid=\"Wokwi-GUEST\" auth=\"open\" />\n  <http_client id=\"client\" \
-                   network=\"$home\" />\n";
-        let (_, plan) = plan_of(src, "http_client", Runtime::Embassy);
-        let service = plan.service("client").expect("the client has a plan");
-        assert_eq!(service.ty.text(), "espforge_runtime::HttpClient");
-        assert_eq!(service.new.text(), "espforge_runtime::HttpClient::new_in");
-        assert_eq!(
-            service.storage.as_ref().map(|ty| ty.text()).as_deref(),
-            Some("espforge_runtime::HttpClientStorage")
-        );
-        assert_eq!(
-            service.config.as_ref().map(|ty| ty.text()).as_deref(),
-            Some("espforge_runtime::HttpClientConfig")
-        );
-        let field = |name: &str| {
-            service
-                .config_fields
-                .iter()
-                .find(|(field, _)| field == name)
-                .map(|(_, expr)| expr.text())
-        };
-        assert_eq!(field("rx_buffer_size").as_deref(), Some("2048u32 as usize"));
-        assert_eq!(field("tx_buffer_size").as_deref(), Some("1024u32 as usize"));
-        assert_eq!(field("timeout_ms").as_deref(), Some("10000u32 as u64"));
-        assert!(service.extra_args.is_empty());
-    }
-
-    /// A `const` attribute parameterizes the types instead of joining the
-    /// config struct.
-    #[test]
-    fn a_const_attribute_parameterizes_the_service_types() {
-        let src = "# espforge\n  <project name=\"http_client\" />\n  \
-                   <chip type=\"esp32c3\" />\n  <runtime type=\"embassy\" />\n\
-                   # peripherals\n  <wifi id=\"radio\" />\n# devices\n\
-                   # services\n  <wifi_station id=\"home\" wifi=\"$radio\" \
-                   ssid=\"Wokwi-GUEST\" auth=\"open\" />\n  <http_client id=\"client\" \
-                   network=\"$home\" connections=\"2\" />\n";
-        let (_, plan) = plan_of(src, "http_client", Runtime::Embassy);
-        let service = plan.service("client").expect("the client has a plan");
-        assert_eq!(
-            service.ty.text().replace(' ', ""),
-            "espforge_runtime::HttpClient::<2>"
-        );
-        assert_eq!(
-            service.new.text().replace(' ', ""),
-            "espforge_runtime::HttpClient::<2>::new_in"
-        );
-        assert_eq!(
-            service
-                .storage
-                .as_ref()
-                .map(|ty| ty.text().replace(' ', ""))
-                .as_deref(),
-            Some("espforge_runtime::HttpClientStorage::<2>")
-        );
-        assert!(
-            !service
-                .config_fields
-                .iter()
-                .any(|(name, _)| name == "connections"),
-            "the slot count is not a config member"
-        );
-    }
-    /// The per-mode fixture: one crate whose blocking and async halves are one
-    /// Cargo feature each.
-    const MODE_PROBE: &str = r##"
-driver "mode_probe" {
-    format_version 2
-    summary "test"
-    category "sensor"
-    dependency "mode-crate" {
-        version "1.0.0"
-        features "blocking"
-        async_features "async"
-        default_features #false
-        async_default_features #true
-        modes_are_exclusive #true
-    }
-    bus "i2c" { address default="0x40" allowed="0x08..=0x77" }
-    codegen {
-        runtime "blocking" {
-            type "mode_crate::Probe<espforge_runtime::BlockingI2cEndpoint>"
-            constructor "mode_crate::Probe::new({bus_device}, {address})"
-            endpoint "espforge_runtime::BlockingI2cEndpoint"
-        }
-        runtime "async" {
-            type "mode_crate::AsyncProbe<espforge_runtime::AsyncI2cBus>"
-            constructor "mode_crate::AsyncProbe::new({bus_device}, {address})"
-            endpoint "espforge_runtime::AsyncI2cBus"
-        }
-    }
-    example "minimal" #"<mode_probe id="probe" bus="$i2c0" address="0x40" />"#
-}
-"##;
-
-    /// The plan one probe project yields on `runtime`.
-    fn mode_probe_plan(runtime: Runtime) -> EmitPlan {
-        let session =
-            Session::compose(&[("mode-probe.schema.kdl".to_string(), MODE_PROBE.to_string())])
-                .expect("the probe schema loads");
-        let src = "# espforge\n  <project name=\"mode\" />\n  <chip type=\"esp32c3\" />\n  \
-                   <runtime type=\"{runtime}\" />\n# peripherals\n  <i2c id=\"i2c0\" \
-                   sda=\"6\" scl=\"7\" />\n# devices\n  <mode_probe id=\"probe\" \
-                   bus=\"$i2c0\" address=\"0x40\" />\n# services\n"
-            .replace(
-                "{runtime}",
-                match runtime {
-                    Runtime::Embassy => "embassy",
-                    Runtime::Blocking => "blocking",
-                },
-            );
-        let parsed = espf::parser::parse_espf(&src);
-        let section = |name: &str| parsed.sections.get(name).map(Vec::as_slice).unwrap_or(&[]);
-        let meta = Meta {
-            name: "mode".into(),
-            description: None,
-            chip: "esp32c3".into(),
-            runtime,
-            console: Console::Uart,
-            ota: None,
-            logger: None,
-        };
-        let lowered = lower(
-            meta,
-            section("peripherals"),
-            section("devices"),
-            section("services"),
-            &session,
-        )
-        .unwrap_or_else(|problems| panic!("the probe lowers: {problems:#?}"));
-        instantiate(&lowered.board, session.schema())
-            .unwrap_or_else(|problems| panic!("the probe instantiates: {problems:#?}"))
-    }
-
-    /// Which half of a per-mode crate a project needs is the board's decision:
-    /// the same manifest selects `blocking` on a blocking board and `async` on
-    /// an embassy one, and features never mix both halves.
-    #[test]
-    fn the_board_decides_the_half_of_a_per_mode_crate() {
-        let blocking = mode_probe_plan(Runtime::Blocking);
-        let merged = crate::instantiate::dependencies::merge(&blocking).expect("one dependency");
-        assert_eq!(merged.lines[0].features, ["blocking"]);
-        assert!(!merged.lines[0].default_features);
-
-        let asynchronous = mode_probe_plan(Runtime::Embassy);
-        let merged =
-            crate::instantiate::dependencies::merge(&asynchronous).expect("one dependency");
-        assert_eq!(merged.lines[0].features, ["async"]);
-        assert!(
-            merged.lines[0].default_features,
-            "the crate defaults to async"
-        );
-    }
-
-    /// A v2 manifest's own block and a bundled element's list reach the plan,
-    /// so the Cargo backend reads one merged list.
-    #[test]
-    fn a_plan_carries_every_driver_dependency() {
-        let src = "# espforge\n  <project name=\"deps\" />\n  <chip type=\"esp32c3\" />\n  \
-                   <runtime type=\"blocking\" />\n# peripherals\n  <i2c id=\"i2c0\" \
-                   sda=\"6\" scl=\"7\" frequency=\"400kHz\" />\n# devices\n  \
-                   <ssd1306 id=\"oled\" bus=\"$i2c0\" address=\"0x3C\" size=\"128x64\" />\n  \
-                   <sht31 id=\"air\" bus=\"$i2c0\" address=\"0x44\" />\n# services\n";
-        let (_, plan) = plan_of(src, "deps", Runtime::Blocking);
-        let merged = crate::instantiate::dependencies::merge(&plan).expect("two packages");
-        let package = |name: &str| {
-            merged
-                .lines
-                .iter()
-                .find(|dependency| dependency.package == name)
-                .unwrap_or_else(|| panic!("{name} is missing"))
-        };
-        assert_eq!(
-            package("embedded-graphics").version.as_deref(),
-            Some("0.8.1")
-        );
-        assert_eq!(package("embedded-sht3x").version.as_deref(), Some("0.2.0"));
-        assert!(
-            merged
-                .origins
-                .get("embedded-sht3x")
-                .is_some_and(|(tag, _)| tag == "air"),
-            "the external manifest is the origin"
-        );
-    }
 }

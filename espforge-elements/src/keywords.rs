@@ -1,14 +1,13 @@
 //! The Rust keyword test, without a parser dependency.
 //!
-//! `build.rs` already carries this list to name a generated field that would
-//! collide with a keyword. Lowering needs the same answer for an element id,
+//! Lowering needs to know whether an element id would collide with a keyword,
 //! and a whole `syn` parse for one question is not worth the dependency.
 
 /// Whether `name` cannot be a Rust identifier because it is a keyword.
 ///
-/// The list is the one `build.rs::is_keyword` holds, plus the Rust 2024
-/// additions (`gen`). `Self` is a keyword with a capital, and `_` is not an
-/// identifier at all; the `syn` parse this replaced refused both.
+/// The list covers every Rust keyword, including the Rust 2024 addition
+/// (`gen`). `Self` is a keyword with a capital, and `_` is not an identifier
+/// at all; the `syn` parse this replaced refused both.
 pub fn is_rust_keyword(name: &str) -> bool {
     matches!(
         name,

@@ -10,9 +10,13 @@
 //! golden.
 
 use anyhow::{Context, Result};
-use espforge_ir::{Board, LogLevel, Meta, ReserveDecl, ResolvedOptions, Runtime};
+use espforge_ir::{Board, Meta, ReserveDecl, ResolvedOptions};
+use espforge_schema::Schema;
+use espforge_schema::{LogLevel, Runtime};
 
-use super::emit::{EmitParts, collect, log_filters};
+use super::emit::{EmitParts, collect, is_service, log_filters};
+use super::values;
+use crate::naming;
 use proc_macro2::{Literal, TokenStream};
 use quote::format_ident;
 
@@ -27,29 +31,25 @@ use crate::substrate::esp_hal::EspHal;
 /// (startup statements). An element cannot be asked to emit twice.
 pub fn generate(
     board: &Board,
+    schema: &Schema,
     meta: &Meta,
     opts: &ResolvedOptions,
     plan: &EmitPlan,
 ) -> Result<Vec<Artifact>> {
-    let parts = collect(board, plan);
+    let parts = collect(board, schema, opts, plan);
     // A bug in the catalogue or in emission itself is one `E1301` error, not a
     // panic and not a half-written project: the caller prints the message and
     // the user reports it with the project that triggered it.
     if !parts.errors.is_empty() {
-        anyhow::bail!(
-            "espforge internal error ({}): {}\n\
-             please report this with the project that produced it",
-            espforge_diagnostics::codes::INTERNAL.as_str(),
-            parts.errors.join("; ")
-        );
+        return Err(crate::project::internal_error(parts.errors.join("; ")));
     }
     Ok(vec![
         Artifact::new("build.rs", build_rs(meta)?),
-        Artifact::new("src/bin/main.rs", main(board, &parts, meta, opts)?),
-        Artifact::new("src/generated.rs", generated(&parts, meta)?),
+        Artifact::new("src/bin/main.rs", main(board, schema, &parts, meta, opts)?),
+        Artifact::new("src/generated.rs", generated(&parts, meta, opts)?),
         Artifact::new(
             "src/lib.rs",
-            lib(meta, !parts.device_fields.is_empty(), &parts.reserves)?,
+            lib(meta, opts, !parts.device_fields.is_empty(), &parts.reserves)?,
         ),
     ])
 }
@@ -59,7 +59,9 @@ fn print(tokens: TokenStream) -> Result<String> {
     Ok(prettyplease::unparse(&file))
 }
 
-fn generated(parts: &EmitParts, meta: &Meta) -> Result<String> {
+fn generated(parts: &EmitParts, _meta: &Meta, opts: &ResolvedOptions) -> Result<String> {
+    let logger_config = values::logger_config(opts).map_err(anyhow::Error::msg)?;
+    let ota_on = opts.is_on("ota");
     // The elements choose the container at their own emission site: a blocking
     // board keeps the bare device field, an embassy board wraps every device
     // in `AsyncMutex`. There is no second wrapping pass here.
@@ -148,7 +150,7 @@ fn generated(parts: &EmitParts, meta: &Meta) -> Result<String> {
     // The OTA updater's storage: one cell per project, declared here rather
     // than inside `espforge-runtime` (which never hides a `static`), and
     // filled by `main()` from the `FLASH` peripheral.
-    let ota_storage = if meta.ota.is_some() {
+    let ota_storage = if ota_on {
         quote::quote! {
             #[doc = " The OTA updater's storage, filled once by `main()`."]
             pub static __OTA_STORAGE: espforge_runtime::OtaStorage =
@@ -163,7 +165,7 @@ fn generated(parts: &EmitParts, meta: &Meta) -> Result<String> {
     // hides storage in a `static`. A project without `<logger>` emits neither
     // and keeps esp-println's `ESP_LOG` logger; a level="none" project strips
     // logging at compile time and installs nothing.
-    let logger = match meta.logger {
+    let logger = match logger_config {
         Some(config) if !config.silenced() => {
             let default = level_filter(config.level);
             let rules: Vec<TokenStream> = log_filters(config)
@@ -220,7 +222,7 @@ fn reserved_types(reserves: &[ReserveDecl]) -> Vec<TokenStream> {
     reserves
         .iter()
         .map(|reserve| {
-            let name = format_ident!("Reserved{}", reserve.id.type_name());
+            let name = format_ident!("{}", naming::reserve_type_name(reserve.id.as_str()));
             let fields: Vec<TokenStream> = reserved_fields(reserve)
                 .into_iter()
                 .map(|(field, ty)| {
@@ -259,13 +261,20 @@ fn reserved_fields(reserve: &ReserveDecl) -> Vec<(proc_macro2::Ident, proc_macro
         .collect()
 }
 
-fn lib(meta: &Meta, has_devices: bool, reserves: &[ReserveDecl]) -> Result<String> {
+fn lib(
+    _meta: &Meta,
+    opts: &ResolvedOptions,
+    has_devices: bool,
+    reserves: &[ReserveDecl],
+) -> Result<String> {
+    let runtime = values::runtime(opts).map_err(anyhow::Error::msg)?;
+    let ota_on = opts.is_on("ota");
     // One universal accessor: the container decides the spelling. A blocking
     // board hands out `&mut`; an embassy board awaits the device's
     // `AsyncMutex`. A board with no devices keeps the shared-reference
     // spelling it has always had (the helloworld golden depends on it byte
     // for byte).
-    let device_macro = match (has_devices, meta.runtime) {
+    let device_macro = match (has_devices, runtime) {
         (true, Runtime::Embassy) => quote::quote! {
             #[doc = " Access a device from the `Context`: waits for its `AsyncMutex` and yields a guard. Usage: `let mut dev = device!(ctx, my_device);`"]
             #[macro_export]
@@ -295,7 +304,7 @@ fn lib(meta: &Meta, has_devices: bool, reserves: &[ReserveDecl]) -> Result<Strin
         },
     };
     // `<ota />` puts the updater handle on the context: `ctx.ota`.
-    let ota_field = if meta.ota.is_some() {
+    let ota_field = if ota_on {
         quote::quote! {
             #[doc = " Dual-slot A/B firmware updates (`<ota />`)."]
             pub ota: espforge_runtime::Ota,
@@ -309,9 +318,9 @@ fn lib(meta: &Meta, has_devices: bool, reserves: &[ReserveDecl]) -> Result<Strin
     let reserve_fields: Vec<TokenStream> = reserves
         .iter()
         .map(|reserve| {
-            let field = format_ident!("{}", reserve.id.rust_name());
-            let ty = format_ident!("Reserved{}", reserve.id.type_name());
-            match meta.runtime {
+            let field = format_ident!("{}", naming::rust_ident(reserve.id.as_str()));
+            let ty = format_ident!("{}", naming::reserve_type_name(reserve.id.as_str()));
+            match runtime {
                 Runtime::Embassy => quote::quote! {
                     #[doc = " Raw peripherals reserved for the app (lock to reach them)."]
                     pub #field: espforge_runtime::AsyncMutex<generated::#ty>,
@@ -323,7 +332,7 @@ fn lib(meta: &Meta, has_devices: bool, reserves: &[ReserveDecl]) -> Result<Strin
             }
         })
         .collect();
-    let signal = if meta.runtime == Runtime::Embassy {
+    let signal = if runtime == Runtime::Embassy {
         quote::quote! {
             #[doc = " Define a cross-task signal. Usage: `crate::signal!(BUTTON_PRESSED)`"]
             #[macro_export]
@@ -389,8 +398,19 @@ fn lib(meta: &Meta, has_devices: bool, reserves: &[ReserveDecl]) -> Result<Strin
 /// unsuffixed, as whole KiB when it is one, because that is the form the
 /// goldens carry. The caller leaves the line out entirely when nothing wants a
 /// heap (a blocking project cannot have a radio: `wifi` requires `embassy`).
-fn heap_line(board: &Board, opts: &ResolvedOptions) -> TokenStream {
-    if let Some(heap_size) = board.max_service_heap() {
+fn heap_line(board: &Board, schema: &Schema, opts: &ResolvedOptions) -> TokenStream {
+    let heap_size = board
+        .nodes
+        .iter()
+        .filter(|node| is_service(schema, node))
+        .filter_map(|node| {
+            schema
+                .element(&node.tag)
+                .and_then(|element| element.service_recipe.as_ref())
+                .and_then(|recipe| recipe.heap_bytes)
+        })
+        .max();
+    if let Some(heap_size) = heap_size {
         if heap_size % 1024 == 0 {
             let kib = Literal::u32_unsuffixed(heap_size / 1024);
             quote::quote! { esp_alloc::heap_allocator!(size: #kib * 1024); }
@@ -410,9 +430,30 @@ fn level_filter(level: LogLevel) -> proc_macro2::Ident {
     format_ident!("{}", level.variant())
 }
 
-fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -> Result<String> {
-    let crate_name = format_ident!("{}", meta.crate_name());
-    let heap = heap_line(board, opts);
+fn main(
+    board: &Board,
+    schema: &Schema,
+    parts: &EmitParts,
+    meta: &Meta,
+    opts: &ResolvedOptions,
+) -> Result<String> {
+    let runtime = values::runtime(opts).map_err(anyhow::Error::msg)?;
+    let logger_config = values::logger_config(opts).map_err(anyhow::Error::msg)?;
+    let ota_on = opts.is_on("ota");
+    let rollback = if ota_on {
+        match opts.get("ota_rollback") {
+            Some(espforge_ir::options::OptValue::Bool(rollback)) => *rollback,
+            _ => {
+                return Err(anyhow::anyhow!(
+                    "`ota_rollback` is missing from the resolved options"
+                ));
+            }
+        }
+    } else {
+        false
+    };
+    let crate_name = format_ident!("{}", naming::crate_name(&meta.name));
+    let heap = heap_line(board, schema, opts);
     let startup = &parts.startup;
     // The one wait a boot failure can take. Both failure arms below use it.
     let halt = EspHal::halt();
@@ -420,7 +461,7 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
     // How the entry point installs the `log` sink: the generated filtered
     // logger, nothing at all when `<logger level="none" />` stripped logging,
     // or esp-println's env logger for a project that did not declare `<logger>`.
-    let logger_init = match meta.logger {
+    let logger_init = match logger_config {
         Some(config) if config.silenced() => quote::quote! {
             #[doc = " logger disabled: `<logger level=\"none\" />` strips every log call at compile time."]
             const _: () = ();
@@ -436,9 +477,8 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
     // Build the updater before the context is packed: it owns the `FLASH`
     // peripheral, and a table that cannot be read is an error at boot, not a
     // surprise when the first update arrives.
-    let (ota_import, ota_init, ota_field) = match meta.ota {
-        Some(ota) => {
-            let rollback = ota.rollback;
+    let (ota_import, ota_init, ota_field) = if ota_on {
+        {
             (
                 quote::quote! { use #crate_name::generated::__OTA_STORAGE; },
                 quote::quote! {
@@ -459,7 +499,8 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
                 quote::quote! { ota, },
             )
         }
-        None => (quote::quote! {}, quote::quote! {}, quote::quote! {}),
+    } else {
+        (quote::quote! {}, quote::quote! {}, quote::quote! {})
     };
 
     // The empty `Devices {}` keeps the helloworld golden byte-identical; a
@@ -492,8 +533,8 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
         .reserves
         .iter()
         .map(|reserve| {
-            let local = format_ident!("{}", reserve.id.rust_name());
-            let ty = format_ident!("Reserved{}", reserve.id.type_name());
+            let local = format_ident!("{}", naming::rust_ident(reserve.id.as_str()));
+            let ty = format_ident!("{}", naming::reserve_type_name(reserve.id.as_str()));
             let fields: Vec<TokenStream> = reserved_fields(reserve)
                 .into_iter()
                 .map(|(field, handle)| {
@@ -511,8 +552,8 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
         .reserves
         .iter()
         .map(|reserve| {
-            let local = format_ident!("{}", reserve.id.rust_name());
-            match meta.runtime {
+            let local = format_ident!("{}", naming::rust_ident(reserve.id.as_str()));
+            match runtime {
                 Runtime::Embassy => quote::quote! {
                     #local: espforge_runtime::AsyncMutex::new(#local),
                 },
@@ -539,11 +580,11 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
     if !parts.device_fields.is_empty() {
         moved.extend(parts.claims.iter().cloned());
     }
-    if meta.runtime == Runtime::Embassy {
+    if runtime == Runtime::Embassy {
         moved.insert("TIMG0".to_string());
         moved.insert("FROM_CPU_INTR0".to_string());
     }
-    if meta.ota.is_some() {
+    if ota_on {
         moved.insert("FLASH".to_string());
     }
     for reserve in &parts.reserves {
@@ -566,10 +607,10 @@ fn main(board: &Board, parts: &EmitParts, meta: &Meta, opts: &ResolvedOptions) -
         )
     };
 
-    let main_attribute = EspHal::main_attribute(meta.runtime);
+    let main_attribute = EspHal::main_attribute(runtime);
     let scheduler_import = EspHal::scheduler_import();
     let scheduler_start = EspHal::scheduler_start();
-    let tokens = match meta.runtime {
+    let tokens = match runtime {
         Runtime::Blocking => quote::quote! {
             #![no_std]
             #![no_main]
@@ -818,10 +859,14 @@ fn build_rs(meta: &Meta) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codegen::test_support::{FixtureBoard, case, device, driver_plan, service};
-    use espforge_ir::model::{
-        BusDevice, Device, Driver, Ident, Owner, OwnerKind, Pin, PinUse, ResourceGraph,
+    use crate::codegen::test_support::BusMode;
+    use crate::codegen::test_support::{
+        FixtureBoard, binding, case, device, driver_plan, i2c_provider, pin_line, service,
+        spi_provider, uart_provider,
     };
+    use espforge_elements::schema::schema;
+    use espforge_ir::model::{Direction, Init, Node, NodeId, ReserveDecl, Value};
+    use espforge_schema::Runtime;
 
     /// Every name the generated `lib.rs`/`main.rs` binds must be reserved for
     /// the user: a local added without reserving its name is how a user id
@@ -829,7 +874,7 @@ mod tests {
     #[test]
     fn every_name_the_generated_code_binds_is_reserved() {
         use crate::codegen::emit::MainCtx;
-        use espforge_ir::RESERVED_IDENTS;
+        use espforge_elements::RESERVED_IDENTS;
 
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
 
@@ -840,7 +885,7 @@ mod tests {
             );
         }
 
-        let text = lib(&case.meta, true, &[]).unwrap();
+        let text = lib(&case.meta, &case.opts, true, &[]).unwrap();
         let context = text
             .split("pub struct Context {")
             .nth(1)
@@ -914,40 +959,42 @@ mod tests {
         // The same on the generated side: a board without a bus or a service
         // needs no storage at all, so it emits no `static`.
         let (board, meta) = blink();
-        let text = generated(&board.parts(), &meta).unwrap();
+        let text = generated(&board.parts(), &meta.meta, &meta.opts).unwrap();
         assert!(!text.contains("static "), "{text}");
     }
 
     /// `blink`: one LED on GPIO18.
-    fn blink() -> (FixtureBoard, Meta) {
+    fn blink() -> (FixtureBoard, crate::codegen::test_support::Case) {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
-        let mut board = Board {
-            meta: case.meta.clone(),
-            resources: ResourceGraph::default(),
-            devices: Vec::new(),
-            services: Vec::new(),
-        };
-        let id = Ident::new("red_led", 0..0);
-        let pin = board
-            .resources
-            .claim(
-                Pin(18),
-                Owner::new(OwnerKind::Pin("led".into()), id.clone()),
-                0..0,
-                PinUse::Output,
-            )
-            .expect("pin 18 is free");
-        board.devices.push(Device::Pin(
-            espforge_elements::devices::pin::pin_device("led", id, pin)
-                .expect("`<led>` is a pin recipe"),
-        ));
-        (FixtureBoard::of(board), case.meta)
+        let board = crate::codegen::test_support::empty_board(&case);
+        let mut board = FixtureBoard::of(board);
+        board.push_node(Node {
+            id: NodeId::new("red_led"),
+            tag: "led".into(),
+            stage: espforge_ir::model::InitStage::Hardware,
+            provides: Vec::new(),
+            bindings: Vec::new(),
+            pins: std::collections::BTreeMap::from([(
+                "pin".to_string(),
+                pin_line(18, Direction::Output),
+            )]),
+            params: std::collections::BTreeMap::from([
+                (
+                    "runtime".to_string(),
+                    Value::Text("espforge_runtime::Led".into()),
+                ),
+                ("active_low".to_string(), Value::Flag(false)),
+            ]),
+            slots: Vec::new(),
+            init: Init::Boot,
+        });
+        (board, case)
     }
 
     #[test]
     fn a_led_emits_its_field_and_init() {
         let (board, meta) = blink();
-        let text = generated(&board.parts(), &meta).unwrap();
+        let text = generated(&board.parts(), &meta.meta, &meta.opts).unwrap();
         assert!(
             text.contains("pub red_led: espforge_runtime::Led,"),
             "{text}"
@@ -965,14 +1012,14 @@ mod tests {
     fn a_reserve_moves_its_handles_onto_the_context() {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = FixtureBoard::of(empty_board(&case));
-        board.resources.add_reserve(ReserveDecl {
-            id: Ident::new("audio", 0..0),
+        board.reserves.push(ReserveDecl {
+            id: NodeId::new("audio"),
             peripherals: vec!["I2S0".into(), "DMA_CH0".into()],
             pins: vec![14],
         });
 
         let parts = board.parts();
-        let text = generated(&parts, &case.meta).unwrap();
+        let text = generated(&parts, &case.meta, &case.opts).unwrap();
         assert!(text.contains("pub struct ReservedAudio {"), "{text}");
         assert!(
             text.contains("pub i2s0: esp_hal::peripherals::I2S0<'static>,"),
@@ -987,12 +1034,12 @@ mod tests {
             "{text}"
         );
 
-        let boot = main(&board, &parts, &case.meta, &case.opts).unwrap();
+        let boot = main(&board, schema(), &parts, &case.meta, &case.opts).unwrap();
         assert!(boot.contains("let audio = "), "{boot}");
         assert!(boot.contains("i2s0: I2S0,"), "{boot}");
         assert!(!boot.contains("clone_unchecked"), "{boot}");
 
-        let root = lib(&case.meta, false, &parts.reserves).unwrap();
+        let root = lib(&case.meta, &case.opts, false, &parts.reserves).unwrap();
         assert!(
             root.contains("pub audio: generated::ReservedAudio,"),
             "{root}"
@@ -1001,12 +1048,12 @@ mod tests {
         // Embassy hands out every context handle through the same mutex.
         let embassy =
             crate::codegen::test_support::case("esp32c3", Runtime::Embassy, true, &[], &[]);
-        let root = lib(&embassy.meta, false, &parts.reserves).unwrap();
+        let root = lib(&embassy.meta, &embassy.opts, false, &parts.reserves).unwrap();
         assert!(
             root.contains("pub audio: espforge_runtime::AsyncMutex<generated::ReservedAudio>,"),
             "{root}"
         );
-        let boot = main(&board, &parts, &embassy.meta, &embassy.opts).unwrap();
+        let boot = main(&board, schema(), &parts, &embassy.meta, &embassy.opts).unwrap();
         assert!(
             boot.contains("audio: espforge_runtime::AsyncMutex::new(audio),"),
             "{boot}"
@@ -1026,7 +1073,7 @@ mod tests {
             Some(espforge_schema::RustType::parse("espforge_runtime::HttpClientStorage").unwrap());
         board.push_service(fixture);
 
-        let text = generated(&board.parts(), &case.meta).unwrap();
+        let text = generated(&board.parts(), &case.meta, &case.opts).unwrap();
         assert!(
             text.contains("static __HTTP_CLIENT_STORAGE: espforge_runtime::HttpClientStorage"),
             "{text}"
@@ -1054,7 +1101,7 @@ mod tests {
             espforge_schema::RustType::parse("espforge_runtime::HttpClientStorage::<2>").unwrap(),
         );
         board.push_service(fixture);
-        let text = generated(&board.parts(), &case.meta).unwrap();
+        let text = generated(&board.parts(), &case.meta, &case.opts).unwrap();
         // The printer wraps a long turbofish across lines (adding a trailing
         // comma inside it) and writes a *type's* argument without the
         // turbofish. Comparing without whitespace, with that comma dropped,
@@ -1086,61 +1133,25 @@ mod tests {
     /// no raw field beside it.
     #[test]
     fn a_uart_device_builds_its_port_inside_devices() {
-        use espforge_ir::model::{
-            ClaimedPin, Framing, Init, Parity, Resource, ResourceBinding, StopBits,
-        };
-
-        fn claim(board: &mut Board, pin: u8) -> ClaimedPin {
-            board
-                .resources
-                .claim(
-                    Pin(pin),
-                    Owner::new(OwnerKind::Uart, Ident::new("uart1", 0..0)),
-                    0..0,
-                    PinUse::Unspecified,
-                )
-                .expect("the port's pins are free")
-        }
-
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = FixtureBoard::of(empty_board(&case));
-        let tx = claim(&mut board, 6);
-        let rx = claim(&mut board, 5);
-        let bus = board.resources.add_bus(Resource::uart(
-            Ident::new("uart1", 0..0),
-            "UART1".into(),
-            tx,
-            rx,
-            9600,
-            Framing {
-                parity: Parity::None,
-                stop_bits: StopBits::One,
-            },
-        ));
-        board.devices.push(Device::Bus(BusDevice {
-            id: Ident::new("gps", 0..0),
-            tag: "uart_probe".into(),
-            driver: Driver {
-                feature: "uart-probe".into(),
-                deps: Vec::new(),
-                pins: Vec::new(),
-                attrs: std::collections::BTreeMap::new(),
-                runtimes: espforge_ir::model::RuntimeSupport::BlockingOnly,
-                init: Init::Boot,
-                async_feature: None,
-                external: false,
-                exclusive_crates: Vec::new(),
-                manifest: None,
-            },
-            transport: ResourceBinding::uart(bus, None, None),
-        }));
-
+        board.push_node(uart_provider(BusMode::Blocking));
+        let mut fixture = device("gps", &[]);
+        fixture.device.tag = "ssd1306".into();
+        fixture.device.bindings = vec![binding(
+            "uart1",
+            "uart",
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+        )];
         let mut plan = driver_plan("test::Gps", "test::Gps::new");
         plan.args = Vec::new();
         board.plan_driver("gps", plan);
+        board.push_node(fixture.device);
 
         let parts = board.parts();
-        let text = generated(&parts, &case.meta).unwrap();
+        let text = generated(&parts, &case.meta, &case.opts).unwrap();
         assert!(
             text.contains(
                 "let uart1_bus: espforge_runtime::UartDevice<espforge_runtime::Blocking> = \
@@ -1161,51 +1172,25 @@ mod tests {
     /// returns a `Result` for the runtime to store.
     #[test]
     fn an_infallible_constructor_needs_no_error_mapping() {
-        use espforge_ir::model::{Init, ResourceBinding};
-
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = FixtureBoard::of(empty_board(&case));
-        let owner = Owner::new(OwnerKind::I2c, Ident::new("i2c0", 0..0));
-        let sda = board
-            .resources
-            .claim(Pin(6), owner.clone(), 0..0, PinUse::Bidirectional)
-            .expect("sda is free");
-        let scl = board
-            .resources
-            .claim(Pin(7), owner, 0..0, PinUse::Bidirectional)
-            .expect("scl is free");
-        let bus = board.resources.add_bus(espforge_elements::resource::i2c(
-            Ident::new("i2c0", 0..0),
-            "I2C0".into(),
-            sda,
-            scl,
-            400,
-        ));
-        board.devices.push(Device::Bus(BusDevice {
-            id: Ident::new("air", 0..0),
-            tag: "sht4x".into(),
-            driver: Driver {
-                feature: String::new(),
-                deps: Vec::new(),
-                pins: Vec::new(),
-                attrs: std::collections::BTreeMap::new(),
-                // `sht4x::Sht4x::new` takes no address: the recipe keeps the
-                // fixed one in the element, so neither list carries it.
-                runtimes: espforge_ir::model::RuntimeSupport::BlockingOnly,
-                init: Init::Boot,
-                async_feature: None,
-                external: false,
-                exclusive_crates: Vec::new(),
-                manifest: None,
-            },
-            transport: ResourceBinding::i2c(bus, 0x44, Some("test::Endpoint".into()), None),
-        }));
+        board.push_node(i2c_provider(BusMode::Blocking));
+        let mut fixture = device("air", &[]);
+        fixture.device.tag = "ssd1306".into();
+        fixture.device.bindings = vec![binding(
+            "i2c0",
+            "i2c",
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::from([("address".to_string(), Value::Int(0x44))]),
+        )];
         let mut plan = driver_plan("sht4x::Sht4x", "sht4x::Sht4x::new");
         plan.args = Vec::new();
         plan.fallible = false;
         board.plan_driver("air", plan);
+        board.push_node(fixture.device);
 
-        let text = generated(&board.parts(), &case.meta).unwrap();
+        let text = generated(&board.parts(), &case.meta, &case.opts).unwrap();
         assert!(text.contains("sht4x::Sht4x::new("), "{text}");
         assert!(
             !text.contains(".map_err"),
@@ -1216,10 +1201,8 @@ mod tests {
             "the device is assigned directly: {text}"
         );
 
-        if let Device::Bus(device) = &mut board.devices[0] {
-            device.driver.init = Init::Deferred;
-        }
-        let text = generated(&board.parts(), &case.meta).unwrap();
+        board.nodes[1].init = Init::Deferred;
+        let text = generated(&board.parts(), &case.meta, &case.opts).unwrap();
         assert!(
             text.contains("Ok(sht4x::Sht4x::new(self.endpoint"),
             "the deferred factory still returns a Result: {text}"
@@ -1234,44 +1217,20 @@ mod tests {
     /// fills the hole where the manifest put it, and no sentinel reaches Rust.
     #[test]
     fn a_wrapper_constructor_splices_the_bus_into_its_argument() {
-        use espforge_ir::model::{Init, ResourceBinding};
         use espforge_schema::RustExpr;
 
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = FixtureBoard::of(empty_board(&case));
-        let owner = Owner::new(OwnerKind::I2c, Ident::new("i2c0", 0..0));
-        let sda = board
-            .resources
-            .claim(Pin(6), owner.clone(), 0..0, PinUse::Bidirectional)
-            .expect("sda is free");
-        let scl = board
-            .resources
-            .claim(Pin(7), owner, 0..0, PinUse::Bidirectional)
-            .expect("scl is free");
-        let bus = board.resources.add_bus(espforge_elements::resource::i2c(
-            Ident::new("i2c0", 0..0),
-            "I2C0".into(),
-            sda,
-            scl,
-            400,
-        ));
-        board.devices.push(Device::Bus(BusDevice {
-            id: Ident::new("lcd", 0..0),
-            tag: "hd44780".into(),
-            driver: Driver {
-                feature: String::new(),
-                deps: Vec::new(),
-                pins: Vec::new(),
-                attrs: std::collections::BTreeMap::new(),
-                runtimes: espforge_ir::model::RuntimeSupport::BlockingOnly,
-                init: Init::Boot,
-                async_feature: None,
-                external: false,
-                exclusive_crates: Vec::new(),
-                manifest: None,
-            },
-            transport: ResourceBinding::i2c(bus, 0x27, None, None),
-        }));
+        board.push_node(i2c_provider(BusMode::Blocking));
+        let mut fixture = device("lcd", &[]);
+        fixture.device.tag = "ssd1306".into();
+        fixture.device.bindings = vec![binding(
+            "i2c0",
+            "i2c",
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::from([("address".to_string(), Value::Int(0x27))]),
+        )];
         let mut plan = driver_plan("hd44780::Hd44780", "hd44780::Hd44780::new");
         plan.args = vec![
             RustExpr::parse("hd44780::I2CExpander::new(__espforge_bus_device)").unwrap(),
@@ -1279,8 +1238,9 @@ mod tests {
         ];
         plan.bus_index = None;
         board.plan_driver("lcd", plan);
+        board.push_node(fixture.device);
 
-        let text = generated(&board.parts(), &case.meta).unwrap();
+        let text = generated(&board.parts(), &case.meta, &case.opts).unwrap();
         assert!(
             text.contains("hd44780::Hd44780::new("),
             "the wrapper is the constructor's argument: {text}"
@@ -1308,33 +1268,18 @@ mod tests {
     fn a_composite_emits_a_field_per_part() {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = FixtureBoard::of(empty_board(&case));
-        let owner = Owner::new(OwnerKind::I2c, Ident::new("i2c0", 0..0));
-        let sda = board
-            .resources
-            .claim(Pin(6), owner.clone(), 0..0, PinUse::Bidirectional)
-            .expect("sda is free");
-        let scl = board
-            .resources
-            .claim(Pin(7), owner, 0..0, PinUse::Bidirectional)
-            .expect("scl is free");
-        board.resources.add_bus(espforge_elements::resource::i2c(
-            Ident::new("i2c0", 0..0),
-            "I2C0".into(),
-            sda,
-            scl,
-            400,
-        ));
+        board.push_node(i2c_provider(BusMode::Blocking));
 
-        // The composite and its part, named as lowering names them.
-        board.push(device("panel", &[]));
+        let mut panel = device("panel", &[]);
+        panel.device.tag = "ssd1306".into();
+        board.push(panel);
         let mut part = device("touch", &[]);
-        if let Device::Bus(bus) = &mut part.device {
-            bus.id = Ident::new("panel_touch", 0..0);
-        }
+        part.device.tag = "ssd1306".into();
+        part.device.id = NodeId::new("panel_touch");
         board.plan_driver("panel_touch", part.plan);
-        board.devices.push(part.device);
+        board.push_node(part.device);
 
-        let text = generated(&board.parts(), &case.meta).unwrap();
+        let text = generated(&board.parts(), &case.meta, &case.opts).unwrap();
         assert!(
             text.contains("pub panel: espforge_drivers::panel,"),
             "{text}"
@@ -1359,44 +1304,20 @@ mod tests {
     /// addressed handle inside `Devices::new`.
     #[test]
     fn a_display_builds_its_bus_inside_devices() {
-        use espforge_ir::model::ResourceBinding;
         use espforge_schema::RustExpr;
 
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = FixtureBoard::of(empty_board(&case));
-        let owner = Owner::new(OwnerKind::I2c, Ident::new("i2c0", 0..0));
-        let sda = board
-            .resources
-            .claim(Pin(6), owner.clone(), 0..0, PinUse::Bidirectional)
-            .expect("sda is free");
-        let scl = board
-            .resources
-            .claim(Pin(7), owner, 0..0, PinUse::Bidirectional)
-            .expect("scl is free");
-        let bus = board.resources.add_bus(espforge_elements::resource::i2c(
-            Ident::new("i2c0", 0..0),
-            "I2C0".into(),
-            sda,
-            scl,
-            400,
-        ));
-        board.devices.push(Device::Bus(BusDevice {
-            id: Ident::new("oled", 0..0),
-            tag: "ssd1306".into(),
-            driver: Driver {
-                feature: "ssd1306".into(),
-                deps: vec!["embedded-graphics".into()],
-                pins: Vec::new(),
-                attrs: std::collections::BTreeMap::new(),
-                runtimes: espforge_ir::model::RuntimeSupport::BlockingOnly,
-                init: espforge_ir::model::Init::Boot,
-                async_feature: None,
-                external: false,
-                exclusive_crates: Vec::new(),
-                manifest: None,
-            },
-            transport: ResourceBinding::i2c(bus, 0x3C, None, None),
-        }));
+        board.push_node(i2c_provider(BusMode::Blocking));
+        let mut fixture = device("oled", &[]);
+        fixture.device.tag = "ssd1306".into();
+        fixture.device.bindings = vec![binding(
+            "i2c0",
+            "i2c",
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::from([("address".to_string(), Value::Int(0x3C))]),
+        )];
         let mut plan = driver_plan(
             "espforge_drivers::Ssd1306Display<espforge_drivers::Oled128x64>",
             "espforge_drivers::Ssd1306Display::new",
@@ -1407,8 +1328,9 @@ mod tests {
             RustExpr::parse("espforge_drivers::DisplayRotation::Rotate0").unwrap(),
         ];
         board.plan_driver("oled", plan);
+        board.push_node(fixture.device);
         let parts = board.parts();
-        let text = generated(&parts, &case.meta).unwrap();
+        let text = generated(&parts, &case.meta, &case.opts).unwrap();
         assert!(
             text.contains(
                 "pub oled: espforge_drivers::Ssd1306Display<espforge_drivers::Oled128x64>,"
@@ -1421,9 +1343,6 @@ mod tests {
             ),
             "{text}"
         );
-        // The address is a constructor argument, and the sharing is the
-        // standard adapter's job. The critical-section flavour keeps the
-        // blocking driver `Send`, so an embassy board can store it.
         assert!(
             text.contains("embedded_hal_bus::i2c::CriticalSectionDevice::new("),
             "{text}"
@@ -1433,12 +1352,10 @@ mod tests {
         assert!(text.contains("impl Devices"), "{text}");
         assert!(!text.contains("components.oled_bus"), "{text}");
 
-        let boot = main(&board, &parts, &case.meta, &case.opts).unwrap();
+        let boot = main(&board, schema(), &parts, &case.meta, &case.opts).unwrap();
         assert!(boot.contains("match Devices::new("), "{boot}");
-        // There is no `Components` struct any more.
         assert!(!boot.contains("Components"), "{boot}");
-        // Drawing needs `&mut`, so the accessor hands one out.
-        let lib = lib(&case.meta, true, &[]).unwrap();
+        let lib = lib(&case.meta, &case.opts, true, &[]).unwrap();
         assert!(lib.contains("& mut $ctx .devices"), "{lib}");
     }
 
@@ -1453,6 +1370,7 @@ mod tests {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = FixtureBoard::of(board_with_i2c(&case));
         let mut fixture = device("demo", &[]);
+        fixture.device.tag = "ssd1306".into();
         fixture.plan.steps = vec![Step {
             boot: RustExpr::parse("__espforge_receiver.init(0x3F)").expect("a step"),
             factory: RustExpr::parse("__espforge_receiver.init(0x3F)").expect("a step"),
@@ -1461,7 +1379,7 @@ mod tests {
             fallible: true,
         }];
         board.push(fixture);
-        let text = generated(&board.parts(), &case.meta).unwrap();
+        let text = generated(&board.parts(), &case.meta, &case.opts).unwrap();
         // The device becomes a local in `Devices::new`, the step follows it,
         // and the field takes the value the step left behind.
         assert!(text.contains("let mut demo_device"), "{text}");
@@ -1481,6 +1399,7 @@ mod tests {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = FixtureBoard::of(board_with_i2c(&case));
         let mut fixture = device("demo", &[]);
+        fixture.device.tag = "ssd1306".into();
         fixture.plan.steps = vec![Step {
             boot: RustExpr::parse("__espforge_receiver.init()").expect("a step"),
             factory: RustExpr::parse("__espforge_receiver.init()").expect("a step"),
@@ -1489,7 +1408,7 @@ mod tests {
             fallible: false,
         }];
         board.push(fixture);
-        let text = generated(&board.parts(), &case.meta).unwrap();
+        let text = generated(&board.parts(), &case.meta, &case.opts).unwrap();
         let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
             compact.contains("letmutdemo_device=demo_device.init();"),
@@ -1507,11 +1426,8 @@ mod tests {
 
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = FixtureBoard::of(board_with_i2c(&case));
-        let mut fixture = device("demo", &[]);
-        if let Device::Bus(bus) = &mut fixture.device {
-            bus.driver.init = Init::Deferred;
-            bus.transport.endpoint = Some("espforge_runtime::I2cEndpoint".into());
-        }
+        let mut fixture = device("ssd1306", &[]);
+        fixture.device.init = Init::Deferred;
         fixture.plan.factory_args = vec![FactoryArg::Constant(RustExpr::number(0x3C))];
         fixture.plan.steps = vec![Step {
             boot: RustExpr::parse("__espforge_receiver.init(0x3F)").expect("a step"),
@@ -1521,15 +1437,15 @@ mod tests {
             fallible: true,
         }];
         board.push(fixture);
-        let text = generated(&board.parts(), &case.meta).unwrap();
+        let text = generated(&board.parts(), &case.meta, &case.opts).unwrap();
         assert!(
             text.contains("impl espforge_runtime::DeferredInit"),
             "{text}"
         );
-        assert!(text.contains("let mut demo_device"), "{text}");
+        assert!(text.contains("let mut ssd1306_device"), "{text}");
         assert!(text.contains(".init(0x3F)"), "{text}");
-        assert!(text.contains("Ok(demo_device)"), "{text}");
-        assert!(text.contains("Deferred::new(DemoFactory"), "{text}");
+        assert!(text.contains("Ok(ssd1306_device)"), "{text}");
+        assert!(text.contains("Deferred::new(Ssd1306Factory"), "{text}");
     }
 
     /// A device that drives an SPI bus builds the bus and its CS-wrapped
@@ -1537,75 +1453,40 @@ mod tests {
     /// and nothing can be taken out from under the app at boot.
     #[test]
     fn a_display_that_drives_an_spi_bus_builds_it_inside_devices() {
-        use espforge_ir::model::{ClaimedPin, Pin, ResourceBinding};
         use espforge_schema::RustExpr;
-
-        fn claim(board: &mut Board, pin: u8, kind: OwnerKind) -> ClaimedPin {
-            board
-                .resources
-                .claim(
-                    Pin(pin),
-                    Owner::new(kind, Ident::new("spi2", 0..0)),
-                    0..0,
-                    PinUse::Bidirectional,
-                )
-                .expect("the display's pins are free")
-        }
 
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = FixtureBoard::of(empty_board(&case));
-        let sclk = claim(&mut board, 8, OwnerKind::Spi);
-        let mosi = claim(&mut board, 7, OwnerKind::Spi);
-        let bus = board.resources.add_bus(espforge_elements::resource::spi(
-            Ident::new("spi2", 0..0),
-            "SPI2".into(),
-            sclk,
-            mosi,
-            None,
-            40_000,
-            0,
-            None,
-        ));
-        let cs = claim(&mut board, 9, OwnerKind::Device("ili9341".into()));
-        board.devices.push(Device::Bus(BusDevice {
-            id: Ident::new("tft", 0..0),
-            tag: "ili9341".into(),
-            driver: Driver {
-                feature: "ili9341".into(),
-                deps: vec!["embedded-graphics".into()],
-                pins: Vec::new(),
-                attrs: std::collections::BTreeMap::new(),
-                runtimes: espforge_ir::model::RuntimeSupport::BlockingOnly,
-                init: espforge_ir::model::Init::Boot,
-                async_feature: None,
-                external: false,
-                exclusive_crates: Vec::new(),
-                manifest: None,
-            },
-            transport: ResourceBinding::spi(
-                bus,
-                cs,
-                40_000,
-                0,
-                espforge_ir::model::CsPolarity::ActiveLow,
-                None,
-                None,
-            ),
-        }));
+        let mut provider = spi_provider(BusMode::Blocking);
+        provider.pins.remove("miso");
+        provider
+            .params
+            .insert("frequency".into(), Value::Int(40_000));
+        board.push_node(provider);
+        let mut fixture = device("tft", &[]);
+        fixture.device.tag = "ili9341".into();
+        fixture.device.bindings = vec![binding(
+            "spi2",
+            "spi",
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::from([("cs".to_string(), pin_line(9, Direction::Output))]),
+            std::collections::BTreeMap::from([
+                ("spi_khz".to_string(), Value::Int(40_000)),
+                ("spi_mode".to_string(), Value::Int(0)),
+                ("cs_idle".to_string(), Value::Enum("high".into())),
+                ("cs_polarity".to_string(), Value::Enum("active-low".into())),
+            ]),
+        )];
         let mut plan = driver_plan(
             "espforge_drivers::Ili9341Display",
             "espforge_drivers::Ili9341Display::new",
         );
         plan.args = vec![RustExpr::parse("espforge_drivers::Orientation::Landscape").unwrap()];
         board.plan_driver("tft", plan);
+        board.push_node(fixture.device);
         let parts = board.parts();
-        let text = generated(&parts, &case.meta).unwrap();
-        assert!(
-            text.contains(
-                "let spi2_bus: espforge_runtime::SpiBus = espforge_runtime::SpiBus::build_write_only_in("
-            ),
-            "{text}"
-        );
+        let text = generated(&parts, &case.meta, &case.opts).unwrap();
+        assert!(text.contains("let spi2_bus: espforge_runtime::SpiBus = espforge_runtime::SpiBus::build_write_only_in("), "{text}");
         assert!(
             text.contains("espforge_runtime::ConfiguredSpiDevice::new("),
             "{text}"
@@ -1614,13 +1495,11 @@ mod tests {
         assert!(text.contains("CsPolarity::ActiveLow"), "{text}");
         assert!(text.contains("device: \"tft\""), "{text}");
         assert!(text.contains("Ili9341Display::new("), "{text}");
-        // No shared legacy handle is involved at all.
         assert!(!text.contains("components.tft_bus"), "{text}");
         assert!(!text.contains("Option<"), "{text}");
         assert!(!text.contains(".take()"), "{text}");
 
-        // Every device is built inside `Devices::new`.
-        let boot = main(&board, &parts, &case.meta, &case.opts).unwrap();
+        let boot = main(&board, schema(), &parts, &case.meta, &case.opts).unwrap();
         assert!(boot.contains("match Devices::new("), "{boot}");
         assert!(!boot.contains("Components"), "{boot}");
     }
@@ -1635,19 +1514,11 @@ mod tests {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = FixtureBoard::of(crate::codegen::test_support::board());
         board.meta = case.meta.clone();
-        let fixture = device("hx711", &[]);
-        let Device::Bus(part) = fixture.device else {
-            panic!("the fixture builder makes a bus device")
-        };
+        let mut fixture = device("hx711", &[]);
+        fixture.device.bindings.clear();
         board.plan_driver("hx711", fixture.plan);
-        board
-            .devices
-            .push(Device::Pins(espforge_ir::model::PinsDevice {
-                id: part.id,
-                tag: part.tag,
-                driver: part.driver,
-            }));
-        let text = generated(&board.parts(), &case.meta).unwrap();
+        board.push_node(fixture.device);
+        let text = generated(&board.parts(), &case.meta, &case.opts).unwrap();
         assert!(
             text.contains("pub hx711: espforge_drivers::hx711,"),
             "{text}"
@@ -1665,7 +1536,7 @@ mod tests {
         board.push(device("ssd1306", &[]));
 
         let parts = board.parts();
-        let text = generated(&parts, &case.meta).unwrap();
+        let text = generated(&parts, &case.meta, &case.opts).unwrap();
         assert!(
             text.contains("pub ssd1306: espforge_runtime::AsyncMutex<espforge_drivers::ssd1306>"),
             "{text}"
@@ -1676,7 +1547,7 @@ mod tests {
         );
         assert!(!text.contains("core::cell::RefCell"), "{text}");
 
-        let lib = lib(&case.meta, true, &[]).unwrap();
+        let lib = lib(&case.meta, &case.opts, true, &[]).unwrap();
         assert!(lib.contains("lock()"), "{lib}");
         assert!(lib.contains("await"), "{lib}");
         assert!(!lib.contains("macro_rules! async_device"), "{lib}");
@@ -1692,16 +1563,12 @@ mod tests {
     fn an_embassy_deferred_sync_device_is_locked_and_deferred() {
         let case = case("esp32c3", Runtime::Embassy, true, &[], &[]);
         let mut board = FixtureBoard::of(board_with_i2c(&case));
-        let fixture = device("ssd1306", &[]);
-        let Device::Bus(mut bus_device) = fixture.device else {
-            panic!("the fixture is a bus device");
-        };
-        bus_device.driver.init = espforge_ir::model::Init::Deferred;
-        bus_device.transport.endpoint = Some("espforge_drivers::I2cEndpoint".into());
+        let mut fixture = device("ssd1306", &[]);
+        fixture.device.init = Init::Deferred;
         board.plan_driver("ssd1306", fixture.plan);
-        board.devices.push(Device::Bus(bus_device));
+        board.push_node(fixture.device);
 
-        let text = generated(&board.parts(), &case.meta).unwrap();
+        let text = generated(&board.parts(), &case.meta, &case.opts).unwrap();
         let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
             normalized.contains(
@@ -1719,13 +1586,8 @@ mod tests {
     #[test]
     fn a_component_free_board_still_prints_empty_structs() {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
-        let board = FixtureBoard::of(Board {
-            meta: case.meta.clone(),
-            resources: ResourceGraph::default(),
-            devices: Vec::new(),
-            services: Vec::new(),
-        });
-        let text = generated(&board.parts(), &case.meta).unwrap();
+        let board = FixtureBoard::of(empty_board(&case));
+        let text = generated(&board.parts(), &case.meta, &case.opts).unwrap();
         assert!(!text.contains("Components"), "{text}");
         assert!(text.contains("pub struct Devices {}"), "{text}");
         assert!(text.contains("pub struct Services {}"), "{text}");
@@ -1733,34 +1595,14 @@ mod tests {
     }
 
     fn empty_board(case: &crate::codegen::test_support::Case) -> Board {
-        Board {
-            meta: case.meta.clone(),
-            resources: ResourceGraph::default(),
-            devices: Vec::new(),
-            services: Vec::new(),
-        }
+        crate::codegen::test_support::empty_board(case)
     }
 
     /// `empty_board`, plus the I2C bus at slot 0 that the `device` fixture
     /// binds to: a test that emits the field needs a bus to build.
     fn board_with_i2c(case: &crate::codegen::test_support::Case) -> Board {
         let mut board = empty_board(case);
-        let owner = Owner::new(OwnerKind::I2c, Ident::new("i2c0", 0..0));
-        let sda = board
-            .resources
-            .claim(Pin(6), owner.clone(), 0..0, PinUse::Bidirectional)
-            .expect("sda is free");
-        let scl = board
-            .resources
-            .claim(Pin(7), owner, 0..0, PinUse::Bidirectional)
-            .expect("scl is free");
-        board.resources.add_bus(espforge_elements::resource::i2c(
-            Ident::new("i2c0", 0..0),
-            "I2C0".into(),
-            sda,
-            scl,
-            400,
-        ));
+        board.nodes.push(i2c_provider(BusMode::Blocking));
         board
     }
 
@@ -1769,17 +1611,19 @@ mod tests {
     #[test]
     fn a_logger_project_installs_the_generated_filter() {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
-        let mut meta = case.meta.clone();
-        meta.logger = Some(espforge_ir::model::LoggerConfig {
+        let mut core = case.core.clone();
+        core.logger = Some(espforge_schema::LoggerConfig {
             level: LogLevel::Info,
             drivers: Some(LogLevel::Debug),
             network: None,
             hal: Some(LogLevel::Warn),
         });
+        let opts = crate::codegen::test_support::resolve_with_flags(&core, true, &[], &[]);
+        let meta = core.meta();
         let board = FixtureBoard::of(empty_board(&case));
         let parts = board.parts();
 
-        let text = generated(&parts, &meta).unwrap();
+        let text = generated(&parts, &meta, &opts).unwrap();
         assert!(
             text.contains("pub static LOG_FILTERS: &[espforge_runtime::FilterRule]"),
             "{text}"
@@ -1804,7 +1648,7 @@ mod tests {
             "{text}"
         );
 
-        let boot = main(&board, &parts, &meta, &case.opts).unwrap();
+        let boot = main(&board, schema(), &parts, &meta, &opts).unwrap();
         let boot_flat: String = boot.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
             boot_flat.contains("espforge_runtime::logger::init(&hello_world::generated::LOGGER)"),
@@ -1818,19 +1662,23 @@ mod tests {
     #[test]
     fn a_silent_project_installs_no_logger() {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
-        let mut meta = case.meta.clone();
-        meta.logger = Some(espforge_ir::model::LoggerConfig {
+        let mut core = case.core.clone();
+        core.logger = Some(espforge_schema::LoggerConfig {
             level: LogLevel::Off,
-            ..Default::default()
+            drivers: None,
+            network: None,
+            hal: None,
         });
+        let opts = crate::codegen::test_support::resolve_with_flags(&core, true, &[], &[]);
+        let meta = core.meta();
         let board = FixtureBoard::of(empty_board(&case));
         let parts = board.parts();
 
-        let text = generated(&parts, &meta).unwrap();
+        let text = generated(&parts, &meta, &opts).unwrap();
         assert!(!text.contains("LOG_FILTERS"), "{text}");
         assert!(!text.contains("LOGGER:"), "{text}");
 
-        let boot = main(&board, &parts, &meta, &case.opts).unwrap();
+        let boot = main(&board, schema(), &parts, &meta, &opts).unwrap();
         assert!(boot.contains("logger disabled"), "{boot}");
         assert!(!boot.contains("init_logger_from_env"), "{boot}");
         assert!(!boot.contains("logger::init"), "{boot}");
@@ -1842,9 +1690,9 @@ mod tests {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let board = FixtureBoard::of(empty_board(&case));
         let parts = board.parts();
-        let text = generated(&parts, &case.meta).unwrap();
+        let text = generated(&parts, &case.meta, &case.opts).unwrap();
         assert!(!text.contains("LOG_FILTERS"), "{text}");
-        let boot = main(&board, &parts, &case.meta, &case.opts).unwrap();
+        let boot = main(&board, schema(), &parts, &case.meta, &case.opts).unwrap();
         assert!(
             boot.contains("esp_println::logger::init_logger_from_env()"),
             "{boot}"
@@ -1858,7 +1706,7 @@ mod tests {
     fn wifi_installs_the_heap_the_radio_needs() {
         let case = case("esp32c3", Runtime::Embassy, true, &[], &["wifi"]);
         let board = FixtureBoard::of(empty_board(&case));
-        let text = main(&board, &board.parts(), &case.meta, &case.opts).unwrap();
+        let text = main(&board, schema(), &board.parts(), &case.meta, &case.opts).unwrap();
         assert!(
             text.contains("esp_alloc::heap_allocator!(size : 72 * 1024);"),
             "{text}"
@@ -1873,7 +1721,7 @@ mod tests {
     fn a_project_without_a_radio_allocates_nothing() {
         let case = case("esp32c3", Runtime::Embassy, true, &[], &[]);
         let board = FixtureBoard::of(empty_board(&case));
-        let text = main(&board, &board.parts(), &case.meta, &case.opts).unwrap();
+        let text = main(&board, schema(), &board.parts(), &case.meta, &case.opts).unwrap();
         assert!(!text.contains("heap_allocator"), "{text}");
     }
 
@@ -1885,7 +1733,7 @@ mod tests {
         let mut board = FixtureBoard::of(empty_board(&case));
         let fixture = service("https_client", "https-client", Some(98304));
         board.push_service(fixture);
-        let text = main(&board, &board.parts(), &case.meta, &case.opts).unwrap();
+        let text = main(&board, schema(), &board.parts(), &case.meta, &case.opts).unwrap();
         assert!(
             text.contains("esp_alloc::heap_allocator!(size : 96 * 1024);"),
             "{text}"
@@ -1900,16 +1748,16 @@ mod tests {
         let mut board = FixtureBoard::of(empty_board(&case));
         let fixture = service("ws_client", "ws-client", None);
         board.push_service(fixture);
-        let text = main(&board, &board.parts(), &case.meta, &case.opts).unwrap();
+        let text = main(&board, schema(), &board.parts(), &case.meta, &case.opts).unwrap();
         assert!(
             text.contains("esp_alloc::heap_allocator!(size : 72 * 1024);"),
             "{text}"
         );
 
-        board.services.clear();
+        board.nodes.clear();
         let fixture = service("wss_client", "wss-client", Some(98304));
         board.push_service(fixture);
-        let text = main(&board, &board.parts(), &case.meta, &case.opts).unwrap();
+        let text = main(&board, schema(), &board.parts(), &case.meta, &case.opts).unwrap();
         assert!(
             text.contains("esp_alloc::heap_allocator!(size : 96 * 1024);"),
             "{text}"

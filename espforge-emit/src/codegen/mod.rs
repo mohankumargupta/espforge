@@ -9,6 +9,7 @@
 
 use anyhow::{Context, Result};
 use espforge_ir::{Board, Meta, ResolvedOptions};
+use espforge_schema::Schema;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -29,6 +30,7 @@ pub mod plan;
 pub mod rust;
 #[cfg(test)]
 pub mod test_support;
+pub mod values;
 pub mod wokwi;
 
 /// Every file of the project, in [`FilePlan`] order.
@@ -41,6 +43,7 @@ pub mod wokwi;
 /// resolves each driver dependency's relative `path` against it.
 pub fn generate(
     board: &Board,
+    schema: &Schema,
     meta: &Meta,
     opts: &ResolvedOptions,
     plan: &EmitPlan,
@@ -48,13 +51,14 @@ pub fn generate(
     source_dir: Option<&Path>,
 ) -> Result<Vec<Artifact>> {
     let chip = chip::Chip::resolve(&meta.chip)?;
-    let rust: BTreeMap<String, String> = rust::generate(board, meta, opts, plan)?
+    let rust: BTreeMap<String, String> = rust::generate(board, schema, meta, opts, plan)?
         .into_iter()
         .map(|artifact| (artifact.path, artifact.content))
         .collect();
 
     let context = BuildContext {
         board,
+        schema,
         meta,
         opts,
         plan,
@@ -90,6 +94,7 @@ fn manifest(ctx: &BuildContext<'_>, _out_path: &'static str) -> Result<String> {
         ctx.chip,
         ctx.board,
         ctx.plan,
+        ctx.schema,
         ctx.source_dir,
     )
 }
@@ -101,7 +106,7 @@ fn cargo_config(ctx: &BuildContext<'_>, _out_path: &'static str) -> Result<Strin
 
 /// `.cargo/esp-config.toml`.
 fn esp_config(ctx: &BuildContext<'_>, _out_path: &'static str) -> Result<String> {
-    Ok(config::esp_config(ctx.meta))
+    Ok(config::esp_config(ctx.opts))
 }
 
 /// `rust-toolchain.toml`.
@@ -121,20 +126,22 @@ fn diagram(ctx: &BuildContext<'_>, _out_path: &'static str) -> Result<String> {
 
 /// `partitions.csv`.
 fn partitions(ctx: &BuildContext<'_>, _out_path: &'static str) -> Result<String> {
-    Ok(partitions::build(ctx.meta))
+    Ok(partitions::build(ctx.opts))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use espforge_elements::CoreSettings;
     use espforge_elements::resolve;
-    use espforge_ir::model::{Console, Runtime};
-    use espforge_ir::options::{Answers, DerivedInputs};
+    use espforge_elements::schema::schema;
+    use espforge_elements::{Answers, DerivedInputs};
+    use espforge_schema::{Console, Runtime};
 
     /// A project with no hardware: enough for the dispatcher and the data
     /// backends, which do not read devices.
     fn hello() -> (Board, Meta, ResolvedOptions) {
-        let meta = Meta {
+        let core = CoreSettings {
             name: "hello world".into(),
             description: None,
             chip: "esp32c3".into(),
@@ -143,12 +150,13 @@ mod tests {
             ota: None,
             logger: None,
         };
-        let opts = resolve(&meta, &Answers::empty(0..0), &DerivedInputs::default()).unwrap();
+        let opts = resolve(&core, &Answers::empty(0..0), &DerivedInputs::default()).unwrap();
+        let meta = core.meta();
         let board = Board {
             meta: meta.clone(),
-            resources: espforge_ir::model::ResourceGraph::default(),
-            devices: Vec::new(),
-            services: Vec::new(),
+            options: opts.clone(),
+            reserves: Vec::new(),
+            nodes: Vec::new(),
         };
         (board, meta, opts)
     }
@@ -157,8 +165,16 @@ mod tests {
     fn every_planned_file_is_produced() {
         let (board, meta, opts) = hello();
         let plan = EmitPlan::default();
-        let generated =
-            generate(&board, &meta, &opts, &plan, &RuntimeSource::Published, None).unwrap();
+        let generated = generate(
+            &board,
+            schema(),
+            &meta,
+            &opts,
+            &plan,
+            &RuntimeSource::Published,
+            None,
+        )
+        .unwrap();
         let paths: Vec<&str> = generated.iter().map(|a| a.path.as_str()).collect();
         let plan = FilePlan::for_project(&opts);
         let planned: Vec<&str> = plan.paths().collect();
@@ -169,8 +185,16 @@ mod tests {
     fn the_generated_files_parse() {
         let (board, meta, opts) = hello();
         let plan = EmitPlan::default();
-        let generated =
-            generate(&board, &meta, &opts, &plan, &RuntimeSource::Published, None).unwrap();
+        let generated = generate(
+            &board,
+            schema(),
+            &meta,
+            &opts,
+            &plan,
+            &RuntimeSource::Published,
+            None,
+        )
+        .unwrap();
         for artifact in &generated {
             match artifact.path.as_str() {
                 "diagram.json" => {
@@ -195,7 +219,7 @@ mod tests {
         // The plan asks for all four Rust files; `rust::generate` must supply
         // them. This pins the contract the dispatcher relies on.
         let (board, meta, opts) = hello();
-        let rust = rust::generate(&board, &meta, &opts, &EmitPlan::default()).unwrap();
+        let rust = rust::generate(&board, schema(), &meta, &opts, &EmitPlan::default()).unwrap();
         let paths: Vec<&str> = rust.iter().map(|a| a.path.as_str()).collect();
         let plan = FilePlan::for_project(&opts);
         for file in plan

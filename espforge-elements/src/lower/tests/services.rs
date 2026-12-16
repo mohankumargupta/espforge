@@ -2,9 +2,10 @@
 
 use super::super::*;
 use super::support::*;
+use crate::graph::Service;
 use espf::parser::parse_espf;
 use espforge_diagnostics::Severity;
-use espforge_ir::model::{Direction, Service};
+use espforge_ir::model::Direction;
 
 #[test]
 fn the_gpio_direction_is_carried_as_a_domain_value() {
@@ -124,7 +125,7 @@ fn an_open_network_carries_no_password() {
 
 #[test]
 fn a_wifi_radio_only_lowers_on_a_chip_that_has_one() {
-    let h2 = Meta {
+    let h2 = crate::core::CoreSettings {
         chip: "esp32h2".into(),
         ..embassy_meta()
     };

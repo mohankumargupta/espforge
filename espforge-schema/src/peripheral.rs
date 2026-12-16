@@ -30,19 +30,13 @@
 //! }
 //! ```
 
-/// The chip slot tables a `slot` may name.
-///
-/// The parser is where the name is validated, so the list lives here. The
-/// numbers behind each table come from `chips.kdl`, projected by
-/// `espforge-elements/src/chips.rs`; that crate asserts this list and its own are
-/// identical (`the_slot_tables_match_the_schema`).
-pub const SLOT_TABLES: &[&str] = &["ledc_timers", "ledc_channels", "pcnt_units"];
-
 use std::ops::Range;
 
 use espforge_diagnostics::{DiagCode, codes};
 
 use super::*;
+use crate::catalogue::EndpointTemplate;
+use crate::chips::SLOT_TABLES;
 
 /// One peripheral block, attached to its `element` after every source is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +45,15 @@ pub struct PeripheralDecl {
     pub tag: String,
     /// The capability a driver binds to (`i2c`).
     pub provides: String,
+    /// The element fields an external package may declare inline. A bundled
+    /// catalogue block leaves these empty because its `element` block lives
+    /// in `espf.schema.kdl`; a user package may put both in one block.
+    pub summary: Option<String>,
+    pub description: Option<String>,
+    pub attrs: Vec<AttrDef>,
+    pub examples: Vec<Example>,
+    pub see_also: Vec<String>,
+    pub dependencies: Vec<Dependency>,
     /// How many silicon instances the class has and who hands them out.
     pub kind: PeripheralKind,
     /// Whether an element claims the esp-hal peripheral name for itself.
@@ -91,8 +94,17 @@ pub struct PeripheralDecl {
     pub invalid_pin: DiagCode,
     /// The `DiagCode` for a frequency the class refuses.
     pub invalid_frequency: DiagCode,
+    /// The code a chip-gate refusal reports (`E0530` for RMT), when it differs
+    /// from the generic `E0522`.
+    pub unsupported: Option<DiagCode>,
+    /// The noun a missing chip table names (`RMT channel`).
+    pub table_noun: Option<String>,
     /// The noun the instance-limit diagnostic uses (`I2C controller`).
     pub noun: String,
+    /// The manifest label this block came from, when it was composed from a
+    /// project file. A synthesized element inherits it, so the lockfile names
+    /// the same source as a driver element does.
+    pub source: Option<String>,
     /// Span of the `peripheral` node in the catalogue text.
     pub span: Range<usize>,
 }
@@ -183,6 +195,9 @@ pub struct PeripheralParam {
     pub kind: ParamKind,
     /// The value when the attribute is absent, in the class's own unit.
     pub default: Option<u32>,
+    /// A chip-derived default (`rmt_base_khz`), resolved by lowering when the
+    /// attribute is absent.
+    pub default_from: Option<String>,
     /// The diagnostic an invalid value reports, when the class has its own
     /// (`mode` is not a pin). The schema's `range`/`choices` name the values
     /// the message lists.
@@ -256,6 +271,13 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
     let (tag, _) = names.remove(0);
 
     let mut format_version = None;
+    let mut requires_runtime = false;
+    let mut summary = None;
+    let mut description = None;
+    let mut attrs: Vec<AttrDef> = Vec::new();
+    let mut examples: Vec<Example> = Vec::new();
+    let mut see_also: Vec<String> = Vec::new();
+    let mut dependencies: Vec<Dependency> = Vec::new();
     let mut provides = None;
     let mut kind = None;
     let mut exclusive = None;
@@ -271,6 +293,8 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
     let mut invalid_id = None;
     let mut invalid_pin = None;
     let mut invalid_frequency = None;
+    let mut unsupported = None;
+    let mut table_noun = None;
     let mut noun = None;
 
     for child in children(node) {
@@ -292,6 +316,73 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
                     "a peripheral declares `format_version 2`",
                 )),
             },
+            "requires_runtime" => {
+                if requires_runtime {
+                    errors.push(err(
+                        node_range(child),
+                        "`requires_runtime` given twice",
+                        "keep one",
+                    ));
+                } else {
+                    requires_runtime = true;
+                    parse_requires_runtime(child, errors);
+                }
+            }
+            "summary" | "description" => {
+                let is_summary = child.name().value() == "summary";
+                let slot = if is_summary {
+                    &mut summary
+                } else {
+                    &mut description
+                };
+                let value = positional_strings(child, errors).into_iter().next();
+                if slot.is_some() {
+                    errors.push(err(
+                        node_range(child),
+                        format!("`{}` given twice", child.name().value()),
+                        "keep one",
+                    ));
+                } else if let Some((value, _)) = value {
+                    *slot = Some(value);
+                } else {
+                    errors.push(err(
+                        node_range(child),
+                        format!("`{}` takes a string", child.name().value()),
+                        "quote it",
+                    ));
+                }
+            }
+            "attr" => parse_attr(child, &mut attrs, errors),
+            "example" => parse_example(child, &mut examples, errors),
+            "see_also" => {
+                for (target, target_span) in positional_strings(child, errors) {
+                    if target.split_once('/').is_none() {
+                        errors.push(err(
+                            target_span,
+                            format!("`{target}` is not a `section/leaf` target"),
+                            "write for example `devices/ssd1306`",
+                        ));
+                        continue;
+                    }
+                    see_also.push(target);
+                }
+            }
+            "dependency" => {
+                if let Some(dependency) = driver::parse_dependency(child, &tag, false, errors) {
+                    if dependencies
+                        .iter()
+                        .any(|known: &Dependency| known.package == dependency.package)
+                    {
+                        errors.push(err(
+                            node_range(child),
+                            format!("duplicate dependency `{}`", dependency.package),
+                            "each crate is declared once",
+                        ));
+                    } else {
+                        dependencies.push(dependency);
+                    }
+                }
+            }
             "provides" => {
                 let value = positional_strings(child, errors).into_iter().next();
                 match value {
@@ -326,7 +417,11 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
             },
             "exclusive" => {
                 if exclusive.is_some() {
-                    errors.push(err(node_range(child), "`exclusive` given twice", "keep one"));
+                    errors.push(err(
+                        node_range(child),
+                        "`exclusive` given twice",
+                        "keep one",
+                    ));
                 } else {
                     exclusive = flag_node(child, errors);
                 }
@@ -369,11 +464,7 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
             },
             "binding" => {
                 if binding.is_some() {
-                    errors.push(err(
-                        node_range(child),
-                        "`binding` given twice",
-                        "keep one",
-                    ));
+                    errors.push(err(node_range(child), "`binding` given twice", "keep one"));
                 } else {
                     binding = parse_binding(child, errors);
                 }
@@ -424,11 +515,17 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
             }
             "slot" => {
                 if let Some((slot, slot_span)) = parse_slot(child, errors) {
-                    if slots.iter().any(|known| known.name == slot.name) {
+                    if slots
+                        .iter()
+                        .any(|known| known.name == slot.name && known.capability == slot.capability)
+                    {
                         errors.push(err(
                             slot_span,
-                            format!("duplicate `slot` `{}`", slot.name),
-                            "each pool is declared once",
+                            format!(
+                                "duplicate `slot` `{}` for capability `{}`",
+                                slot.name, slot.capability
+                            ),
+                            "each pool is declared once per capability",
                         ));
                     } else {
                         slots.push(slot);
@@ -437,11 +534,7 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
             }
             "codegen" => {
                 if codegen.is_some() {
-                    errors.push(err(
-                        node_range(child),
-                        "`codegen` given twice",
-                        "keep one",
-                    ));
+                    errors.push(err(node_range(child), "`codegen` given twice", "keep one"));
                 } else {
                     codegen = parse_codegen(child, errors);
                 }
@@ -450,12 +543,16 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
                 invalid_id = code_prop(child, "invalid_id", errors);
                 invalid_pin = code_prop(child, "invalid_pin", errors);
                 invalid_frequency = code_prop(child, "invalid_frequency", errors);
+                unsupported = code_prop(child, "unsupported", errors);
+                table_noun = prop(child, "table_noun", errors).map(|(value, _)| value);
                 noun = prop(child, "noun", errors).map(|(value, _)| value);
             }
             other => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in peripheral `{tag}`"),
-                "expected format_version, provides, kind, exclusive, chip_gate, runtime_feature, ids, peripheral, pin, param, slot, codegen, binding or diagnostics",
+                "expected format_version, requires_runtime, summary, description, attr, example, \
+                 see_also, dependency, provides, kind, exclusive, chip_gate, runtime_feature, ids, \
+                 peripheral, pin, param, slot, codegen, binding or diagnostics",
             )),
         }
     }
@@ -516,6 +613,31 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
         return;
     };
 
+    for param in &params {
+        if let Some(from) = &param.default_from {
+            if !matches!(from.as_str(), "rmt_base_khz") {
+                errors.push(err(
+                    span.clone(),
+                    format!(
+                        "`param \"{}\"` names unknown `default_from=\"{from}\"`",
+                        param.name
+                    ),
+                    "use `rmt_base_khz`",
+                ));
+            }
+            if param.default.is_some() {
+                errors.push(err(
+                    span.clone(),
+                    format!(
+                        "`param \"{}\"` declares both `default` and `default_from`",
+                        param.name
+                    ),
+                    "keep one default source",
+                ));
+            }
+        }
+    }
+
     if let Some(codegen) = &codegen {
         validate_codegen(codegen, &pins, &params, span.clone(), errors);
     }
@@ -523,6 +645,12 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
     schema.peripherals.push(PeripheralDecl {
         tag,
         provides: provides.unwrap_or_default(),
+        summary,
+        description,
+        attrs,
+        examples,
+        see_also,
+        dependencies,
         kind: kind.unwrap_or(PeripheralKind::Singleton),
         ids,
         peripheral,
@@ -537,7 +665,10 @@ pub(crate) fn parse_peripheral(node: &KdlNode, schema: &mut Schema, errors: &mut
         invalid_id,
         invalid_pin,
         invalid_frequency,
+        unsupported,
+        table_noun,
         noun: noun.unwrap_or_default(),
+        source: None,
         span,
     });
 }
@@ -770,12 +901,14 @@ fn parse_param(
             }
         },
     };
+    let default_from = prop(node, "default_from", errors).map(|(value, _)| value);
     Some((
         PeripheralParam {
             name,
             attr,
             kind,
             default,
+            default_from,
             code,
         },
         span,
@@ -953,6 +1086,15 @@ fn parse_codegen(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Codege
                         continue;
                     };
                     let from = prop(value, "from", errors).map(|(from, _)| from);
+                    let choices: Vec<String> = props(value, "choices", errors)
+                        .into_iter()
+                        .flat_map(|(text, _)| {
+                            text.split(['|', ','])
+                                .map(|part| part.trim().to_string())
+                                .filter(|part| !part.is_empty())
+                                .collect::<Vec<_>>()
+                        })
+                        .collect();
                     let direction = match prop(value, "direction", errors) {
                         None => None,
                         Some((text, text_span)) => match kind {
@@ -980,6 +1122,13 @@ fn parse_codegen(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Codege
                             }
                         },
                     };
+                    if !choices.is_empty() && kind != "text" {
+                        errors.push(err(
+                            name_span.clone(),
+                            format!("`{name}` is a `{kind}`, so it takes no `choices`"),
+                            "only a `text` value lists choices",
+                        ));
+                    }
                     if from.is_some() && kind != "param" {
                         errors.push(err(
                             name_span.clone(),
@@ -1005,6 +1154,7 @@ fn parse_codegen(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Codege
                             },
                             from,
                             direction,
+                            choices,
                         });
                     }
                 }
@@ -1058,7 +1208,7 @@ fn parse_codegen_runtime(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Optio
     let mut storage = None;
     let mut shared_storage = None;
     let mut shared_prelude = None;
-    let mut endpoint = None;
+    let mut endpoints: Vec<EndpointTemplate> = Vec::new();
     let mut raw_type = None;
     let mut raw = None;
     for child in children(node) {
@@ -1078,7 +1228,26 @@ fn parse_codegen_runtime(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Optio
             "storage" => set_once(&mut storage, text, key, text_span, errors),
             "shared_storage" => set_once(&mut shared_storage, text, key, text_span, errors),
             "shared_prelude" => set_once(&mut shared_prelude, text, key, text_span, errors),
-            "endpoint" => set_once(&mut endpoint, text, key, text_span, errors),
+            "endpoint" => {
+                let when = prop(child, "when", errors);
+                let value = prop(child, "value", errors);
+                let selector = match (when, value) {
+                    (None, None) => None,
+                    (Some((name, _)), Some((value, _))) => Some((name, value)),
+                    _ => {
+                        errors.push(err(
+                            text_span,
+                            "`endpoint` names only one of `when` and `value`",
+                            "write both `when=\"direction\" value=\"tx\"`, or neither",
+                        ));
+                        None
+                    }
+                };
+                endpoints.push(EndpointTemplate {
+                    when: selector,
+                    template: text,
+                });
+            }
             "raw_type" => set_once(&mut raw_type, text, key, text_span, errors),
             "raw" => set_once(&mut raw, text, key, text_span, errors),
             other => errors.push(err(
@@ -1098,14 +1267,14 @@ fn parse_codegen_runtime(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Optio
         ));
         return None;
     }
-    let Some(endpoint) = endpoint else {
+    if endpoints.is_empty() {
         errors.push(err(
             span.clone(),
             format!("`{}` has no `endpoint` template", mode.word()),
             "name the expression a bound device receives",
         ));
         return None;
-    };
+    }
     if raw_type.is_some() != raw.is_some() {
         errors.push(err(
             span.clone(),
@@ -1114,16 +1283,193 @@ fn parse_codegen_runtime(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Optio
         ));
         return None;
     }
+    validate_templates(
+        &constructors,
+        storage.as_ref(),
+        shared_storage.as_ref(),
+        shared_prelude.as_ref(),
+        &endpoints,
+        raw_type.as_ref(),
+        raw.as_ref(),
+        &span,
+        errors,
+    );
     Some(CodegenRuntime {
         mode,
         constructors,
         storage,
         shared_storage,
         shared_prelude,
-        endpoint,
+        endpoints,
         raw_type,
         raw,
     })
+}
+
+/// Check that each template is syntactically Rust once its holes become
+/// sentinel identifiers. A typo fails at manifest load, not in a generated
+/// project's `cargo check`.
+#[allow(clippy::too_many_arguments)]
+fn validate_templates(
+    constructors: &[String],
+    storage: Option<&String>,
+    shared_storage: Option<&String>,
+    shared_prelude: Option<&String>,
+    endpoints: &[EndpointTemplate],
+    raw_type: Option<&String>,
+    raw: Option<&String>,
+    span: &Range<usize>,
+    errors: &mut Vec<SchemaError>,
+) {
+    for template in constructors {
+        validate_block_template(template, "constructor", span.clone(), errors);
+    }
+    if let Some(template) = storage {
+        validate_block_template(template, "storage", span.clone(), errors);
+    }
+    if let Some(template) = shared_storage {
+        validate_block_template(template, "shared_storage", span.clone(), errors);
+    }
+    if let Some(template) = shared_prelude {
+        validate_block_template(template, "shared_prelude", span.clone(), errors);
+    }
+    for endpoint in endpoints {
+        validate_expr_template(&endpoint.template, "endpoint", span.clone(), errors);
+    }
+    if let Some(template) = raw_type {
+        validate_type_template(template, "raw_type", span.clone(), errors);
+    }
+    if let Some(template) = raw {
+        validate_expr_template(template, "raw", span.clone(), errors);
+    }
+}
+
+fn validate_block_template(
+    text: &str,
+    block: &str,
+    span: Range<usize>,
+    errors: &mut Vec<SchemaError>,
+) {
+    let Ok(substituted) = substitute_template(text) else {
+        return;
+    };
+    if let Err(error) = syn::parse_str::<syn::Block>(&format!("{{ {substituted} }}")) {
+        errors.push(err(
+            span,
+            format!("`{block}` is not a Rust statement"),
+            error.to_string(),
+        ));
+    }
+}
+
+fn validate_expr_template(
+    text: &str,
+    block: &str,
+    span: Range<usize>,
+    errors: &mut Vec<SchemaError>,
+) {
+    let Ok(substituted) = substitute_template(text) else {
+        return;
+    };
+    if let Err(error) = syn::parse_str::<syn::Expr>(&substituted) {
+        errors.push(err(
+            span,
+            format!("`{block}` is not a Rust expression"),
+            error.to_string(),
+        ));
+    }
+}
+
+fn validate_type_template(
+    text: &str,
+    block: &str,
+    span: Range<usize>,
+    errors: &mut Vec<SchemaError>,
+) {
+    let Ok(substituted) = substitute_template(text) else {
+        return;
+    };
+    if let Err(error) = syn::parse_str::<syn::Type>(&substituted) {
+        errors.push(err(
+            span,
+            format!("`{block}` is not a Rust type"),
+            error.to_string(),
+        ));
+    }
+}
+
+/// Replace every `{name}` hole with a sentinel identifier; `{{`/`}}` are
+/// literal braces, and braces inside a string literal are not holes.
+fn substitute_template(text: &str) -> Result<String, (String, String)> {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    let mut escaped = false;
+    while let Some(character) = chars.next() {
+        if in_string {
+            out.push(character);
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match character {
+            '"' => {
+                in_string = true;
+                out.push(character);
+            }
+            '{' if chars.peek() == Some(&'{') => {
+                chars.next();
+                out.push('{');
+            }
+            '{' => {
+                let mut name = String::new();
+                let mut closed = false;
+                for next in chars.by_ref() {
+                    if next == '}' {
+                        closed = true;
+                        break;
+                    }
+                    name.push(next);
+                }
+                if !closed {
+                    return Err((
+                        "unclosed `{` in a codegen template".into(),
+                        "write `{name}`".into(),
+                    ));
+                }
+                let name = name.trim();
+                if name.is_empty()
+                    || !name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+                {
+                    return Err((
+                        format!("`{{{name}}}` is not a placeholder"),
+                        "placeholder names are identifiers".into(),
+                    ));
+                }
+                out.push_str("__espforge_");
+                out.push_str(&name.replace(':', "_"));
+            }
+            '}' if chars.peek() == Some(&'}') => {
+                chars.next();
+                out.push('}');
+            }
+            '}' => {
+                return Err((
+                    "unmatched `}` in a codegen template".into(),
+                    "write `{name}`".into(),
+                ));
+            }
+            _ => out.push(character),
+        }
+    }
+    Ok(out)
 }
 
 /// Store one template, refusing a second spelling of the same key.
@@ -1153,6 +1499,19 @@ fn validate_codegen(
         for template in runtime.templates() {
             for hole in template_holes(template) {
                 check_hole(&hole, codegen, pins, params, &span, errors);
+            }
+        }
+        for endpoint in &runtime.endpoints {
+            if let Some((name, _)) = &endpoint.when
+                && !codegen.device.iter().any(|declared| declared.name == *name)
+            {
+                errors.push(err(
+                    span.clone(),
+                    format!(
+                        "`endpoint` selects on `{name}`, which this peripheral does not declare"
+                    ),
+                    "name a `codegen { device { .. } }` value",
+                ));
             }
         }
     }
@@ -1276,13 +1635,59 @@ fn flag_prop(node: &KdlNode, key: &str, errors: &mut Vec<SchemaError>) -> Option
 pub(crate) fn attach(schema: &mut Schema, errors: &mut Vec<SchemaError>) {
     let decls = std::mem::take(&mut schema.peripherals);
     for decl in decls {
-        let Some(element) = schema.element_mut(&decl.tag) else {
+        let has_element_fields = decl.summary.is_some()
+            || decl.description.is_some()
+            || !decl.attrs.is_empty()
+            || !decl.examples.is_empty()
+            || !decl.see_also.is_empty();
+        if schema.element(&decl.tag).is_none() {
+            if decl.summary.is_none() {
+                errors.push(err(
+                    decl.span.clone(),
+                    format!("peripheral `{}` has no `element` block", decl.tag),
+                    "an `element` block declares its attributes and examples; \
+                     the peripheral block adds its lowering",
+                ));
+                continue;
+            }
+            if decl.examples.is_empty() {
+                errors.push(err(
+                    decl.span.clone(),
+                    format!("element `{}` has no example", decl.tag),
+                    "write `example \"minimal\" #\"<tag ... />\"#`",
+                ));
+                continue;
+            }
+            schema.elements.push(Element {
+                tag: decl.tag.clone(),
+                section: "peripherals".to_string(),
+                summary: decl.summary.clone().unwrap_or_default(),
+                description: decl.description.clone(),
+                attrs: decl.attrs.clone(),
+                examples: decl.examples.clone(),
+                see_also: decl.see_also.clone(),
+                provides: (!decl.provides.is_empty()).then(|| decl.provides.clone()),
+                recipe: None,
+                driver: None,
+                peripheral: None,
+                service_recipe: None,
+                implementation: None,
+                dependencies: Vec::new(),
+                source: decl.source.clone(),
+                span: decl.span.clone(),
+            });
+        } else if has_element_fields {
             errors.push(err(
                 decl.span.clone(),
-                format!("peripheral `{}` has no `element` block", decl.tag),
-                "an `element` block declares its attributes and examples; \
-                 the peripheral block adds its lowering",
+                format!(
+                    "peripheral `{}` declares element fields beside an existing `element` block",
+                    decl.tag
+                ),
+                "keep the attributes and examples in one place: the element block or the peripheral block",
             ));
+            continue;
+        }
+        let Some(element) = schema.element_mut(&decl.tag) else {
             continue;
         };
         if element.section != "peripherals" {
@@ -1345,6 +1750,24 @@ pub(crate) fn attach(schema: &mut Schema, errors: &mut Vec<SchemaError>) {
             consistent = false;
         }
         if consistent {
+            for dependency in &decl.dependencies {
+                if element
+                    .dependencies
+                    .iter()
+                    .any(|known| known.package == dependency.package)
+                {
+                    errors.push(err(
+                        decl.span.clone(),
+                        format!(
+                            "peripheral `{}` declares duplicate dependency `{}`",
+                            decl.tag, dependency.package
+                        ),
+                        "each crate is declared once",
+                    ));
+                } else {
+                    element.dependencies.push(dependency.clone());
+                }
+            }
             element.peripheral = Some(decl);
         }
     }
@@ -1356,6 +1779,29 @@ mod tests {
 
     fn load_with(catalogue: &str) -> Result<Schema, Vec<SchemaError>> {
         load_all(&[SCHEMA_KDL, catalogue])
+    }
+
+    #[test]
+    fn requires_runtime_checks_the_workspace_version() {
+        let passing = PERIPHERALS_SCHEMA_KDL.replacen(
+            "provides \"i2c\"",
+            "requires_runtime \">=0.9\"\n    provides \"i2c\"",
+            1,
+        );
+        load_all(&[SCHEMA_KDL, &passing]).expect("the workspace version satisfies it");
+
+        let failing = PERIPHERALS_SCHEMA_KDL.replacen(
+            "provides \"i2c\"",
+            "requires_runtime \">=9.0.0\"\n    provides \"i2c\"",
+            1,
+        );
+        let errors = load_all(&[SCHEMA_KDL, &failing]).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("does not satisfy")),
+            "{errors:?}"
+        );
     }
 
     #[test]
@@ -1619,5 +2065,76 @@ mod tests {
                 .any(|error| error.message.contains("duplicate peripheral")),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn a_malformed_codegen_template_fails_at_load() {
+        let catalogue = PERIPHERALS_SCHEMA_KDL.replace(
+            "let {handle}: espforge_runtime::I2cBus = ",
+            "let {handle}: espforge_runtime::I2cBus = ;",
+        );
+        let errors = load_with(&catalogue).expect_err("the constructor is not Rust");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("not a Rust statement")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn an_external_peripheral_block_carries_its_element_fields() {
+        let manifest = r##"peripheral "fx" {
+    format_version 2
+    summary "Fixture peripheral"
+    requires_runtime ">=0.9"
+    provides "fx"
+    kind "singleton"
+    exclusive #true
+    ids "fx" fixed="fx0"
+    peripheral fixed="I2C0"
+    attr "id" kind="ident" required=#true
+    example "minimal" #"<fx id="fx0" />"#
+    dependency "fixture-crate" { version "1.0.0" }
+    diagnostics invalid_id="E0504" invalid_pin="E0505" invalid_frequency="E0506" noun="fixture"
+    codegen {
+        runtime "blocking" {
+            constructor "let {handle} = ();"
+            endpoint "{handle}"
+        }
+    }
+}
+"##;
+        let schema = load_all(&[SCHEMA_KDL, manifest]).expect("the external block loads");
+        let element = schema.element("fx").expect("the element is synthesized");
+        assert_eq!(element.section, "peripherals");
+        assert_eq!(element.summary, "Fixture peripheral");
+        assert_eq!(element.examples.len(), 1);
+        assert_eq!(element.dependencies.len(), 1);
+        assert!(element.peripheral.is_some());
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        /// Arbitrary catalogue text is untrusted input: parsing a `peripheral`
+        /// node never panics, whether or not the node is structurally valid.
+        #[test]
+        fn arbitrary_peripheral_text_never_panics(text in any::<String>()) {
+            let Ok(document) = kdl::KdlDocument::parse_v2(&text) else {
+                return Ok(());
+            };
+            let mut schema = Schema::new();
+            let mut errors = Vec::new();
+            for node in document.nodes() {
+                parse_peripheral(node, &mut schema, &mut errors);
+            }
+            prop_assert!(schema.peripherals.len() <= document.nodes().len());
+        }
     }
 }

@@ -26,15 +26,10 @@ prettyplease = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
-# The emission tests lower a source string through `espforge-elements`, and
-# read the shared IR through it; production code names only `espforge-ir` and
-# `espforge-schema`.
+# The emission tests read the composed schema and resolved options from
+# `espforge-elements`; production code names only `espforge-ir`,
+# `espforge-schema` and `espforge-diagnostics`.
 espforge-elements = { workspace = true }
-tempfile = { workspace = true }
-espforge_examples = { workspace = true }
-# The emission tests lower a source string; `espf` is the parser, the layer
-# below both crates.
-espf = { workspace = true }
 
 [lints]
 workspace = true

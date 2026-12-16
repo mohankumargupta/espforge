@@ -11,11 +11,10 @@
 
 use std::ops::Range;
 
-use espforge_diagnostics::{DiagCode, codes};
+use espforge_diagnostics::DiagCode;
 
 use crate::element::{LowerCx, Reported};
-use espforge_ir::chips::RmtCaps;
-use espforge_ir::model::{Owner, RmtDirection};
+use crate::graph::Owner;
 
 /// One finite pool inside a claimed resource.
 ///
@@ -115,34 +114,4 @@ pub(crate) fn allocate_slot(
             list()
         ),
     ))
-}
-
-/// Allocate one RMT channel in `direction`, or report `E0912`/`E0913`.
-///
-/// The RMT block is one slot pool with a capability per direction; this adapter
-/// names it, so every RMT caller shares one wording.
-pub(crate) fn allocate_rmt_channel(
-    cx: &mut LowerCx<'_>,
-    caps: &RmtCaps,
-    direction: RmtDirection,
-    requested: Option<u8>,
-    owner: Owner,
-    span: Range<usize>,
-) -> Result<u8, Reported> {
-    let pool = SlotPool {
-        prefix: "RMT.channel".to_string(),
-        noun: "channel".to_string(),
-        capability: match direction {
-            RmtDirection::Tx => "tx",
-            RmtDirection::Rx => "rx",
-        }
-        .to_string(),
-        slots: direction.channels(caps).to_vec(),
-        chip: cx.chip().to_string(),
-        conflict_code: codes::RMT_CHANNEL_CONFLICT,
-        conflict: "RMT channel unavailable".to_string(),
-        exhausted_code: codes::RMT_CHANNEL_UNAVAILABLE,
-        exhausted: "no RMT channel left".to_string(),
-    };
-    allocate_slot(cx, &pool, requested, owner, span)
 }

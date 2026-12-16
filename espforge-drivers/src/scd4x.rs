@@ -10,16 +10,22 @@
 //! is a command followed by a read. Every data word carries a CRC-8 byte, so a
 //! corrupt transfer is refused rather than reported as a measurement.
 
-use esp_hal::Blocking;
-use esp_hal::i2c::master::I2c;
+use embedded_hal::i2c::I2c;
 use espforge_runtime::DeviceErrorKind;
-use espforge_runtime::embedded_hal::i2c::I2c as _;
-use espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice;
 
 /// The I2C endpoint the generated wiring builds. The critical-section adapter
 /// keeps the blocking driver `Send + Sync`, so it works under `AsyncMutex` on
 /// an embassy board.
-pub type Scd4xI2cEndpoint = CriticalSectionDevice<'static, I2c<'static, Blocking>>;
+#[cfg(any(target_arch = "riscv32", target_arch = "xtensa"))]
+pub type Scd4xI2cEndpoint = espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice<
+    'static,
+    esp_hal::i2c::master::I2c<'static, esp_hal::Blocking>,
+>;
+
+/// Host placeholder for the default type parameter. Host tests pass their own
+/// mock `I2c` implementation; firmware uses the endpoint above.
+#[cfg(not(any(target_arch = "riscv32", target_arch = "xtensa")))]
+pub struct Scd4xI2cEndpoint;
 
 /// `start_periodic_measurement`.
 const START_PERIODIC_MEASUREMENT: u16 = 0x21b1;
@@ -49,18 +55,18 @@ pub struct Measurement {
 }
 
 /// An SCD4x on an addressed I2C endpoint.
-pub struct Scd4x {
-    device: Scd4xI2cEndpoint,
+pub struct Scd4x<D = Scd4xI2cEndpoint> {
+    device: D,
     address: u8,
 }
 
-impl Scd4x {
+impl<D: I2c> Scd4x<D> {
     /// Take the shared endpoint and the address from the project file. The
     /// sensor needs [`start`](Self::start) before its first reading.
     ///
     /// Infallible: the part has no init sequence, so a dead sensor surfaces as
     /// a `Scd4xError` from `start()` rather than at construction.
-    pub fn new(device: Scd4xI2cEndpoint, address: u8) -> Result<Self, DeviceErrorKind> {
+    pub fn new(device: D, address: u8) -> Result<Self, DeviceErrorKind> {
         Ok(Self { device, address })
     }
 

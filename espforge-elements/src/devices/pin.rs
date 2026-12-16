@@ -21,14 +21,14 @@ use espf::diag::node_span;
 use espforge_diagnostics::{DiagCode, codes};
 use espforge_schema::{Direction as RecipeDirection, Recipe, RustPath};
 
-use crate::attrs::{Issue, Ref};
-use crate::dynamic_attrs::ValidatedAttrs;
-use crate::element::{Element, LowerCx, Lowered, Reported, Section, is_rust_ident};
+use crate::dynamic_attrs::{Issue, Ref, ValidatedAttrs};
+use crate::element::{Element, LowerCx, OverlayLowered, Reported, Section, is_rust_ident};
+use crate::graph::{
+    BusMode, ClaimedPin, Device, Ident, Owner, OwnerKind, PinDevice, PinDeviceKind, PinUse,
+};
 use crate::schema::schema;
 use crate::wording::attribute_problem;
-use espforge_ir::model::{
-    ClaimedPin, Device, Direction, Ident, Owner, OwnerKind, Pin, PinDevice, PinDeviceKind, PinUse,
-};
+use espforge_ir::model::{Direction, Pin};
 
 /// The interpreter for one schema element that declares a `recipe`.
 ///
@@ -78,7 +78,7 @@ impl Element for PinRecipeElement {
         // it is refused rather than silently preferring `pin=`.
         let wanted = match recipe.direction {
             RecipeDirection::Input => Direction::Input,
-            RecipeDirection::Output => Direction::Output,
+            RecipeDirection::Output | RecipeDirection::Bidirectional => Direction::Output,
         };
         let pin_number = match pin_source(&values, pin_attr) {
             PinSource::Both => return Err(ambiguous(cx, node, tag, pin_attr, code)),
@@ -114,7 +114,7 @@ impl Element for PinRecipeElement {
         // 6. claim the pin.
         let pin_use = match recipe.direction {
             RecipeDirection::Input => PinUse::Input,
-            RecipeDirection::Output => PinUse::Output,
+            RecipeDirection::Output | RecipeDirection::Bidirectional => PinUse::Output,
         };
         let pin = cx
             .claim_pin(
@@ -129,7 +129,7 @@ impl Element for PinRecipeElement {
         // default. A new pin recipe extends `PinDeviceKind`; do not go back to
         // an untyped vector of booleans.
         let kind = match recipe.direction {
-            RecipeDirection::Output => PinDeviceKind::Output {
+            RecipeDirection::Output | RecipeDirection::Bidirectional => PinDeviceKind::Output {
                 active_low: values.flag("active_low").unwrap_or(false),
             },
             RecipeDirection::Input => PinDeviceKind::Input {
@@ -144,12 +144,19 @@ impl Element for PinRecipeElement {
                 format!("`<{tag}>` runtime `{}` is not a Rust path", recipe.runtime),
             ));
         }
+        let mode = if cx.runtime() == espforge_schema::Runtime::Embassy {
+            BusMode::Async
+        } else {
+            BusMode::Blocking
+        };
         cx.push_device(Device::Pin(PinDevice {
             id,
             tag: tag.to_string(),
             pin,
             runtime: recipe.runtime.clone(),
             kind,
+            provides: definition.provides.clone().into_iter().collect(),
+            mode,
         }));
         Ok(())
     }
@@ -170,7 +177,9 @@ pub fn pin_device(tag: &str, id: Ident, pin: ClaimedPin) -> Option<PinDevice> {
         return None;
     }
     let kind = match recipe.direction {
-        RecipeDirection::Output => PinDeviceKind::Output { active_low: false },
+        RecipeDirection::Output | RecipeDirection::Bidirectional => {
+            PinDeviceKind::Output { active_low: false }
+        }
         RecipeDirection::Input => PinDeviceKind::Input { pull_up: false },
     };
     Some(PinDevice {
@@ -179,10 +188,12 @@ pub fn pin_device(tag: &str, id: Ident, pin: ClaimedPin) -> Option<PinDevice> {
         pin,
         runtime: recipe.runtime.clone(),
         kind,
+        provides: Vec::new(),
+        mode: BusMode::Blocking,
     })
 }
 
-impl Lowered for PinDevice {
+impl OverlayLowered for PinDevice {
     fn id(&self) -> &Ident {
         &self.id
     }

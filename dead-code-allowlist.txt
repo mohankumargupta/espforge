@@ -6,7 +6,6 @@
 # removed or lowered.
 #
 # path<TAB>occurrences
-espforge-drivers/src/ws2812.rs	2
 espforge-runtime/src/hw/rmt.rs	2
 # Not a suppression in this crate: it is emitted into every generated
 # project's `src/lib.rs`, so removing it means changing the generator.

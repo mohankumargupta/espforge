@@ -8,12 +8,6 @@ keywords.workspace = true
 categories.workspace = true
 repository.workspace = true
 
-[build-dependencies]
-# The Attrs generator reads the same composed schema the crate interprets at
-# runtime, all of it from `espforge-schema`. That crate depends on nothing
-# above it, so there is no cycle.
-espforge-schema = { workspace = true }
-
 [dependencies]
 espf = { workspace = true }
 espforge-diagnostics = { workspace = true }

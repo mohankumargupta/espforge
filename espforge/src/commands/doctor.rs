@@ -10,8 +10,7 @@
 use std::process::{Command, ExitCode};
 
 use clap::Args;
-use espforge_ir::chips::{ChipDef, NOT_YET_SUPPORTED, display_name};
-use espforge_schema::chips;
+use espforge_schema::chips::{self, ChipDef, NOT_YET_SUPPORTED};
 use serde_json::Value;
 
 use super::json::{self, Format, FormatArgs};
@@ -96,11 +95,11 @@ fn inspect() -> Report {
 
     let chips = chips::defs()
         .iter()
-        .filter(|def| !NOT_YET_SUPPORTED.contains(&def.name))
+        .filter(|def| !NOT_YET_SUPPORTED.contains(&def.name.as_str()))
         .map(|def| {
             let (ready, reason) = chip_status(def, &env);
             ChipRow {
-                name: display_name(def.name),
+                name: display_name(&def.name),
                 arch: if def.is_xtensa() { "xtensa" } else { "riscv" },
                 ready,
                 reason,
@@ -200,6 +199,15 @@ fn arch_label(arch: &str) -> &'static str {
     match arch {
         "xtensa" => "Xtensa",
         _ => "RISC-V",
+    }
+}
+
+/// The datasheet-style name for a chip id (`esp32c3` -> `ESP32-C3`).
+fn display_name(name: &str) -> String {
+    match name.strip_prefix("esp32") {
+        Some("") => "ESP32".to_string(),
+        Some(suffix) => format!("ESP32-{}", suffix.to_ascii_uppercase()),
+        None => name.to_uppercase(),
     }
 }
 
@@ -393,7 +401,7 @@ fn check_riscv_targets(env: &EnvState) -> CheckResult {
     let mut targets: Vec<(&'static str, Vec<String>)> = Vec::new();
     for def in chips::defs()
         .iter()
-        .filter(|def| !NOT_YET_SUPPORTED.contains(&def.name))
+        .filter(|def| !NOT_YET_SUPPORTED.contains(&def.name.as_str()))
     {
         if def.is_xtensa() {
             continue;
@@ -402,8 +410,8 @@ fn check_riscv_targets(env: &EnvState) -> CheckResult {
             continue;
         };
         match targets.iter_mut().find(|(known, _)| *known == target) {
-            Some((_, named)) => named.push(display_name(def.name)),
-            None => targets.push((target, vec![display_name(def.name)])),
+            Some((_, named)) => named.push(display_name(&def.name)),
+            None => targets.push((target, vec![display_name(&def.name)])),
         }
     }
 
@@ -467,6 +475,15 @@ fn run_version_cmd(program: &str, args: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `doctor` prints these names; a chip id with an unknown shape must not
+    /// lose its suffix.
+    #[test]
+    fn the_display_names_are_the_datasheet_names() {
+        assert_eq!(display_name("esp32"), "ESP32");
+        assert_eq!(display_name("esp32c3"), "ESP32-C3");
+        assert_eq!(display_name("esp32s31"), "ESP32-S31");
+    }
 
     #[test]
     fn probe_environment_does_not_panic() {

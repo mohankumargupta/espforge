@@ -1,41 +1,41 @@
-//! Shared discovery for the suites that read `tests/golden/`.
+//! Live in-memory generated projects for the invariant suite.
 //!
-//! `emit_invariants.rs` asserts structure over these trees and
-//! `golden_coverage.rs` proves they are all reachable from the archetype
-//! matrix. Both walk the directory the same way, so a renamed cell cannot be
-//! seen by one suite and missed by the other.
+//! This wraps [`crate::cells::generated_cells`] with the reading helpers the
+//! structural checks use. Nothing here reads a checked-in generated tree from
+//! disk.
 
-use std::fs;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// One checked-in generated project. Its directory name is its slug,
-/// `<category>.<example>.<chip>.<runtime>`.
-pub struct Golden {
+use espforge_schema::Runtime;
+
+use crate::cells::generated_cells;
+
+/// One generated project, held in memory as `(relative path, bytes)`.
+pub struct GeneratedProject {
     pub slug: String,
-    pub dir: PathBuf,
+    chip: String,
+    runtime: Runtime,
+    files: BTreeMap<String, Vec<u8>>,
 }
 
-impl Golden {
+impl GeneratedProject {
     pub fn read(&self, relative: &str) -> Option<String> {
-        fs::read_to_string(self.dir.join(relative)).ok()
+        self.files
+            .get(relative)
+            .and_then(|bytes| String::from_utf8(bytes.clone()).ok())
     }
 
     pub fn has(&self, relative: &str) -> bool {
-        self.dir.join(relative).is_file()
+        self.files.contains_key(relative)
     }
 
     pub fn chip(&self) -> &str {
-        let parts = self.parts();
-        parts[parts.len() - 2]
-    }
-
-    pub fn runtime(&self) -> &str {
-        let parts = self.parts();
-        parts[parts.len() - 1]
+        &self.chip
     }
 
     pub fn is_embassy(&self) -> bool {
-        self.runtime() == "embassy"
+        self.runtime == Runtime::Embassy
     }
 
     /// `src/generated.rs` and `src/bin/main.rs`: the code a project compiles,
@@ -54,14 +54,19 @@ impl Golden {
             .filter_map(|file| self.read(file).map(|text| (file, text)))
             .collect()
     }
-
-    fn parts(&self) -> Vec<&str> {
-        self.slug.split('.').collect()
-    }
 }
 
-pub fn golden_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
+/// Every declared cell, lowered and emitted in memory.
+pub fn generated_projects() -> Vec<GeneratedProject> {
+    generated_cells()
+        .into_iter()
+        .map(|generated| GeneratedProject {
+            slug: generated.cell.slug,
+            chip: generated.cell.chip,
+            runtime: generated.cell.runtime,
+            files: generated.files,
+        })
+        .collect()
 }
 
 pub fn workspace_root() -> PathBuf {
@@ -69,27 +74,6 @@ pub fn workspace_root() -> PathBuf {
         .parent()
         .expect("the test lives one directory below the workspace root")
         .to_path_buf()
-}
-
-/// Every golden directory, sorted by slug so a failure names a case, not an
-/// index.
-pub fn goldens() -> Vec<Golden> {
-    let root = golden_root();
-    let mut out: Vec<Golden> = fs::read_dir(&root)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", root.display()))
-        .map(|entry| {
-            let dir = entry.expect("readable directory entry").path();
-            let slug = dir
-                .file_name()
-                .expect("a golden directory has a name")
-                .to_string_lossy()
-                .to_string();
-            Golden { slug, dir }
-        })
-        .filter(|golden| golden.dir.is_dir())
-        .collect();
-    out.sort_by(|a, b| a.slug.cmp(&b.slug));
-    out
 }
 
 /// The text between the first `{` at or after `header`, and its matching `}`.

@@ -174,6 +174,53 @@ peripheral "pcnt" {
     }
 }
 
+// The RMT pulse block: one broadcast block, a channel table per direction,
+// and a source clock the chip chooses (80MHz, or 32MHz on esp32h2). The block
+// carries no device of its own; `rmt_tx`, `rmt_rx` and every `bus "rmt"`
+// driver move one configured channel out of it.
+peripheral "rmt" {
+    format_version 2
+    provides "rmt"
+    kind "pool"
+    exclusive #true
+    chip_gate "rmt"
+    runtime_feature "rmt"
+    ids "rmt" fixed="rmt0"
+    peripheral fixed="RMT"
+    param "frequency" attr="frequency" kind="khz" default_from="rmt_base_khz"
+    slot "channel" capability="tx" table="rmt_tx_channels"
+    slot "channel" capability="rx" table="rmt_rx_channels"
+    diagnostics invalid_id="E0531" invalid_pin="E0531" invalid_frequency="E0532" unsupported="E0530" table_noun="RMT channel" noun="RMT block"
+
+    binding {
+        style "rmt"
+    }
+
+    codegen {
+        runtime "blocking" {
+            constructor #"let {handle} = espforge_runtime::Rmt::new({peripheral}, espforge_runtime::Frequency::from_khz({param:frequency})).expect("RMT configuration failed");"#
+            endpoint when="direction" value="tx" #"{{ let __config = espforge_runtime::TxChannelConfig::default().with_clk_divider({bind:clk_divider}).with_idle_output(true).with_idle_output_level(espforge_runtime::Level::{bind:idle_level}).with_carrier_modulation(true).with_carrier_high({bind:carrier_high}).with_carrier_low({bind:carrier_low}).with_carrier_level(espforge_runtime::Level::Low); espforge_runtime::RmtTxChannel::with_clock(espforge_runtime::TxChannelCreator::configure_tx({handle}.channel{bind:channel}, &__config).expect("RMT TX channel configuration failed").with_pin({bind:pin}), {param:frequency}, {bind:clk_divider}) }}"#
+            endpoint when="direction" value="rx" #"espforge_runtime::RmtRxChannel::new(espforge_runtime::RxChannelCreator::configure_rx({handle}.channel{bind:channel}, &espforge_runtime::RxChannelConfig::default().with_clk_divider({bind:clk_divider})).expect("RMT RX channel configuration failed").with_pin({bind:pin}))"#
+            endpoint when="direction" value="tx" #"{{ let __config = espforge_runtime::TxChannelConfig::default().with_clk_divider({bind:clk_divider}).with_idle_output(true).with_idle_output_level(espforge_runtime::Level::{bind:idle_level}); espforge_runtime::RmtTxChannel::with_clock(espforge_runtime::TxChannelCreator::configure_tx({handle}.channel{bind:channel}, &__config).expect("RMT TX channel configuration failed").with_pin({bind:pin}), {param:frequency}, {bind:clk_divider}) }}"#
+        }
+        runtime "async" {
+            constructor #"let {handle} = espforge_runtime::Rmt::new({peripheral}, espforge_runtime::Frequency::from_khz({param:frequency})).expect("RMT configuration failed").into_async();"#
+            endpoint when="direction" value="tx" #"{{ let __config = espforge_runtime::TxChannelConfig::default().with_clk_divider({bind:clk_divider}).with_idle_output(true).with_idle_output_level(espforge_runtime::Level::{bind:idle_level}).with_carrier_modulation(true).with_carrier_high({bind:carrier_high}).with_carrier_low({bind:carrier_low}).with_carrier_level(espforge_runtime::Level::Low); espforge_runtime::RmtTxChannel::with_clock(espforge_runtime::TxChannelCreator::configure_tx({handle}.channel{bind:channel}, &__config).expect("RMT TX channel configuration failed").with_pin({bind:pin}), {param:frequency}, {bind:clk_divider}) }}"#
+            endpoint when="direction" value="rx" #"espforge_runtime::RmtRxChannel::new(espforge_runtime::RxChannelCreator::configure_rx({handle}.channel{bind:channel}, &espforge_runtime::RxChannelConfig::default().with_clk_divider({bind:clk_divider})).expect("RMT RX channel configuration failed").with_pin({bind:pin}))"#
+            endpoint when="direction" value="tx" #"{{ let __config = espforge_runtime::TxChannelConfig::default().with_clk_divider({bind:clk_divider}).with_idle_output(true).with_idle_output_level(espforge_runtime::Level::{bind:idle_level}); espforge_runtime::RmtTxChannel::with_clock(espforge_runtime::TxChannelCreator::configure_tx({handle}.channel{bind:channel}, &__config).expect("RMT TX channel configuration failed").with_pin({bind:pin}), {param:frequency}, {bind:clk_divider}) }}"#
+        }
+        device {
+            slot "channel"
+            pin "pin"
+            param "clk_divider"
+            text "idle_level" choices="low|high"
+            text "direction" choices="tx|rx"
+            param "carrier_high"
+            param "carrier_low"
+        }
+    }
+}
+
 // `SPI0`/`SPI1` are the flash bus, so the family starts at `SPI2`; the chip's
 // own table is the whole answer, and an id it lacks is reported by listing the
 // ids it offers. An omitted `frequency` is the runtime's 1MHz.
@@ -217,8 +264,8 @@ peripheral "spi" {
             pin "cs"
             param "spi_khz" from="frequency"
             param "spi_mode" from="mode"
-            text "cs_idle"
-            text "cs_polarity"
+            text "cs_idle" choices="low|high"
+            text "cs_polarity" choices="active-low|active-high"
         }
     }
 }

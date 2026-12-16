@@ -1,0 +1,24 @@
+// A device driver that binds to the external `fx_link` peripheral capability.
+driver "fx_link_sensor" {
+    format_version 2
+    summary "Fixture sensor on the external fx_link bus"
+    description "Binds to the external peripheral package by its bus tag."
+    category "sensor"
+
+    dependency "espforge-fixture-fx-link" {
+        path "../fx-link-crate"
+    }
+
+    bus "fx_link" {
+        address fixed="0x20"
+    }
+
+    codegen {
+        runtime "blocking" {
+            type "fx_link_crate::FxLinkSensor"
+            constructor "fx_link_crate::FxLinkSensor::new({bus_device}, {address})"
+        }
+    }
+
+    example "minimal" #"<fx_link_sensor id="sensor" bus="$fx0" address="0x20" />"#
+}

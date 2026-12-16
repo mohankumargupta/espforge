@@ -1,9 +1,7 @@
 //! The `# espforge` section reader.
 //!
-//! It reads attributes by hand, exactly like the legacy reader it replaces:
-//! the generated `Attrs` types have one consumer in this slice, so the reader
-//! (and its tests and messages) is ported rather than rederived. The generator
-//! arrives with `gpio`/`led`, where it has more than one consumer.
+//! It reads the core attributes by hand, collecting every problem and keeping
+//! the wording each core setting has always reported.
 //!
 //! Collects every problem instead of stopping at the first. Errors carry
 //! byte-offset spans; `section_offset` is the byte offset of the `# espforge`
@@ -16,8 +14,85 @@
 use espf::context::ParsedNode;
 use espf::diag::{attr_span, key_span, node_span};
 use espforge_diagnostics::{Diagnostic, codes};
-use espforge_ir::chips;
-use espforge_ir::model::{Console, FlashSize, LogLevel, LoggerConfig, Meta, OtaMeta, Runtime};
+use espforge_ir::model::Meta;
+use espforge_schema::chips;
+use espforge_schema::{Console, FlashSize, LogLevel, LoggerConfig, OtaMeta, Runtime};
+
+/// The typed platform settings lowering, overrides and the CLI share.
+///
+/// The sealed [`Meta`] carries only project identity; these settings are
+/// projected into `ResolvedOptions` for emission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreSettings {
+    pub name: String,
+    pub description: Option<String>,
+    pub chip: String,
+    pub runtime: Runtime,
+    pub console: Console,
+    pub ota: Option<OtaMeta>,
+    pub logger: Option<LoggerConfig>,
+}
+
+impl CoreSettings {
+    /// The neutral project identity the sealed board carries.
+    pub fn meta(&self) -> Meta {
+        Meta {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            chip: self.chip.clone(),
+        }
+    }
+}
+
+fn schema_choice(name: &str) -> Option<String> {
+    match crate::schema::schema().get(name)?.default.as_ref()? {
+        espforge_ir::options::OptValue::Str(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn schema_flag(name: &str) -> Option<bool> {
+    match crate::schema::schema().get(name)?.default.as_ref()? {
+        espforge_ir::options::OptValue::Bool(flag) => Some(*flag),
+        _ => None,
+    }
+}
+
+fn logger_defaults() -> LoggerConfig {
+    let level = schema_choice("logger_level")
+        .and_then(|text| LogLevel::parse(&text))
+        .unwrap_or(LogLevel::Off);
+    let rule = |name: &str| {
+        let text = schema_choice(name)?;
+        match LogRule::parse(&text) {
+            Some(LogRule::Inherit) => Some(None),
+            Some(LogRule::Filter(level)) => Some(Some(level)),
+            None => None,
+        }
+    };
+    LoggerConfig {
+        level,
+        drivers: rule("logger_drivers").flatten(),
+        network: rule("logger_network").flatten(),
+        hal: rule("logger_hal").flatten(),
+    }
+}
+
+fn console_default() -> Console {
+    schema_choice("console")
+        .and_then(|text| Console::parse(&text))
+        .unwrap_or_default()
+}
+
+fn flash_size_default() -> FlashSize {
+    schema_choice("ota_flash_size")
+        .and_then(|text| FlashSize::parse(&text))
+        .unwrap_or_default()
+}
+
+fn rollback_default() -> bool {
+    schema_flag("ota_rollback").unwrap_or(false)
+}
 
 /// Every value a category attribute (`drivers`, `network`, `hal`) accepts: a
 /// level, or `inherit` to follow `<logger level>`.
@@ -114,7 +189,7 @@ impl LogRule {
 pub fn core_from_section<'n, 'a>(
     section_offset: usize,
     nodes: &'n [ParsedNode<'a>],
-) -> Result<(Meta, Option<&'n ParsedNode<'a>>), Vec<Diagnostic>> {
+) -> Result<(CoreSettings, Option<&'n ParsedNode<'a>>), Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let mut project = SingletonSlot::Absent;
     let mut chip = SingletonSlot::Absent;
@@ -239,7 +314,7 @@ pub fn core_from_section<'n, 'a>(
 
     // Optional; defaults to UART.
     let console = match console.present().map(|n| (n, n.get_attr("type"))) {
-        None => Console::default(),
+        None => console_default(),
         Some((_, Some("uart"))) => Console::Uart,
         Some((_, Some("jtag-serial"))) => Console::JtagSerial,
         Some((node, Some(other))) => {
@@ -249,7 +324,7 @@ pub fn core_from_section<'n, 'a>(
                 "unknown console",
                 format!("\"{other}\" is not a console (expected \"uart\" or \"jtag-serial\")"),
             ));
-            Console::default()
+            console_default()
         }
         Some((node, None)) => {
             errors.push(Diagnostic::error(
@@ -258,7 +333,7 @@ pub fn core_from_section<'n, 'a>(
                 "<console> is missing its type",
                 "expected <console type=\"uart\" /> or <console type=\"jtag-serial\" />",
             ));
-            Console::default()
+            console_default()
         }
     };
 
@@ -267,8 +342,8 @@ pub fn core_from_section<'n, 'a>(
         None => None,
         Some(node) => {
             let mut config = OtaMeta {
-                flash_size: FlashSize::Mb4,
-                rollback: true,
+                flash_size: flash_size_default(),
+                rollback: rollback_default(),
             };
             if let Some(value) = node.get_attr("flash_size") {
                 match FlashSize::parse(value) {
@@ -317,7 +392,7 @@ pub fn core_from_section<'n, 'a>(
     // Optional; without it the generated main keeps esp-println's `ESP_LOG`
     // logger, which is what every project had before `<logger>` existed.
     let logger = logger.present().map(|node| {
-        let mut config = LoggerConfig::default();
+        let mut config = logger_defaults();
         if let Some(value) = node.get_attr("level") {
             match LogLevel::parse(value) {
                 Some(level) => config.level = level,
@@ -342,7 +417,7 @@ pub fn core_from_section<'n, 'a>(
 
     match (name, chip, runtime) {
         (Some(name), Some(chip), Some(runtime)) if errors.is_empty() => Ok((
-            Meta {
+            CoreSettings {
                 name: name.to_string(),
                 description: project
                     .present()
@@ -392,7 +467,7 @@ mod tests {
 
     const HEAD: &str = "# espforge\n  <project name=\"hello\"/>\n  <runtime type=\"blocking\" />\n";
 
-    fn core(rest: &str) -> Result<Meta, Vec<Diagnostic>> {
+    fn core(rest: &str) -> Result<CoreSettings, Vec<Diagnostic>> {
         let src = format!("{HEAD}{rest}");
         let (sections, _junk, offsets) = parse_espf_runtime_with_diagnostics(&src);
         core_from_section(offsets["espforge"], &sections["espforge"]).map(|(m, _)| m)

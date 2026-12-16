@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 cliclack = { workspace = true }
 espforge-core = { workspace = true }
+espforge-pkg = { workspace = true }
 espforge-diagnostics = { workspace = true }
 espforge-ir = { workspace = true }
 # The CLI reads the chip catalogue (`chips::defs`, `chips::check_chip`) through
@@ -23,13 +24,15 @@ clap = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-# The golden, invariant and archetype tests lower ESPF through
-# `espforge-elements`; production code names only the IR and the core.
+# The invariant, generation and archetype tests lower ESPF through
+# `espforge-elements` and emit in memory through `espforge-emit`; production
+# code names only the IR and the core.
 espforge-elements = { workspace = true }
+espforge-emit = { workspace = true }
 tempfile = { workspace = true }
 toml = { workspace = true }
-# `emit_invariants.rs` parses emitted Rust instead of pattern-matching it, and
-# reads `diagram.json` for the Wokwi pin assertion.
+# `emit_invariants.rs` and `golden_projects.rs` parse emitted Rust, TOML and
+# JSON instead of pattern-matching it.
 syn = { workspace = true }
 # `json_output.rs` recomputes a written file's digest to check the `files` list.
 sha2 = { workspace = true }

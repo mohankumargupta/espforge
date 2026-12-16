@@ -1,0 +1,35 @@
+driver "rmt_rx" {
+    format_version 2
+    summary "Raw RMT receive channel"
+    description "Captures a pulse-code sequence into a caller-supplied buffer. Decoding a protocol is application code."
+    category "input"
+
+    bus "rmt" {
+        direction "rx"
+        clk_divider 1
+    }
+
+    attr "init" kind="choice" default="boot" {
+        choices "boot" "deferred"
+    }
+    attr "clk_divider" kind="u32" default="1" {
+        help "1..=255."
+    }
+
+    codegen {
+        passthrough #true
+        runtime "blocking" {
+            type "espforge_runtime::BlockingRmtRxEndpoint"
+            constructor "{bus_device}"
+            endpoint "espforge_runtime::BlockingRmtRxEndpoint"
+        }
+        runtime "async" {
+            type "espforge_runtime::AsyncRmtRxEndpoint"
+            constructor "{bus_device}"
+            endpoint "espforge_runtime::AsyncRmtRxEndpoint"
+        }
+    }
+
+    example "esp32c3, blocking" "# espforge\n  <project name=\"ir_rx\" />\n  <chip type=\"esp32c3\" />\n  <runtime type=\"blocking\" />\n# peripherals\n  <rmt id=\"rmt0\" />\n# devices\n  <rmt_rx id=\"ir_rx\" bus=\"$rmt0\" pin=\"5\" />\n# services\n"
+    see_also "peripherals/rmt"
+}

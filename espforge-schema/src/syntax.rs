@@ -361,6 +361,36 @@ impl ServiceExprTemplate {
     }
 }
 
+/// `path` with a const generic argument, as a service type template.
+pub fn generic(path: &str, argument: Option<&str>) -> String {
+    match argument {
+        Some(value) => format!("{path}::<{value}>"),
+        None => path.to_string(),
+    }
+}
+
+/// A constructor path with the const argument before its last segment.
+pub fn generic_path(path: &str, argument: Option<&str>) -> String {
+    let Some(value) = argument else {
+        return path.to_string();
+    };
+    match path.rsplit_once("::") {
+        Some((head, last)) => format!("{head}::<{value}>::{last}"),
+        None => format!("{path}::<{value}>"),
+    }
+}
+
+/// The Rust expression an attribute's value is written as.
+pub fn literal(value: &str, kind: &crate::AttrKind) -> Result<RustExpr, String> {
+    match kind {
+        crate::AttrKind::Str => Ok(RustExpr::string(value)),
+        crate::AttrKind::U32 => {
+            RustExpr::parse(&format!("{value}u32")).map_err(|error| error.to_string())
+        }
+        _ => RustExpr::parse(value).map_err(|error| error.to_string()),
+    }
+}
+
 /// The placeholder a `then` step calls the device through.
 ///
 /// Emission splices it for the local the constructor's value was built into;

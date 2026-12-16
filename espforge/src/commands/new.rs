@@ -20,7 +20,7 @@ use espforge_core::spec;
 use espforge_examples::{
     Category, Example, MaterializeError, Materialized, materialize_spec, project_spec, resolve_name,
 };
-use espforge_ir::chips;
+use espforge_schema::chips;
 
 use super::failure::{Failure, exit_code, user};
 use super::json::Format;

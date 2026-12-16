@@ -1,0 +1,45 @@
+driver "rmt_tx" {
+    format_version 2
+    summary "Raw RMT transmit channel"
+    description "Moves a caller-supplied pulse-code sequence out of one RMT channel. It is not a driver: the app supplies the codes."
+    category "output"
+
+    bus "rmt" {
+        direction "tx"
+        clk_divider 1
+    }
+
+    attr "init" kind="choice" default="boot" {
+        choices "boot" "deferred"
+    }
+    attr "clk_divider" kind="u32" default="1" {
+        help "1..=255."
+    }
+    attr "idle_level" kind="choice" default="low" {
+        choices "low" "high"
+    }
+    attr "carrier_hz" kind="u32" {
+        help "Carrier modulation frequency in Hz, e.g. 38000 for IR."
+    }
+    attr "duty" kind="u32" default="50" {
+        help "Carrier duty cycle, percent."
+    }
+
+    codegen {
+        passthrough #true
+        runtime "blocking" {
+            type "espforge_runtime::BlockingRmtTxEndpoint"
+            constructor "{bus_device}"
+            endpoint "espforge_runtime::BlockingRmtTxEndpoint"
+        }
+        runtime "async" {
+            type "espforge_runtime::AsyncRmtTxEndpoint"
+            constructor "{bus_device}"
+            endpoint "espforge_runtime::AsyncRmtTxEndpoint"
+        }
+    }
+
+    example "esp32c3, blocking" "# espforge\n  <project name=\"ir_tx\" />\n  <chip type=\"esp32c3\" />\n  <runtime type=\"blocking\" />\n# peripherals\n  <rmt id=\"rmt0\" />\n# devices\n  <rmt_tx id=\"ir_tx\" bus=\"$rmt0\" pin=\"4\" />\n# services\n"
+    example "38kHz carrier" "# espforge\n  <project name=\"ir_tx\" />\n  <chip type=\"esp32c3\" />\n  <runtime type=\"blocking\" />\n# peripherals\n  <rmt id=\"rmt0\" />\n# devices\n  <rmt_tx id=\"ir_tx\" bus=\"$rmt0\" pin=\"4\" carrier_hz=\"38000\" />\n# services\n"
+    see_also "peripherals/rmt"
+}

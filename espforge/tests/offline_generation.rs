@@ -90,3 +90,59 @@ fn generation_does_not_touch_the_network() {
         "the root lock is verified and rewritten unchanged"
     );
 }
+
+/// Stage the external-peripheral fixture as a project directory.
+fn stage_peripheral(repo: &Path, root: &Path) {
+    std::fs::create_dir_all(root.join("drivers")).unwrap();
+    std::fs::copy(
+        repo.join("testing/fixtures/peripherals/fx_link.kdl"),
+        root.join("drivers/fx_link.kdl"),
+    )
+    .unwrap();
+    std::fs::copy(
+        repo.join("testing/fixtures/drivers/fx_link_sensor.kdl"),
+        root.join("drivers/fx_link_sensor.kdl"),
+    )
+    .unwrap();
+    copy_dir(
+        &repo.join("testing/fixtures/fx-link-crate"),
+        &root.join("fx-link-crate"),
+    );
+    copy_dir(
+        &repo.join("testing/fixtures/local-peripheral/app"),
+        &root.join("app"),
+    );
+    std::fs::copy(
+        repo.join("testing/fixtures/local-peripheral/project.espf"),
+        root.join("project.espf"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn external_peripheral_package_generates_offline() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    stage_peripheral(repo, root);
+
+    let out = root.join("out");
+    generate_offline(root, &out);
+    let generated = std::fs::read_to_string(out.join("src/generated.rs")).unwrap();
+    assert!(generated.contains("FxLinkSensor"), "{generated}");
+    let cargo = std::fs::read_to_string(out.join("Cargo.toml")).unwrap();
+    assert!(cargo.contains("espforge-fixture-fx-link"), "{cargo}");
+
+    // Both the custom peripheral and its driver are recorded in the lock.
+    let lock = std::fs::read_to_string(root.join(".espforge/drivers.lock")).unwrap();
+    assert!(lock.contains("\"fx_link\""), "{lock}");
+    assert!(lock.contains("\"fx_link_sensor\""), "{lock}");
+
+    std::fs::remove_dir_all(&out).unwrap();
+    generate_offline(root, &out);
+    assert_eq!(
+        std::fs::read_to_string(root.join(".espforge/drivers.lock")).unwrap(),
+        lock,
+        "the lock is verified and rewritten unchanged"
+    );
+}

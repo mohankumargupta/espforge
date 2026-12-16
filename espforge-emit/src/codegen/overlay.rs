@@ -9,11 +9,12 @@
 //! | `{{ board }}` | the Wokwi board id for the project's chip |
 //! | `{{ serialMonitor }}` | `$serialMonitor` |
 //! | `{{ chip }}` | the custom chip's name from the example's `chip.json` |
-//! | `{{ <device>.pin }}` | a pin device's GPIO number |
+//! | `{{ <id>.<pin> }}` | any node's named GPIO pin (for example `led.pin` or `i2c0.sda`) |
 //!
 //! A `{{ ... }}` that is not one of those is an [`OverlayError`], which the CLI
 //! reports as a user error rather than an internal one.
 
+use crate::naming;
 use anyhow::Result;
 use espforge_ir::Board;
 use std::fmt;
@@ -35,7 +36,7 @@ impl OverlayError {
             file: file.to_string(),
             message: format!(
                 "unknown placeholder `{{{{ {token} }}}}` (supported: `{{{{ board }}}}`, \
-                 `{{{{ serialMonitor }}}}`, `{{{{ chip }}}}`, `{{{{ <device>.pin }}}}`)"
+                 `{{{{ serialMonitor }}}}`, `{{{{ chip }}}}`, `{{{{ <id>.<pin> }}}}`)"
             ),
         }
     }
@@ -110,30 +111,48 @@ fn resolve_token(
         }
         _ => {}
     }
-    // `{{ <id>.<attr> }}`: find a pin device by either spelling of its id,
-    // then ask it for the attribute. No per-element `match` here.
+    // `{{ <id>.<pin> }}`: match any node by either spelling of its sealed id,
+    // then resolve the named pin role. No per-element `match` here.
     let Some((name, attr)) = token.rsplit_once('.') else {
         return Err(OverlayError::unknown(file, token).into());
     };
     let (name, attr) = (name.trim(), attr.trim());
-    let Some(device) = board
-        .devices
+    let Some(node) = board
+        .nodes
         .iter()
-        .filter_map(espforge_ir::Device::as_pin)
-        .find(|device| device.id.raw == name || device.id.rust_name() == name)
+        .find(|node| node.id.as_str() == name || naming::rust_ident(node.id.as_str()) == name)
     else {
         return Err(OverlayError::unknown(file, token).into());
     };
-    device
-        .overlay_attr(attr)
-        .ok_or_else(|| OverlayError::unknown(file, token).into())
+    match resolve_pin(board, node, attr) {
+        Some(pin) => Ok(pin.to_string()),
+        None => Err(OverlayError::unknown(file, token).into()),
+    }
+}
+
+/// Resolve a named pin role to its chip GPIO number, following a provider pin
+/// to the node that owns it.
+fn resolve_pin(board: &Board, node: &espforge_ir::Node, role: &str) -> Option<u8> {
+    let line = node.pin(role)?;
+    match &line.target {
+        espforge_ir::PinTarget::Chip(pin) => Some(pin.0),
+        espforge_ir::PinTarget::Provider {
+            node: provider,
+            pin,
+        } => board
+            .nodes
+            .iter()
+            .find(|candidate| &candidate.id == provider)
+            .and_then(|candidate| resolve_pin(board, candidate, pin)),
+        espforge_ir::PinTarget::Deferred => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use espforge_ir::model::{
-        Console, Device, Ident, Meta, Owner, OwnerKind, Pin, PinUse, Runtime,
+        Direction, Init, InitStage, Meta, Node, NodeId, Pin, PinLine, PinMode, PinTarget,
     };
 
     fn board() -> Board {
@@ -142,14 +161,10 @@ mod tests {
                 name: "hello world".into(),
                 description: None,
                 chip: "esp32c3".into(),
-                runtime: Runtime::Blocking,
-                console: Console::Uart,
-                ota: None,
-                logger: None,
             },
-            resources: espforge_ir::model::ResourceGraph::default(),
-            devices: Vec::new(),
-            services: Vec::new(),
+            options: Default::default(),
+            reserves: Vec::new(),
+            nodes: Vec::new(),
         }
     }
 
@@ -205,27 +220,36 @@ mod tests {
         assert_eq!(overlay.file, "diagram.json");
         assert!(overlay.message.contains("unknown placeholder"), "{overlay}");
         assert!(overlay.message.contains("{{ board }}"), "{overlay}");
-        assert!(overlay.message.contains("{{ <device>.pin }}"), "{overlay}");
+        assert!(overlay.message.contains("{{ <id>.<pin> }}"), "{overlay}");
     }
 
     /// `blink`: one LED whose id is written `red-led`.
     fn blink_board() -> Board {
         let mut board = board();
         board.meta.name = "blink".into();
-        let id = Ident::new("red-led", 0..0);
-        let pin = board
-            .resources
-            .claim(
-                Pin(18),
-                Owner::new(OwnerKind::Pin("led".into()), id.clone()),
-                0..0,
-                PinUse::Output,
-            )
-            .expect("pin 18 is free");
-        board.devices.push(Device::Pin(
-            espforge_elements::devices::pin::pin_device("led", id, pin)
-                .expect("`<led>` is a pin recipe"),
-        ));
+        board.nodes.push(Node {
+            id: NodeId::new("red-led"),
+            tag: "led".into(),
+            stage: InitStage::Hardware,
+            provides: Vec::new(),
+            bindings: Vec::new(),
+            pins: std::collections::BTreeMap::from([(
+                "pin".to_string(),
+                PinLine {
+                    target: PinTarget::Chip(Pin(18)),
+                    mode: PinMode {
+                        direction: Direction::Output,
+                        open_drain: false,
+                    },
+                    optional: false,
+                    level: None,
+                    pull: None,
+                },
+            )]),
+            params: std::collections::BTreeMap::new(),
+            slots: Vec::new(),
+            init: Init::Boot,
+        });
         board
     }
 
@@ -247,7 +271,162 @@ mod tests {
         let err = render("{{ red_led.color }}", "diagram.json", &blink_board(), None).unwrap_err();
         let overlay = err.downcast_ref::<OverlayError>().expect("typed error");
         assert!(overlay.message.contains("unknown placeholder"), "{overlay}");
-        assert!(overlay.message.contains("{{ <device>.pin }}"), "{overlay}");
+        assert!(overlay.message.contains("{{ <id>.<pin> }}"), "{overlay}");
+    }
+
+    #[test]
+    fn pins_resolve_on_devices_and_peripherals() {
+        let mut board = blink_board();
+        board.nodes.push(Node {
+            id: NodeId::new("hx711"),
+            tag: "hx711".into(),
+            stage: InitStage::Hardware,
+            provides: Vec::new(),
+            bindings: Vec::new(),
+            pins: std::collections::BTreeMap::from([
+                (
+                    "sck".to_string(),
+                    PinLine {
+                        target: PinTarget::Chip(Pin(5)),
+                        mode: PinMode {
+                            direction: Direction::Output,
+                            open_drain: false,
+                        },
+                        optional: false,
+                        level: None,
+                        pull: None,
+                    },
+                ),
+                (
+                    "dout".to_string(),
+                    PinLine {
+                        target: PinTarget::Chip(Pin(4)),
+                        mode: PinMode {
+                            direction: Direction::Input,
+                            open_drain: false,
+                        },
+                        optional: false,
+                        level: None,
+                        pull: None,
+                    },
+                ),
+            ]),
+            params: std::collections::BTreeMap::new(),
+            slots: Vec::new(),
+            init: Init::Boot,
+        });
+        board.nodes.push(Node {
+            id: NodeId::new("i2c0"),
+            tag: "i2c".into(),
+            stage: InitStage::Hardware,
+            provides: vec!["i2c".into()],
+            bindings: Vec::new(),
+            pins: std::collections::BTreeMap::from([
+                (
+                    "sda".to_string(),
+                    PinLine {
+                        target: PinTarget::Chip(Pin(6)),
+                        mode: PinMode {
+                            direction: Direction::Bidirectional,
+                            open_drain: true,
+                        },
+                        optional: false,
+                        level: None,
+                        pull: None,
+                    },
+                ),
+                (
+                    "scl".to_string(),
+                    PinLine {
+                        target: PinTarget::Chip(Pin(7)),
+                        mode: PinMode {
+                            direction: Direction::Bidirectional,
+                            open_drain: true,
+                        },
+                        optional: false,
+                        level: None,
+                        pull: None,
+                    },
+                ),
+            ]),
+            params: std::collections::BTreeMap::new(),
+            slots: Vec::new(),
+            init: Init::Boot,
+        });
+        assert_eq!(
+            render("{{ hx711.sck }}", "d.json", &board, None).unwrap(),
+            "5"
+        );
+        assert_eq!(
+            render("{{ hx711.dout }}", "d.json", &board, None).unwrap(),
+            "4"
+        );
+        assert_eq!(
+            render("{{ i2c0.sda }}", "d.json", &board, None).unwrap(),
+            "6"
+        );
+        assert_eq!(
+            render("{{ i2c0.scl }}", "d.json", &board, None).unwrap(),
+            "7"
+        );
+    }
+
+    #[test]
+    fn a_provider_pin_follows_to_the_pin_it_targets() {
+        let mut board = blink_board();
+        board.nodes.push(Node {
+            id: NodeId::new("expander"),
+            tag: "mcp23017".into(),
+            stage: InitStage::Hardware,
+            provides: Vec::new(),
+            bindings: Vec::new(),
+            pins: std::collections::BTreeMap::from([(
+                "p0".to_string(),
+                PinLine {
+                    target: PinTarget::Chip(Pin(10)),
+                    mode: PinMode {
+                        direction: Direction::Output,
+                        open_drain: false,
+                    },
+                    optional: false,
+                    level: None,
+                    pull: None,
+                },
+            )]),
+            params: std::collections::BTreeMap::new(),
+            slots: Vec::new(),
+            init: Init::Boot,
+        });
+        board.nodes.push(Node {
+            id: NodeId::new("led2"),
+            tag: "led".into(),
+            stage: InitStage::Hardware,
+            provides: Vec::new(),
+            bindings: Vec::new(),
+            pins: std::collections::BTreeMap::from([(
+                "pin".to_string(),
+                PinLine {
+                    target: PinTarget::Provider {
+                        node: NodeId::new("expander"),
+                        pin: "p0".to_string(),
+                    },
+                    mode: PinMode {
+                        direction: Direction::Output,
+                        open_drain: false,
+                    },
+                    optional: false,
+                    level: None,
+                    pull: None,
+                },
+            )]),
+            params: std::collections::BTreeMap::new(),
+            slots: Vec::new(),
+            init: Init::Boot,
+        });
+        assert_eq!(
+            render("{{ led2.pin }}", "d.json", &board, None).unwrap(),
+            "10"
+        );
     }
 
     #[test]

@@ -62,7 +62,7 @@ fn block_comment(input: &mut &str) -> ModalResult<()> {
     // Body lines. A line whose trimmed content is only `=` closes the block;
     // anything else is a comment line, including blank lines.
     while !input.is_empty() {
-        let line_end = input.find(['\r', '\n']).map_or(input.len(), |i| i);
+        let line_end = input.find(['\r', '\n']).unwrap_or(input.len());
         let is_closing = !input[..line_end].trim_end().is_empty()
             && input[..line_end].trim_end().chars().all(|c| c == '=');
 
@@ -129,10 +129,10 @@ fn attribute<'a>(input: &mut &'a str, file: &str) -> ModalResult<TagAttribute<'a
     let key = dotted_key.parse_next(input)?;
     // `+=` must be tried first: `=` alone would leave a stray `+` behind.
     let op = alt(("+=".value(AttrOp::Append), "=".value(AttrOp::Set))).parse_next(input)?;
-    let _ = '"'.void().parse_next(input)?;
+    '"'.void().parse_next(input)?;
     let val_offset = consumed_since(input, file);
     let val = unquoted_value.parse_next(input)?;
-    let _ = '"'.void().parse_next(input)?;
+    '"'.void().parse_next(input)?;
     Ok(TagAttribute {
         key,
         op,
@@ -374,17 +374,18 @@ pub fn parse_espf<'a>(input: &'a str) -> Parsed<'a> {
     parse_impl(input, input)
 }
 
+/// The unvalidated parse parts: `(sections, junk, header_offsets)`.
+type RuntimeParts<'a> = (
+    HashMap<String, Vec<ParsedNode<'a>>>,
+    Vec<JunkSpan>,
+    HashMap<String, usize>,
+);
+
 /// Compatibility entry point returning `(sections, junk, header_offsets)`.
 ///
 /// Does NOT report duplicate or missing sections; use [`parse_espf`] and its
 /// `structure_errors` for that.
-pub fn parse_espf_runtime_with_diagnostics<'a>(
-    input: &'a str,
-) -> (
-    HashMap<String, Vec<ParsedNode<'a>>>,
-    Vec<JunkSpan>,
-    HashMap<String, usize>,
-) {
+pub fn parse_espf_runtime_with_diagnostics<'a>(input: &'a str) -> RuntimeParts<'a> {
     let p = parse_espf(input);
     (p.sections, p.junk, p.header_offsets)
 }

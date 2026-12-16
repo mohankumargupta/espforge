@@ -11,8 +11,10 @@
 //! `rx_buffer_size`/`tx_buffer_size` (floored at what a TLS record needs).
 //!
 //! Certificate verification needs `embedded-tls`'s `rustpki`/`webpki` features
-//! and a trust store, so the handshake runs unverified today; `insecure` only
-//! records what the board asked for and the element already warns about it.
+//! and a trust store, so only the explicitly insecure mode can open a handshake
+//! today. Lowering refuses `insecure="false"` with `E0808`, and this client
+//! returns [`WsError::TlsVerificationUnavailable`] if a hand-built value asks
+//! for it, so a verifying client never silently runs unverified.
 
 use embassy_net::Stack;
 use embassy_net::tcp::TcpSocket;
@@ -50,8 +52,8 @@ pub struct WssClientConfig {
 pub struct WssClient {
     stack: Stack<'static>,
     config: WssClientConfig,
-    /// The declared `insecure` flag. Verification is not implemented yet, so
-    /// this only records what the board asked for.
+    /// The declared `insecure` flag. `true` is the only mode the runtime can
+    /// honour until a trust store exists; `false` is rejected on use.
     insecure: bool,
 }
 
@@ -86,6 +88,9 @@ impl WssClient {
         url: &str,
         buffer: &'a mut [u8],
     ) -> Result<WsSession<TlsConnection<'a, TcpSocket<'a>, Aes128GcmSha256>>, WsError> {
+        if !self.insecure {
+            return Err(WsError::TlsVerificationUnavailable);
+        }
         let (host, port, path) = parse_ws_url(url, 443, true)?;
         let timeout = Duration::from_millis(self.config.timeout_ms);
         match with_timeout(timeout, self.handshake(host, port, path, buffer)).await {

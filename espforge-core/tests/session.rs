@@ -71,8 +71,32 @@ fn two_projects_in_one_process_do_not_share_drivers() {
     )
     .expect("project B composes its own driver, not project A's");
 
-    assert_eq!(a.board.devices.len(), 1);
-    assert_eq!(b.board.devices.len(), 1);
+    assert_eq!(
+        a.board
+            .nodes
+            .iter()
+            .filter(|node| {
+                a.session
+                    .schema()
+                    .element(&node.tag)
+                    .is_some_and(|element| element.driver.is_some() && !node.bindings.is_empty())
+            })
+            .count(),
+        1
+    );
+    assert_eq!(
+        b.board
+            .nodes
+            .iter()
+            .filter(|node| {
+                b.session
+                    .schema()
+                    .element(&node.tag)
+                    .is_some_and(|element| element.driver.is_some() && !node.bindings.is_empty())
+            })
+            .count(),
+        1
+    );
 
     // Each validated result carries the schema it was checked against, and
     // neither one can see the other's driver.

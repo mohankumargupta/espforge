@@ -37,7 +37,8 @@ const STREAM_CHUNK: usize = 2048;
 /// pair travels together behind one async-aware `Mutex` that the exchange holds
 /// across its awaits. Two slots never share a pool, which is what lets two
 /// requests overlap.
-struct Slot {
+#[doc(hidden)]
+pub struct Slot {
     connection: [u8; CONN_BUFFER_CAP],
     pool: TcpBuffers<1, 1024, 2048>,
 }
@@ -85,6 +86,13 @@ impl<const N: usize> HttpClientStorage<N> {
         }
         self.slots[0].lock().await
     }
+
+    /// Take one slot. Exposed so the host simulation tests can poll the same
+    /// fairness path the client uses without constructing a network stack.
+    #[doc(hidden)]
+    pub async fn acquire_slot(&self) -> MutexGuard<'_, CriticalSectionRawMutex, Slot> {
+        self.acquire().await
+    }
 }
 
 impl<const N: usize> Default for HttpClientStorage<N> {
@@ -124,6 +132,9 @@ pub enum HttpError {
     Timeout,
     /// The request body is larger than `tx_buffer_size`.
     BodyTooLarge,
+    /// The client asked for certificate verification, which this runtime cannot
+    /// provide until a trust store exists.
+    TlsVerificationUnavailable,
 }
 
 /// What a streaming GET learned before its body.

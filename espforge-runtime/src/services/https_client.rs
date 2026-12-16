@@ -10,9 +10,10 @@
 //! transfer-encoding is not decoded.
 //!
 //! Certificate verification needs `embedded-tls`'s `rustpki`/`webpki` features
-//! and a trust store, so the handshake runs unverified today; `insecure` only
-//! controls the build warning the element already emits. That gap is recorded
-//! in the design doc, not hidden here.
+//! and a trust store, so only the explicitly insecure mode can open a handshake
+//! today. Lowering refuses `insecure="false"` with `E0808`, and this client
+//! returns [`HttpError::TlsVerificationUnavailable`] if a hand-built value asks
+//! for it, so a verifying client never silently runs unverified.
 
 use alloc::vec;
 use core::net::{Ipv4Addr, SocketAddrV4};
@@ -43,8 +44,8 @@ pub struct HttpsClientConfig {
 pub struct HttpsClient {
     stack: Stack<'static>,
     config: HttpsClientConfig,
-    /// The declared `insecure` flag. Verification is not implemented yet, so
-    /// this only records what the board asked for.
+    /// The declared `insecure` flag. `true` is the only mode the runtime can
+    /// honour until a trust store exists; `false` is rejected on use.
     insecure: bool,
 }
 
@@ -60,6 +61,15 @@ impl HttpsClient {
     /// Whether the board asked for `insecure="true"`.
     pub fn is_insecure(&self) -> bool {
         self.insecure
+    }
+
+    /// Refuse a verifying client instead of silently using `UnsecureProvider`.
+    fn require_insecure(&self) -> Result<(), HttpError> {
+        if self.insecure {
+            Ok(())
+        } else {
+            Err(HttpError::TlsVerificationUnavailable)
+        }
     }
 
     /// GET `url` and return the response body in `rx_buf`.
@@ -80,6 +90,7 @@ impl HttpsClient {
     where
         F: FnMut(&[u8]) -> Result<(), E>,
     {
+        self.require_insecure().map_err(HttpStreamError::Http)?;
         let (host, port, path) = parse_url(url, 443).map_err(HttpStreamError::Http)?;
         let timeout = self.config.timeout_ms.min(u32::MAX as u64) as u32;
         match with_timeout(
@@ -118,6 +129,7 @@ impl HttpsClient {
         body: Option<(&str, &[u8])>,
         rx_buf: &'a mut [u8],
     ) -> Result<&'a [u8], HttpError> {
+        self.require_insecure()?;
         let (host, port, path) = parse_url(url, 443)?;
         let timeout = self.config.timeout_ms.min(u32::MAX as u64) as u32;
         match with_timeout(

@@ -253,6 +253,8 @@ codes! {
     /// A requested RMT channel is wrong-direction, already claimed, or out of
     /// range.
     RMT_CHANNEL_CONFLICT = "E0913";
+    /// Two driver manifests name one crate with incompatible sources.
+    DEVICE_DRIVER_DEPENDENCY_CONFLICT = "E0914";
 
     /// `env:` with no name, or a name that is not an identifier.
     SUBSTITUTION_INVALID_NAME = "E1201";
@@ -320,7 +322,7 @@ mod tests {
                         | 601..=623
                         | 701..=709
                         | 801..=808
-                        | 901..=913
+                        | 901..=914
                         | 1201..=1203
                         | 1301
                 ),

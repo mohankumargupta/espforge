@@ -17,25 +17,25 @@ use espf::diag::node_span;
 use espforge_diagnostics::codes;
 use espforge_schema::{
     AddressNeed, BindingStyle, CtorArg, DriverRecipe, PartSource, RecipePart, RmtBusDirection,
-    RmtBusIdle, RustType,
+    RmtBusIdle,
 };
 use std::collections::BTreeMap;
 
-use crate::attrs;
 use crate::devices::{invalid_id, span_of, unknown_gpio, wrong_direction};
-use crate::dynamic_attrs::ValidatedAttrs;
+use crate::dynamic_attrs::{self as attrs, ValidatedAttrs};
 use crate::element::{Element, LowerCx, Reported, Section, is_rust_ident};
-use espforge_ir::model::{
-    AttrKind as OwnedKind, AttrValue, BusDevice, BusId, Carrier, ClaimedAuxPin, ClaimedPin,
-    CsPolarity, Device, Direction, Driver, Ident, Init, Owner, OwnerKind, Pin, PinUse, PinsDevice,
-    ResourceBinding, RmtDirection, RmtLevel, Runtime, RuntimeSupport, SpiConfig as DeviceSpiConfig,
+use crate::graph::{
+    AttrKind as OwnedKind, AttrValue, BusDevice, BusId, Carrier, ClaimedAuxPin, ClaimedPin, Device,
+    Driver, Ident, Owner, OwnerKind, PinUse, PinsDevice, ResourceBinding, RmtDirection, RmtLevel,
+    RuntimeSupport,
 };
-use espforge_ir::pool::carrier_ticks;
-use espforge_schema::chips::rmt_caps;
+use espforge_ir::model::{Direction, Init, Pin};
+use espforge_schema::chips::carrier_ticks;
+use espforge_schema::{CsPolarity, Runtime, SpiConfig as DeviceSpiConfig};
 
-use crate::pool::{SlotPool, allocate_rmt_channel, allocate_slot};
+use crate::graph::ResourceParam;
+use crate::pool::{SlotPool, allocate_slot};
 use crate::wording::attribute_problem;
-use espforge_ir::resource::ResourceParam;
 
 /// The interpreter for one schema element that declares a driver recipe.
 ///
@@ -154,24 +154,6 @@ fn lower_recipe<'s>(
     // 6. the auxiliary control lines, claimed in recipe order.
     let pins = claim_aux_pins(cx, node, tag, element, recipe, id, bindings, values)?;
 
-    // 7. the concrete endpoint type the bus handle takes, if any.
-    let endpoint = optional_type(
-        cx,
-        node,
-        tag,
-        &id,
-        "the endpoint",
-        recipe.endpoint.as_deref(),
-    )?;
-    let async_endpoint = optional_type(
-        cx,
-        node,
-        tag,
-        &id,
-        "the async endpoint",
-        recipe.async_mode.endpoint.as_deref(),
-    )?;
-
     // 9. the driver record: everything that is independent of the bus
     // kind, in one place.
     let dependencies = if recipe.dependencies.is_empty() {
@@ -188,8 +170,6 @@ fn lower_recipe<'s>(
         .collect();
     let attrs = owned_attrs(node, element, bindings, values);
     let driver = Driver {
-        feature: recipe.feature.clone(),
-        deps: recipe.deps.clone(),
         pins,
         attrs,
         runtimes: match (recipe.runtimes.blocking, recipe.runtimes.asynchronous) {
@@ -199,10 +179,9 @@ fn lower_recipe<'s>(
             _ => RuntimeSupport::DEFAULT,
         },
         init,
-        async_feature: recipe.async_mode.feature.clone(),
-        external: element.implementation.is_some(),
         exclusive_crates,
         manifest: element.source.clone(),
+        provides: element.provides.clone().into_iter().collect(),
     };
 
     // 10. a busless driver is its pins: it leaves here with no bus id at all,
@@ -220,10 +199,16 @@ fn lower_recipe<'s>(
                 ),
             ));
         }
+        let mode = if cx.runtime() == Runtime::Embassy {
+            crate::graph::BusMode::Async
+        } else {
+            crate::graph::BusMode::Blocking
+        };
         return Ok(Device::Pins(PinsDevice {
             id: id.clone(),
             tag: tag.to_string(),
             driver,
+            mode,
         }));
     }
     let Some(bus) = bus else {
@@ -252,8 +237,6 @@ fn lower_recipe<'s>(
             init,
             spi_config,
             cs_polarity,
-            endpoint,
-            async_endpoint,
         },
         values,
     )?;
@@ -399,7 +382,7 @@ fn resolve_transport<'s>(
                 tag,
                 element,
                 |_| codes::DEVICE_INVALID,
-                crate::attrs::Issue::Missing { attr: bus_attr },
+                attrs::Issue::Missing { attr: bus_attr },
             ));
         };
         bus_name = reference.name.to_string();
@@ -503,7 +486,7 @@ fn resolve_transport<'s>(
         }) {
             return Err(cx.report(
                 codes::DEVICE_INVALID,
-                crate::attrs::key_span_of(node, name),
+                attrs::key_span_of(node, name),
                 format!("`{name}` is not part of the {} transport", selected.bus),
                 format!(
                     "<{tag} id=\"{}\"> builds the {} transport, which takes no `{name}`",
@@ -522,7 +505,7 @@ fn resolve_transport<'s>(
     // arm here. A busless driver has no bus, and the default contract.
     let contract = bus
         .and_then(|bus| cx.bus(bus))
-        .map(|resource| resource.binding().clone())
+        .and_then(|resource| crate::resource::binding_contract(cx.schema(), resource.class()))
         .unwrap_or_default();
 
     Ok(Selected {
@@ -585,18 +568,18 @@ fn resolve_i2c_address(
                     }
                 },
             };
-            if let Some((low, high)) = recipe.address_allowed {
-                if !(low..=high).contains(&got) {
-                    return Err(cx.report(
-                        codes::DEVICE_INVALID,
-                        span_of(node, "address"),
-                        format!("invalid {} address", recipe.kind),
-                        format!(
-                            "<{tag} id=\"{}\"> address 0x{got:02X} is outside the driver's allowed range 0x{low:02X}..=0x{high:02X}",
-                            id.raw
-                        ),
-                    ));
-                }
+            if let Some((low, high)) = recipe.address_allowed
+                && !(low..=high).contains(&got)
+            {
+                return Err(cx.report(
+                    codes::DEVICE_INVALID,
+                    span_of(node, "address"),
+                    format!("invalid {} address", recipe.kind),
+                    format!(
+                        "<{tag} id=\"{}\"> address 0x{got:02X} is outside the driver's allowed range 0x{low:02X}..=0x{high:02X}",
+                        id.raw
+                    ),
+                ));
             }
             if !espforge_schema::USABLE_I2C_ADDRESSES.contains(&got) {
                 return Err(cx.report(
@@ -659,7 +642,7 @@ fn claim_spi_cs(
                     tag,
                     element,
                     |_| codes::DEVICE_INVALID,
-                    crate::attrs::Issue::Missing { attr: source },
+                    attrs::Issue::Missing { attr: source },
                 ));
             };
             let Some(gpio) = cx.gpio(reference.name).cloned() else {
@@ -777,8 +760,8 @@ fn resolve_lifecycle(
         None
     };
     let cs_polarity = match recipe.cs_polarity {
-        espforge_schema::CsPolarity::Low => CsPolarity::ActiveLow,
-        espforge_schema::CsPolarity::High => CsPolarity::ActiveHigh,
+        espforge_schema::CsPolarity::ActiveLow => CsPolarity::ActiveLow,
+        espforge_schema::CsPolarity::ActiveHigh => CsPolarity::ActiveHigh,
     };
 
     Ok(Lifecycle {
@@ -789,6 +772,7 @@ fn resolve_lifecycle(
 }
 
 /// The auxiliary control lines, claimed in recipe order.
+#[allow(clippy::too_many_arguments)]
 fn claim_aux_pins(
     cx: &mut LowerCx<'_>,
     node: &ParsedNode<'_>,
@@ -880,10 +864,6 @@ struct Connection {
     spi_config: Option<DeviceSpiConfig>,
     /// The level the chip select is active at.
     cs_polarity: CsPolarity,
-    /// The concrete endpoint type, if the driver declares one.
-    endpoint: Option<String>,
-    /// The concrete async endpoint type, if the driver declares one.
-    async_endpoint: Option<String>,
 }
 
 /// One concrete bus binding, so emission never has to rediscover the bus from
@@ -909,8 +889,6 @@ fn bind_device(
         init,
         spi_config,
         cs_polarity,
-        endpoint,
-        async_endpoint,
     } = connection;
     // 10b. one concrete bus binding, so emission never has to rediscover the
     // bus from independent optional fields. The shape comes from the bus's own
@@ -928,7 +906,7 @@ fn bind_device(
                     ),
                 ));
             };
-            ResourceBinding::i2c(bus, address, endpoint.clone(), async_endpoint.clone())
+            ResourceBinding::i2c(bus, address)
         }
         BindingStyle::SpiConfig => {
             let Some(cs) = cs else {
@@ -960,15 +938,7 @@ fn bind_device(
                     (khz, mode as u8)
                 }
             };
-            ResourceBinding::spi(
-                bus,
-                cs,
-                khz,
-                mode,
-                cs_polarity,
-                endpoint.clone(),
-                async_endpoint.clone(),
-            )
+            ResourceBinding::spi(bus, cs, khz, mode, cs_polarity)
         }
         // A bus with no connection value: the device owns the port.
         BindingStyle::None => {
@@ -1021,35 +991,13 @@ fn bind_device(
                     message,
                 ));
             }
-            ResourceBinding::uart(bus, endpoint.clone(), async_endpoint.clone())
+            ResourceBinding::uart(bus)
         }
-        BindingStyle::Rmt => claim_rmt_channel(
-            cx,
-            node,
-            tag,
-            element,
-            recipe,
-            id,
-            bus,
-            init,
-            values,
-            endpoint,
-            async_endpoint,
-        )?,
+        BindingStyle::Rmt => {
+            claim_rmt_channel(cx, node, tag, element, recipe, id, bus, init, values)?
+        }
         BindingStyle::Pool => match recipe.pool.as_ref() {
-            Some(pool) => claim_pool_slot(
-                cx,
-                node,
-                tag,
-                id,
-                bus,
-                &kind,
-                pool,
-                element,
-                values,
-                endpoint.clone(),
-                async_endpoint.clone(),
-            )?,
+            Some(pool) => claim_pool_slot(cx, node, tag, id, bus, &kind, pool, element, values)?,
             None => {
                 return Err(cx.internal(
                     node_span(node),
@@ -1074,8 +1022,6 @@ fn claim_rmt_channel(
     bus: BusId,
     init: Init,
     values: &ValidatedAttrs<'_>,
-    endpoint: Option<String>,
-    async_endpoint: Option<String>,
 ) -> Result<ResourceBinding, Reported> {
     if init == Init::Deferred {
         return Err(cx.report(
@@ -1103,27 +1049,35 @@ fn claim_rmt_channel(
         RmtBusDirection::Tx => RmtDirection::Tx,
         RmtBusDirection::Rx => RmtDirection::Rx,
     };
-    let Some(caps) = rmt_caps(cx.chip()) else {
-        let why = if espforge_ir::chips::has_rmt(cx.chip()) {
-            format!(
-                "espforge has no verified RMT channel table for {} yet",
-                cx.chip()
-            )
-        } else {
-            format!("{} has no RMT peripheral", cx.chip())
-        };
-        return Err(cx.report(
-            codes::RMT_NOT_SUPPORTED,
-            node_span(node),
-            "RMT is not available on this chip",
-            format!("<{tag} id=\"{}\">: {why}", id.raw),
-        ));
+    let capability = match rmt_direction {
+        RmtDirection::Tx => "tx",
+        RmtDirection::Rx => "rx",
     };
-    let Some(khz) = cx.bus(bus).and_then(|resource| resource.khz()) else {
-        return Err(cx.internal(
-            node_span(node),
-            format!("`<{tag}>` binds to an RMT block with no frequency"),
-        ));
+    let (provider, slot_name, slots, khz) = {
+        let Some(resource) = cx.bus(bus) else {
+            return Err(cx.internal(
+                node_span(node),
+                format!("`<{tag}>` binds to an unknown RMT block"),
+            ));
+        };
+        let Some(spec) = resource.slot_spec(capability) else {
+            return Err(cx.internal(
+                node_span(node),
+                format!("`<{tag}>` binds to an RMT block with no `{capability}` pool"),
+            ));
+        };
+        let Some(khz) = resource.khz() else {
+            return Err(cx.internal(
+                node_span(node),
+                format!("`<{tag}>` binds to an RMT block with no frequency"),
+            ));
+        };
+        (
+            resource.peripheral().unwrap_or("RMT").to_string(),
+            spec.name.clone(),
+            spec.slots.clone(),
+            khz,
+        )
     };
 
     let requested = match values.number("channel") {
@@ -1154,7 +1108,7 @@ fn claim_rmt_channel(
             tag,
             element,
             |_| codes::DEVICE_INVALID,
-            crate::attrs::Issue::Missing { attr: "pin" },
+            attrs::Issue::Missing { attr: "pin" },
         ));
     };
     let (pin, declared) = match pin_value {
@@ -1182,30 +1136,83 @@ fn claim_rmt_channel(
     let pin = cx
         .claim_pin(Pin(pin), owner.clone(), span_of(node, "pin"), pin_use)
         .map_err(|refusal| refusal.report(cx))?;
-    let channel =
-        allocate_rmt_channel(cx, &caps, rmt_direction, requested, owner, node_span(node))?;
-
-    let idle_level = match config.idle_level {
-        RmtBusIdle::Low => RmtLevel::Low,
-        RmtBusIdle::High => RmtLevel::High,
+    let slot_pool = SlotPool {
+        prefix: format!("{provider}.{slot_name}"),
+        noun: slot_name.clone(),
+        capability: capability.to_string(),
+        slots,
+        chip: cx.chip().to_string(),
+        conflict_code: codes::RMT_CHANNEL_CONFLICT,
+        conflict: "RMT channel unavailable".to_string(),
+        exhausted_code: codes::RMT_CHANNEL_UNAVAILABLE,
+        exhausted: "no RMT channel left".to_string(),
     };
-    let carrier = match config.carrier_hz {
-        Some(hz) => {
-            if carrier_ticks(khz, config.clk_divider, hz, config.duty).is_none() {
-                return Err(cx.report(
+    let channel = allocate_slot(cx, &slot_pool, requested, owner, node_span(node))?;
+
+    let clk_divider = match values.number("clk_divider") {
+        Some(value) if (1..=255).contains(&value) => value as u8,
+        Some(value) => {
+            return Err(cx.report(
                 codes::DEVICE_INVALID,
-                node_span(node),
+                span_of(node, "clk_divider"),
                 format!("invalid {tag}"),
                 format!(
-                    "<{tag} id=\"{}\"> carrier {hz}Hz at duty {} does not fit the channel clock",
-                    id.raw, config.duty
+                    "<{tag} id=\"{}\"> clk_divider must be 1..=255, got {value}",
+                    id.raw
                 ),
             ));
-            }
-            Some(Carrier {
-                hz,
-                duty: config.duty,
-            })
+        }
+        None => config.clk_divider,
+    };
+    let idle_level = match values.text("idle_level") {
+        Some("high") | Some("High") => RmtLevel::High,
+        Some("low") | Some("Low") => RmtLevel::Low,
+        None => match config.idle_level {
+            RmtBusIdle::Low => RmtLevel::Low,
+            RmtBusIdle::High => RmtLevel::High,
+        },
+        Some(other) => {
+            return Err(cx.report(
+                codes::DEVICE_INVALID,
+                span_of(node, "idle_level"),
+                format!("invalid {tag}"),
+                format!(
+                    "<{tag} id=\"{}\"> idle_level must be low or high, got {other}",
+                    id.raw
+                ),
+            ));
+        }
+    };
+    let duty = match values.number("duty") {
+        Some(value) if (1..=100).contains(&value) => value as u8,
+        Some(value) => {
+            return Err(cx.report(
+                codes::DEVICE_INVALID,
+                span_of(node, "duty"),
+                format!("invalid {tag}"),
+                format!(
+                    "<{tag} id=\"{}\"> duty must be 1..=100, got {value}",
+                    id.raw
+                ),
+            ));
+        }
+        None => config.duty,
+    };
+    let carrier_hz = values.number("carrier_hz").or(config.carrier_hz);
+    let carrier = match carrier_hz {
+        Some(hz) => {
+            let Some((high, low)) = carrier_ticks(khz, clk_divider, hz, duty) else {
+                return Err(cx.report(
+                    codes::DEVICE_INVALID,
+                    node_span(node),
+                    format!("invalid {tag}"),
+                    format!(
+                        "<{tag} id=\"{}\"> carrier {hz}Hz at duty {duty} does not fit the channel clock",
+                        id.raw
+                    ),
+                ));
+            };
+            Some(Carrier { high, low })
         }
         None => None,
     };
@@ -1215,11 +1222,9 @@ fn claim_rmt_channel(
         channel,
         rmt_direction,
         pin,
-        config.clk_divider,
+        clk_divider,
         idle_level,
         carrier,
-        endpoint.clone(),
-        async_endpoint.clone(),
     ))
 }
 
@@ -1244,7 +1249,7 @@ fn claim_pool_pin(
                 tag,
                 element,
                 |_| codes::DEVICE_INVALID,
-                crate::attrs::Issue::Missing { attr: pin_name },
+                attrs::Issue::Missing { attr: pin_name },
             ));
         };
         let (number, declared) = match pin_value {
@@ -1331,7 +1336,7 @@ fn lower_composed_parts<'s>(
             part_recipe,
             &part_id,
             &Bindings::of(part),
-            &values,
+            values,
         )?;
         cx.push_device(device);
     }
@@ -1356,8 +1361,6 @@ fn claim_pool_slot(
     pool: &espforge_schema::PoolBus,
     element: &espforge_schema::Element,
     values: &ValidatedAttrs<'_>,
-    endpoint: Option<String>,
-    async_endpoint: Option<String>,
 ) -> Result<ResourceBinding, Reported> {
     // Copy what the slot needs out of the resource before `cx` is borrowed
     // mutably to claim the pin and the slot.
@@ -1415,14 +1418,7 @@ fn claim_pool_slot(
     }
 
     Ok(ResourceBinding::pool(
-        bus,
-        class,
-        &pool.slot,
-        number,
-        pin,
-        params,
-        endpoint,
-        async_endpoint,
+        bus, class, &pool.slot, number, pin, params,
     ))
 }
 
@@ -1574,52 +1570,6 @@ fn hex_value(text: &str) -> Option<u8> {
     u8::from_str_radix(digits, 16).ok()
 }
 
-/// A concrete Rust type from the schema (an endpoint).
-/// An optional concrete Rust type from the schema (an endpoint).
-///
-/// The text is kept as written: the schema validated it as a Rust type at
-/// load, and the IR carries type text, not a `syn` node.
-fn optional_type(
-    cx: &mut LowerCx<'_>,
-    node: &ParsedNode<'_>,
-    tag: &str,
-    id: &Ident,
-    what: &str,
-    text: Option<&str>,
-) -> Result<Option<String>, Reported> {
-    match text {
-        Some(text) => {
-            if let Err(error) = RustType::parse(text) {
-                return Err(invalid_recipe(cx, node, tag, id, what, &error.to_string()));
-            }
-            Ok(Some(text.to_string()))
-        }
-        None => Ok(None),
-    }
-}
-
-/// The located diagnostic for a recipe the schema accepted but could not be
-/// expressed as Rust. The schema validates these, so this is a safety net, not
-/// a user-facing path.
-fn invalid_recipe(
-    cx: &mut LowerCx<'_>,
-    node: &ParsedNode<'_>,
-    tag: &str,
-    id: &Ident,
-    what: &str,
-    message: &str,
-) -> Reported {
-    cx.report(
-        codes::DEVICE_INVALID,
-        node_span(node),
-        format!("invalid {tag} recipe"),
-        format!(
-            "<{tag} id=\"{}\">: {what} is not Rust syntax: {message}",
-            id.raw
-        ),
-    )
-}
-
 /// A chip select is an output line. A `cs="$input_gpio"` would drive a pin
 /// declared as an input, so refuse it before the claim.
 fn check_cs_direction(
@@ -1628,7 +1578,7 @@ fn check_cs_direction(
     tag: &str,
     id: &Ident,
     attr: &str,
-    gpio: &espforge_ir::model::GpioDecl,
+    gpio: &crate::graph::GpioDecl,
 ) -> Result<(), Reported> {
     if let Some(found) = gpio.direction.filter(|found| *found != Direction::Output) {
         return Err(wrong_direction(

@@ -2,9 +2,8 @@
 //!
 //! A driver manifest names its full dependency set; a bundled manifest falls
 //! back to the recipe's crate list. Which half of a per-mode crate the project
-//! needs is the board's decision, so it is applied here. Two drivers naming one
-//! package from different sources are refused, with both manifest paths,
-//! rather than letting Cargo silently pick one.
+//! needs is the board's decision, so it is applied here. Lowering already
+//! refuses two sources for one package, so a mismatch here is an internal bug.
 
 use std::collections::BTreeMap;
 
@@ -21,11 +20,12 @@ pub struct MergedDependencies {
     pub origins: BTreeMap<String, (String, Option<String>)>,
 }
 
-/// Merge the plan's driver dependencies.
+/// Merge the plan's driver dependencies into the Cargo table.
 ///
 /// The order is the board's: a golden diff stays readable, and the first
 /// driver to name a package is the one whose manifest a relative path comes
-/// from.
+/// from. A source conflict is refused by lowering, so one reaching here is an
+/// internal bug.
 pub fn merge(plan: &EmitPlan) -> Result<MergedDependencies, String> {
     let mut merged = MergedDependencies::default();
     for (tag, driver) in plan.drivers_in_order() {
@@ -48,61 +48,69 @@ pub fn merge(plan: &EmitPlan) -> Result<MergedDependencies, String> {
                 }
             }
         }
-        // Which half of a per-mode crate this project needs is the board's
-        // decision, not the manifest's: the same driver resolves async on an
-        // embassy project.
-        for dependency in &mut dependencies {
-            dependency.use_mode(driver.asynchronous);
-        }
-        let manifest = driver
-            .manifest
-            .clone()
-            .unwrap_or_else(|| format!("bundled <{tag}>"));
-        for dependency in dependencies {
-            match merged
-                .lines
-                .iter_mut()
-                .find(|known| known.package == dependency.package)
-            {
-                None => {
-                    merged.origins.insert(
-                        dependency.package.clone(),
-                        (tag.to_string(), driver.manifest.clone()),
-                    );
-                    merged.lines.push(dependency);
-                }
-                Some(existing) => {
-                    let first = merged
-                        .origins
-                        .get(&dependency.package)
-                        .map(|(tag, _)| tag.as_str())
-                        .unwrap_or("?");
-                    if !existing.same_source(&dependency) {
-                        return Err(conflict(first, &manifest, existing, &dependency));
-                    }
-                    // A compatible second sighting only widens the line: the
-                    // stricter requirement, every feature, and default
-                    // features while both want them.
-                    existing.absorb(&dependency);
-                }
-            }
-        }
+        merge_one(
+            &mut merged,
+            tag,
+            &driver.manifest,
+            driver.asynchronous,
+            dependencies,
+        )?;
+    }
+    for peripheral in plan.peripheral_dependencies() {
+        merge_one(
+            &mut merged,
+            &peripheral.tag,
+            &peripheral.manifest,
+            peripheral.asynchronous,
+            peripheral.dependencies.clone(),
+        )?;
     }
     Ok(merged)
 }
 
-/// The message two disagreeing sightings produce.
-fn conflict(first: &str, manifest: &str, kept: &Dependency, wanted: &Dependency) -> String {
-    let mut detail = String::new();
-    if let (Some(kept), Some(wanted)) = (&kept.version, &wanted.version) {
-        detail = format!("\n   '{first}' requires `{kept}`, '{manifest}' requires `{wanted}`");
+/// Merge one manifest's dependencies into the table, applying the board's
+/// driver mode to each crate's per-mode features.
+fn merge_one(
+    merged: &mut MergedDependencies,
+    tag: &str,
+    manifest: &Option<String>,
+    asynchronous: bool,
+    mut dependencies: Vec<Dependency>,
+) -> Result<(), String> {
+    // Which half of a per-mode crate this project needs is the board's
+    // decision, not the manifest's: the same driver resolves async on an
+    // embassy project.
+    for dependency in &mut dependencies {
+        dependency.use_mode(asynchronous);
     }
-    format!(
-        "DRIVER_DEPENDENCY_CONFLICT: `{}` is named by '{first}' and '{manifest}' with \
-         different sources{detail}\n   fix: use one source, narrow a requirement, or rename \
-         one crate",
-        wanted.package
-    )
+    for dependency in dependencies {
+        match merged
+            .lines
+            .iter_mut()
+            .find(|known| known.package == dependency.package)
+        {
+            None => {
+                merged.origins.insert(
+                    dependency.package.clone(),
+                    (tag.to_string(), manifest.clone()),
+                );
+                merged.lines.push(dependency);
+            }
+            Some(existing) => {
+                if !existing.same_source(&dependency) {
+                    return Err(format!(
+                        "dependencies for `{}` disagree after lowering",
+                        dependency.package
+                    ));
+                }
+                // A compatible second sighting only widens the line: the
+                // stricter requirement, every feature, and default features
+                // while both want them.
+                existing.absorb(&dependency);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -167,9 +175,10 @@ mod tests {
         );
     }
 
-    /// Two sources for one package stop the build and name both manifests.
+    /// A source conflict cannot come from lowering, so it is an internal bug,
+    /// not a user-facing diagnostic.
     #[test]
-    fn two_sources_for_one_package_are_refused() {
+    fn two_sources_for_one_package_are_an_internal_error() {
         let mut plan = plan_with("one", vec![exclusive("probe")], false);
         let mut other = driver_plan("test::Other", "test::Other::new");
         other.tag = "two".into();
@@ -179,7 +188,7 @@ mod tests {
         other.dependencies = vec![second];
         plan.insert_driver("two".into(), other);
         let message = merge(&plan).unwrap_err();
-        assert!(message.contains("DRIVER_DEPENDENCY_CONFLICT"), "{message}");
-        assert!(message.contains("/work/two.kdl"), "{message}");
+        assert!(!message.contains("DRIVER_DEPENDENCY_CONFLICT"), "{message}");
+        assert!(message.contains("disagree after lowering"), "{message}");
     }
 }

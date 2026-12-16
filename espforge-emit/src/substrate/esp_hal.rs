@@ -10,7 +10,7 @@
 //! this file; it does not edit `rust.rs` or `device.rs`. The trait is not
 //! written yet: see `research/22-substrate-seam.md` for the trigger.
 
-use espforge_ir::Runtime;
+use espforge_schema::Runtime;
 use proc_macro2::{Ident, TokenStream};
 
 /// The HAL a generated project boots on.

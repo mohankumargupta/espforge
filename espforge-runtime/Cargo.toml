@@ -133,6 +133,21 @@ ntp = ["wifi", "dep:sntpc"]
 # needs an implementation of the critical-section API to link.
 critical-section = { version = "1.2", features = ["std"] }
 
+# Host simulation tests exercise the target-free network code with the same
+# dependencies the ESP target enables through features. They are not compiled
+# into ESP builds, where every feature gate below stays unchanged.
+[target.'cfg(not(any(target_arch = "riscv32", target_arch = "xtensa")))'.dependencies]
+embassy-time = { version = "0.5", features = ["generic-queue-64"] }
+embassy-sync = "0.7"
+embedded-hal-async = "1.0"
+embassy-net = { version = "0.9", features = ["tcp", "udp", "dhcpv4", "dns", "medium-ethernet"] }
+edge-http = { version = "0.8", default-features = false, features = ["io"] }
+edge-ws = { version = "0.8", default-features = false, features = ["io"] }
+embedded-io-async = { version = "0.7", default-features = false }
+edge-nal = { version = "0.7", default-features = false }
+edge-nal-embassy = { version = "0.9", default-features = false, features = ["tcp", "dns", "proto-ipv4", "medium-ethernet"] }
+rand_core = { version = "0.6", default-features = false }
+
 # esp-hal only builds for esp targets, so keep it invisible to host builds.
 # The generated project supplies the chip feature.
 [target.'cfg(any(target_arch = "riscv32", target_arch = "xtensa"))'.dependencies]

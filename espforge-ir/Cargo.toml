@@ -9,11 +9,6 @@ categories.workspace = true
 repository.workspace = true
 
 [dependencies]
-# The IR is data plus diagnostics. It names no parser, no emitter and no
-# template crate: `espforge-elements` lowers into it, `espforge-emit` reads it
-# out, and neither direction is visible from here.
-espforge-diagnostics = { workspace = true }
-esp-metadata-generated = { workspace = true }
 
 [lints]
 workspace = true

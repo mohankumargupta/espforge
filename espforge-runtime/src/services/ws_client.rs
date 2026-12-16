@@ -127,6 +127,12 @@ impl<S: Read + Write> WsSession<S> {
         }
     }
 
+    /// Open a session over an already-connected byte stream. The handshake
+    /// is skipped; the stream is expected to be past its upgrade response.
+    pub fn over_stream(socket: S, tx_buffer_size: usize) -> Self {
+        Self::new(socket, EspRng::new(), tx_buffer_size)
+    }
+
     /// Send an unfragmented UTF-8 text frame.
     pub async fn send_text(&mut self, text: &str) -> Result<(), WsError> {
         self.send_frame(FrameType::Text(false), text.as_bytes())

@@ -10,12 +10,14 @@ use espf::diag::node_span;
 use espforge_diagnostics::codes;
 use linkme::distributed_slice;
 
+use crate::dynamic_attrs;
 use crate::element::{Element, LowerCx, Reported, Section};
-use crate::generated::uart::{Attrs, Parity as SchemaParity, StopBits as SchemaStopBits};
+use crate::graph::Resource;
+use crate::graph::{Owner, OwnerKind, PinUse};
 use crate::registry::ELEMENTS;
 use crate::wording::attribute_problem;
-use espforge_ir::model::{Framing, Owner, OwnerKind, Parity, Pin, PinUse, StopBits};
-use espforge_ir::resource::Resource;
+use espforge_ir::model::Pin;
+use espforge_schema::{Framing, Parity, StopBits};
 
 /// The `<uart>` element.
 pub struct Uart;
@@ -34,7 +36,7 @@ impl Element for Uart {
         definition: &'s espforge_schema::Element,
         cx: &mut LowerCx<'s>,
     ) -> Result<(), Reported> {
-        let attrs = Attrs::from_node(node).map_err(|issue| {
+        let attrs = dynamic_attrs::coerce(definition, node).map_err(|issue| {
             attribute_problem(
                 cx,
                 node,
@@ -47,10 +49,10 @@ impl Element for Uart {
         let id = cx.checked_ident(node, Section::Peripherals)?;
         let span = node_span(node);
 
-        let peripheral = match attrs.uart {
+        let peripheral = match attrs.text("uart") {
             // Explicit physical peripheral; the id is just a reference name.
             Some(raw) => {
-                let upper = raw.value.trim().to_ascii_uppercase();
+                let upper = raw.trim().to_ascii_uppercase();
                 if !matches!(upper.as_str(), "UART0" | "UART1" | "UART2" | "UART3") {
                     return Err(cx.report(
                         codes::UART_INVALID_PERIPHERAL,
@@ -58,7 +60,7 @@ impl Element for Uart {
                         "invalid uart peripheral",
                         format!(
                             "<uart id=\"{}\"> uart=\"{}\" must be UART0, UART1, UART2 or UART3",
-                            id.raw, raw.value
+                            id.raw, raw
                         ),
                     ));
                 }
@@ -93,7 +95,7 @@ impl Element for Uart {
                 ),
             ));
         };
-        let available = espforge_ir::chips::uart_instances(cx.chip());
+        let available = espforge_schema::chips::uart_instances(cx.chip());
         if instance >= available {
             return Err(cx.report(
                 codes::UART_INVALID_PERIPHERAL,
@@ -109,7 +111,10 @@ impl Element for Uart {
             ));
         }
 
-        if attrs.baud_rate.value == 0 {
+        let Some(baud_rate) = attrs.number("baud_rate") else {
+            return Err(cx.internal(span, "`<uart>` baud_rate was not coerced"));
+        };
+        if baud_rate == 0 {
             return Err(cx.report(
                 codes::UART_INVALID_BAUD,
                 span,
@@ -124,26 +129,34 @@ impl Element for Uart {
         let owner = Owner::new(OwnerKind::Uart, id.clone());
         cx.claim_peripheral(peripheral.clone(), owner.clone(), span.clone())?;
 
-        let tx = claim_bus_pin(cx, attrs.tx.value, owner.clone(), span.clone())?;
-        let rx = claim_bus_pin(cx, attrs.rx.value, owner, span)?;
+        let Some(tx_pin) = attrs.byte("tx") else {
+            return Err(cx.internal(span.clone(), "`<uart>` tx was not coerced"));
+        };
+        let Some(rx_pin) = attrs.byte("rx") else {
+            return Err(cx.internal(span, "`<uart>` rx was not coerced"));
+        };
+        let tx = claim_bus_pin(cx, tx_pin, owner.clone(), span.clone())?;
+        let rx = claim_bus_pin(cx, rx_pin, owner, span.clone())?;
+
+        let parity = match attrs.text("parity") {
+            Some("none") => Parity::None,
+            Some("even") => Parity::Even,
+            Some("odd") => Parity::Odd,
+            _ => return Err(cx.internal(span, "`<uart>` parity was not coerced")),
+        };
+        let stop_bits = match attrs.text("stop_bits") {
+            Some("1") => StopBits::One,
+            Some("2") => StopBits::Two,
+            _ => return Err(cx.internal(span, "`<uart>` stop_bits was not coerced")),
+        };
 
         cx.add_bus(Resource::uart(
             id,
             peripheral,
             tx,
             rx,
-            attrs.baud_rate.value,
-            Framing {
-                parity: match attrs.parity.value {
-                    SchemaParity::None => Parity::None,
-                    SchemaParity::Even => Parity::Even,
-                    SchemaParity::Odd => Parity::Odd,
-                },
-                stop_bits: match attrs.stop_bits.value {
-                    SchemaStopBits::N1 => StopBits::One,
-                    SchemaStopBits::N2 => StopBits::Two,
-                },
-            },
+            baud_rate,
+            Framing { parity, stop_bits },
         ));
         Ok(())
     }
@@ -154,7 +167,7 @@ fn claim_bus_pin(
     pin: u8,
     owner: Owner,
     span: std::ops::Range<usize>,
-) -> Result<espforge_ir::model::ClaimedPin, Reported> {
+) -> Result<crate::graph::ClaimedPin, Reported> {
     cx.claim_pin(Pin(pin), owner, span, PinUse::Unspecified)
         .map_err(|refusal| refusal.report(cx))
 }

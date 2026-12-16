@@ -1,9 +1,0 @@
-[wokwi]
-version = 1
-gdbServerPort = 3333
-elf = "target/xtensa-esp32s3-none-elf/debug/i2c_scanner"
-firmware = "target/xtensa-esp32s3-none-elf/debug/i2c_scanner"
-
-[[chip]]
-name = 'i2cscanner'
-binary = 'chip.wasm'

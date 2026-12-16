@@ -339,52 +339,6 @@ element "button" section="devices" {
     see_also "peripherals/gpio"
 }
 
-element "rmt_tx" section="devices" {
-    summary "Raw RMT transmit channel"
-    description "Moves a caller-supplied pulse-code sequence out of one RMT channel. It is not a driver: the app supplies the codes."
-    attr "id" kind="ident" required=#true
-    attr "bus" kind="ref" to="rmt" required=#true {
-        help "The <rmt> block the channel is allocated from."
-    }
-    attr "pin" kind="pin" required=#true
-    attr "channel" kind="u32" {
-        help "0-based channel number; auto-allocated when omitted."
-    }
-    attr "clk_divider" kind="u32" default="1" {
-        help "1..=255."
-    }
-    attr "idle_level" kind="choice" default="low" {
-        choices "low" "high"
-    }
-    attr "carrier_hz" kind="u32" {
-        help "Carrier modulation frequency in Hz, e.g. 38000 for IR."
-    }
-    attr "duty" kind="u32" default="50" {
-        help "Carrier duty cycle, percent."
-    }
-    example "esp32c3, blocking" "# espforge\n  <project name=\"ir_tx\" />\n  <chip type=\"esp32c3\" />\n  <runtime type=\"blocking\" />\n# peripherals\n  <rmt id=\"rmt0\" />\n# devices\n  <rmt_tx id=\"ir_tx\" bus=\"$rmt0\" pin=\"4\" />\n# services\n"
-    example "38kHz carrier" "# espforge\n  <project name=\"ir_tx\" />\n  <chip type=\"esp32c3\" />\n  <runtime type=\"blocking\" />\n# peripherals\n  <rmt id=\"rmt0\" />\n# devices\n  <rmt_tx id=\"ir_tx\" bus=\"$rmt0\" pin=\"4\" carrier_hz=\"38000\" />\n# services\n"
-    see_also "peripherals/rmt"
-}
-
-element "rmt_rx" section="devices" {
-    summary "Raw RMT receive channel"
-    description "Captures a pulse-code sequence into a caller-supplied buffer. Decoding a protocol is application code."
-    attr "id" kind="ident" required=#true
-    attr "bus" kind="ref" to="rmt" required=#true {
-        help "The <rmt> block the channel is allocated from."
-    }
-    attr "pin" kind="pin" required=#true
-    attr "channel" kind="u32" {
-        help "0-based channel number; auto-allocated when omitted."
-    }
-    attr "clk_divider" kind="u32" default="1" {
-        help "1..=255."
-    }
-    example "esp32c3, blocking" "# espforge\n  <project name=\"ir_rx\" />\n  <chip type=\"esp32c3\" />\n  <runtime type=\"blocking\" />\n# peripherals\n  <rmt id=\"rmt0\" />\n# devices\n  <rmt_rx id=\"ir_rx\" bus=\"$rmt0\" pin=\"5\" />\n# services\n"
-    see_also "peripherals/rmt"
-}
-
 element "wifi_station" section="services" {
     summary "Connect to an existing Wi-Fi network"
     description "Associates with an access point and brings up DHCP over the referenced <wifi> radio. The network stack is what network services (HTTP, NTP) connect through."
@@ -450,6 +404,51 @@ options {
     // Computed from `<ota />` in `# espforge`; users may not set it.
     option "ota" display_name="Enable OTA partition layout and updater." derived=#true {
         help "Derived from <ota /> in # espforge."
+    }
+
+    // Project-level platform settings. Each is resolved from `# espforge`
+    // elements and CLI overrides, never from `<options>` or `--option`.
+    option "runtime" kind="choice" default="blocking" derived=#true {
+        choices "blocking" "embassy"
+        help "Derived from <runtime type=\"..\" /> in # espforge."
+    }
+
+    option "console" kind="choice" default="uart" derived=#true {
+        choices "uart" "jtag-serial"
+        help "Derived from <console type=\"..\" /> in # espforge."
+    }
+
+    option "ota_flash_size" kind="choice" default="4MB" derived=#true {
+        choices "2MB" "4MB" "8MB" "16MB"
+        help "Derived from <ota flash_size=\"..\" /> in # espforge."
+    }
+
+    option "ota_rollback" default=#true derived=#true {
+        help "Derived from <ota rollback=\"..\" /> in # espforge."
+    }
+
+    option "logger" derived=#true {
+        help "Derived from <logger /> in # espforge."
+    }
+
+    option "logger_level" kind="choice" default="info" derived=#true {
+        choices "none" "error" "warn" "info" "debug" "trace"
+        help "Derived from <logger level=\"..\" /> in # espforge."
+    }
+
+    option "logger_drivers" kind="choice" default="inherit" derived=#true {
+        choices "inherit" "none" "error" "warn" "info" "debug" "trace"
+        help "Derived from <logger drivers=\"..\" /> in # espforge."
+    }
+
+    option "logger_network" kind="choice" default="inherit" derived=#true {
+        choices "inherit" "none" "error" "warn" "info" "debug" "trace"
+        help "Derived from <logger network=\"..\" /> in # espforge."
+    }
+
+    option "logger_hal" kind="choice" default="warn" derived=#true {
+        choices "inherit" "none" "error" "warn" "info" "debug" "trace"
+        help "Derived from <logger hal=\"..\" /> in # espforge."
     }
 
     option "probe-rs" display_name="Use probe-rs to flash and monitor instead of espflash." {

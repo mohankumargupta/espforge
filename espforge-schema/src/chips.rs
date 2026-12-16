@@ -2,10 +2,9 @@
 //!
 //! The facts espforge decides itself live as data rather than as a Rust table:
 //! the pin table, the Wokwi board, the description, the RMT channel map, the
-//! LEDC numbers and the PCNT unit count. `espforge-elements` projects a
-//! [`ChipMeta`] onto its `ChipDef` and keeps the questions
+//! LEDC numbers and the PCNT unit count. The questions
 //! `esp-metadata-generated` can answer itself (instance counts, block
-//! presence), so a new part is one block here.
+//! presence) are answered here too, so a new part is one block.
 //!
 //! ```kdl
 //! format_version 2
@@ -20,15 +19,107 @@
 //!
 //! An absent `ledc`, `rmt` or `pcnt` block is a deliberate "no verified table
 //! yet", not an omission: a guessed number compiles and fails on hardware.
-//! `espforge-elements`' `the_tables_agree_with_esp_metadata` is what keeps the
-//! numbers honest, by comparing every block with `esp-metadata-generated`.
+//! `the_tables_agree_with_esp_metadata` is what keeps the numbers honest, by
+//! comparing every block with `esp-metadata-generated`.
 
 use std::sync::LazyLock;
 
-use espforge_ir::chips::{ChipDef, ChipMeta, ChipPins, ChipRmt, LedcCaps};
 use kdl::{KdlDocument, KdlNode};
 
 use super::children;
+
+/// Chips `esp-metadata-generated` knows about that espforge has no template
+/// or Wokwi board for yet. Remove an entry once it is supported.
+pub const NOT_YET_SUPPORTED: [&str; 1] = ["esp32p4"];
+
+/// The chip slot tables a catalogue `slot` may name.
+pub const SLOT_TABLES: &[&str] = &[
+    "ledc_timers",
+    "ledc_channels",
+    "pcnt_units",
+    "rmt_tx_channels",
+    "rmt_rx_channels",
+];
+
+/// One chip's pin facts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinCaps {
+    /// How many pins the chip has: valid pin numbers are `0 .. pins`.
+    pub pins: u8,
+    /// Pins with no output driver: usable as inputs only.
+    pub input_only: Vec<u8>,
+    /// Pins wired to the SPI flash or PSRAM bus. Never usable by application
+    /// code: driving one corrupts the bus the CPU executes from.
+    pub flash: Vec<u8>,
+    /// Pins whose level at reset selects a boot mode. Usable, but a warning,
+    /// because an external driver can change how the chip boots.
+    pub strapping: Vec<u8>,
+}
+
+/// The RMT channels a chip exposes, and the clock their pulse lengths are
+/// counted against.
+///
+/// `tx_channels` and `rx_channels` are the **channel numbers** `esp-hal`
+/// exposes, not indices into a per-direction pool. On `esp32` and `esp32s2`
+/// the same numbers appear in both lists because every channel can do either
+/// direction; on the others the two lists are disjoint. A caller must claim
+/// the number itself, never `(number, direction)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RmtCaps {
+    pub tx_channels: Vec<u8>,
+    pub rx_channels: Vec<u8>,
+    /// The RMT source clock in MHz: 80 on every supported chip but `esp32h2`.
+    pub base_mhz: u32,
+}
+
+/// The LEDC (PWM) blocks a chip exposes.
+///
+/// Every supported chip has four low-speed timers; the channel count and the
+/// widest duty resolution are what differ. `max_duty_bits` is the hardware
+/// ceiling, not the range the catalogue offers (`5bit`..`14bit`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedcCaps {
+    pub timers: u8,
+    pub channels: u8,
+    pub max_duty_bits: u8,
+}
+
+/// Everything espforge decides itself about one chip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChipDef {
+    /// Chip id as ESPF spells it (`esp32c3`).
+    pub name: String,
+    /// One line for prompts and `doctor`.
+    pub description: String,
+    /// The pin table, consulted when a pin is claimed.
+    pub pins: PinCaps,
+    /// The Wokwi board id whose pinout matches this chip.
+    pub wokwi_board: String,
+    /// The verifiable RMT channels, or `None` where the map is unverified.
+    pub rmt: Option<RmtCaps>,
+    /// The LEDC table, or `None` where the chip has no block or no verified
+    /// numbers.
+    pub ledc: Option<LedcCaps>,
+    /// The PCNT units, or `None` where the count is unverified or absent.
+    pub pcnt_units: Option<u8>,
+}
+
+impl ChipDef {
+    /// The `esp-metadata-generated` entry this definition describes.
+    pub fn metadata(&self) -> Option<esp_metadata_generated::Chip> {
+        chip_config(&self.name)
+    }
+
+    /// Whether the chip uses the Tensilica Xtensa ISA.
+    pub fn is_xtensa(&self) -> bool {
+        self.metadata().is_some_and(|chip| chip.is_xtensa())
+    }
+
+    /// The Rust target triple `esp-metadata-generated` assigns the chip.
+    pub fn target(&self) -> Option<&'static str> {
+        self.metadata().map(|chip| chip.target())
+    }
+}
 
 /// The chip catalogue, embedded at compile time.
 pub const CHIPS_KDL: &str = include_str!("chips.kdl");
@@ -40,8 +131,8 @@ pub const CHIPS_KDL: &str = include_str!("chips.kdl");
 /// user, and the workspace tests load it too. A debug build says so loudly; a
 /// release build keeps going with an empty catalogue instead of aborting a
 /// command that could still report a plain user error.
-pub fn all() -> &'static [ChipMeta] {
-    static CHIPS: LazyLock<Vec<ChipMeta>> = LazyLock::new(|| match load(CHIPS_KDL) {
+pub fn all() -> &'static [ChipDef] {
+    static CHIPS: LazyLock<Vec<ChipDef>> = LazyLock::new(|| match load(CHIPS_KDL) {
         Ok(chips) => chips,
         Err(errors) => {
             debug_assert!(false, "chips.kdl does not load: {}", errors.join("; "));
@@ -52,7 +143,7 @@ pub fn all() -> &'static [ChipMeta] {
 }
 
 /// The catalogue entry for `name`, if the catalogue declares it.
-pub fn get(name: &str) -> Option<&'static ChipMeta> {
+pub fn get(name: &str) -> Option<&'static ChipDef> {
     all().iter().find(|chip| chip.name == name)
 }
 
@@ -60,7 +151,7 @@ pub fn get(name: &str) -> Option<&'static ChipMeta> {
 ///
 /// The bundled [`CHIPS_KDL`] is parsed by [`all`]; this is the same parse, for
 /// the build script that refuses a broken catalogue and for tests.
-pub fn load(src: &str) -> Result<Vec<ChipMeta>, Vec<String>> {
+pub fn load(src: &str) -> Result<Vec<ChipDef>, Vec<String>> {
     let doc = match KdlDocument::parse_v2(src) {
         Ok(doc) => doc,
         Err(error) => {
@@ -82,7 +173,7 @@ pub fn load(src: &str) -> Result<Vec<ChipMeta>, Vec<String>> {
         }
     };
 
-    let mut chips: Vec<ChipMeta> = Vec::new();
+    let mut chips: Vec<ChipDef> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     for node in doc.nodes() {
         match node.name().value() {
@@ -115,7 +206,7 @@ pub fn load(src: &str) -> Result<Vec<ChipMeta>, Vec<String>> {
 }
 
 /// Parse one `chip` block.
-fn parse_chip(node: &KdlNode) -> Result<ChipMeta, Vec<String>> {
+fn parse_chip(node: &KdlNode) -> Result<ChipDef, Vec<String>> {
     let mut errors: Vec<String> = Vec::new();
     let Some(name) = positional_string(node).map(str::to_string) else {
         return Err(vec!["a `chip` block has no name".to_string()]);
@@ -159,25 +250,25 @@ fn parse_chip(node: &KdlNode) -> Result<ChipMeta, Vec<String>> {
     if !errors.is_empty() {
         return Err(errors);
     }
-    Ok(ChipMeta {
+    Ok(ChipDef {
         name,
         description,
         wokwi_board,
         pins,
-        ledc,
         rmt,
+        ledc,
         pcnt_units,
     })
 }
 
-fn parse_pins(node: &KdlNode, chip: &str, errors: &mut Vec<String>) -> Option<ChipPins> {
+fn parse_pins(node: &KdlNode, chip: &str, errors: &mut Vec<String>) -> Option<PinCaps> {
     reject_unknown_props(
         node,
         &["total", "input_only", "flash", "strapping"],
         chip,
         errors,
     );
-    Some(ChipPins {
+    Some(PinCaps {
         pins: byte_prop(node, "total", chip, errors)?,
         input_only: pin_list(node, "input_only", chip, errors),
         flash: pin_list(node, "flash", chip, errors),
@@ -194,10 +285,10 @@ fn parse_ledc(node: &KdlNode, chip: &str, errors: &mut Vec<String>) -> Option<Le
     })
 }
 
-fn parse_rmt(node: &KdlNode, chip: &str, errors: &mut Vec<String>) -> Option<ChipRmt> {
+fn parse_rmt(node: &KdlNode, chip: &str, errors: &mut Vec<String>) -> Option<RmtCaps> {
     reject_unknown_props(node, &["tx", "rx", "base_mhz"], chip, errors);
     let base_mhz = unsigned_prop(node, "base_mhz", chip, errors)?;
-    Some(ChipRmt {
+    Some(RmtCaps {
         tx_channels: pin_list(node, "tx", chip, errors),
         rx_channels: pin_list(node, "rx", chip, errors),
         base_mhz,
@@ -324,25 +415,23 @@ fn prop_integer(node: &KdlNode, key: &str) -> Option<i128> {
 
 /// Every chip espforge has a definition for.
 pub fn defs() -> &'static [ChipDef] {
-    static DEFS: LazyLock<Vec<ChipDef>> =
-        LazyLock::new(|| all().iter().map(espforge_ir::chips::project).collect());
-    &DEFS
+    all()
 }
 
 /// The definition for `chip`, if espforge supports it.
 pub fn def(chip: &str) -> Option<&'static ChipDef> {
-    defs().iter().find(|def| def.name == chip)
+    get(chip)
 }
 
 /// The pin table for `chip`, if espforge has one.
-pub fn caps(chip: &str) -> Option<&'static espforge_ir::chips::PinCaps> {
+pub fn caps(chip: &str) -> Option<&'static PinCaps> {
     def(chip).map(|def| &def.pins)
 }
 
 /// A one-line summary of a chip, for prompts; `None` for a chip espforge has
 /// no blurb for yet.
 pub fn description(name: &str) -> Option<&'static str> {
-    def(name).map(|def| def.description)
+    def(name).map(|def| def.description.as_str())
 }
 
 /// The LEDC table for `chip`, or `None` when espforge has no verified numbers.
@@ -352,7 +441,7 @@ pub fn description(name: &str) -> Option<&'static str> {
 /// count compiles and fails on hardware. `esp32s31` is the one deliberate
 /// `None` today.
 pub fn ledc_caps(chip: &str) -> Option<LedcCaps> {
-    if !espforge_ir::chips::has_ledc(chip) {
+    if !has_ledc(chip) {
         return None;
     }
     def(chip).and_then(|def| def.ledc)
@@ -378,8 +467,36 @@ fn pcnt_units(chip: &str) -> Option<u8> {
 /// chip's table. `esp32c5`, `esp32s31` and `esp32p4` advertise RMT in
 /// `esp-metadata` but lose it until their channel map is verified — a wrong
 /// table compiles and fails on hardware.
-pub fn rmt_caps(chip: &str) -> Option<espforge_ir::chips::RmtCaps> {
-    def(chip).and_then(|def| def.rmt)
+pub fn rmt_caps(chip: &str) -> Option<RmtCaps> {
+    def(chip).and_then(|def| def.rmt.clone())
+}
+
+/// The carrier high/low ticks `esp-hal` wants, or `None` when the request
+/// cannot be represented.
+///
+/// `source_khz` is the block's source clock and `clk_divider` the channel
+/// divider; the carrier period is counted in divided-clock ticks. Both phases
+/// must be at least one tick and fit the 15-bit `u16` field.
+pub fn carrier_ticks(
+    source_khz: u32,
+    clk_divider: u8,
+    carrier_hz: u32,
+    duty: u8,
+) -> Option<(u16, u16)> {
+    if carrier_hz == 0 || !(1..=100).contains(&duty) || clk_divider == 0 {
+        return None;
+    }
+    let source_hz = source_khz.checked_mul(1_000)? / u32::from(clk_divider);
+    let period = source_hz / carrier_hz;
+    if period == 0 {
+        return None;
+    }
+    let high = period * u32::from(duty) / 100;
+    let low = period - high;
+    if high == 0 || low == 0 || high > u32::from(u16::MAX) || low > u32::from(u16::MAX) {
+        return None;
+    }
+    Some((high as u16, low as u16))
 }
 
 /// The slot numbers `table` names on `chip`, or `None` when the chip's numbers
@@ -393,24 +510,138 @@ pub fn slot_table(chip: &str, table: &str) -> Option<Vec<u8>> {
         "ledc_timers" => Some((0..ledc_caps(chip)?.timers).collect()),
         "ledc_channels" => Some((0..ledc_caps(chip)?.channels).collect()),
         "pcnt_units" => Some((0..pcnt_units(chip)?).collect()),
+        "rmt_tx_channels" => Some(rmt_caps(chip)?.tx_channels),
+        "rmt_rx_channels" => Some(rmt_caps(chip)?.rx_channels),
         _ => None,
     }
 }
 
-/// The metadata entry for a chip name, for the comparison tests.
-#[cfg(test)]
-fn chip_config(name: &str) -> Option<esp_metadata_generated::Chip> {
+/// The metadata entry for a chip name, if the catalog knows it.
+pub(crate) fn chip_config(name: &str) -> Option<esp_metadata_generated::Chip> {
     esp_metadata_generated::Chip::iter().find(|c| c.name() == name)
+}
+
+/// Every chip `esp-metadata-generated` knows, by name.
+pub fn supported_chips() -> Vec<&'static str> {
+    esp_metadata_generated::Chip::iter()
+        .map(|c| c.name())
+        .collect()
+}
+
+/// The chips to offer in prompts: everything known except
+/// [`NOT_YET_SUPPORTED`].
+pub fn offered_chips() -> Vec<&'static str> {
+    supported_chips()
+        .into_iter()
+        .filter(|c| !NOT_YET_SUPPORTED.contains(c))
+        .collect()
+}
+
+pub fn is_supported_chip(name: &str) -> bool {
+    chip_config(name).is_some()
+}
+
+/// Why `name` cannot be the target of a project, or nothing when it can.
+///
+/// `--chip` and the `new` prompt both ask here, so a chip that
+/// `esp-metadata-generated` knows but espforge has no template or Wokwi board
+/// for ([`NOT_YET_SUPPORTED`]) is refused with that reason instead of being
+/// accepted and discovered much later, by `build`.
+pub fn check_chip(name: &str) -> Result<(), String> {
+    if NOT_YET_SUPPORTED.contains(&name) {
+        return Err(format!(
+            "chip \"{name}\" is known to esp-metadata but not supported by espforge yet (expected one of: {})",
+            offered_chips().join(", ")
+        ));
+    }
+    if !is_supported_chip(name) {
+        return Err(format!(
+            "unknown chip \"{name}\" for --chip (expected one of: {})",
+            supported_chips().join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the chip has the Wi-Fi radio block.
+///
+/// The answer is a symbol in `esp-metadata`'s per-chip data (`soc_has_wifi`),
+/// so a new chip is right without editing this file — which is why `<wifi>`
+/// has no `compatible` chip list. A name the catalog does not know has no
+/// radio rather than panicking: the chip name itself is validated elsewhere.
+pub fn has_wifi(name: &str) -> bool {
+    chip_config(name).is_some_and(|chip| chip.contains("soc_has_wifi"))
+}
+
+/// Whether the chip has an RMT (remote control transceiver) block.
+///
+/// Read from `esp-metadata`'s per-chip data (`soc_has_rmt`), like
+/// [`has_wifi`]: a name the catalog does not know has no RMT rather than
+/// panicking, because the chip name itself is validated elsewhere.
+pub fn has_rmt(name: &str) -> bool {
+    chip_config(name).is_some_and(|chip| chip.contains("soc_has_rmt"))
+}
+
+/// Whether the chip has the LEDC (LED PWM) block.
+///
+/// Read from `esp-metadata`'s `soc_has_ledc` symbol, like [`has_wifi`]: a name
+/// the catalog does not know has no LEDC rather than panicking.
+pub fn has_ledc(name: &str) -> bool {
+    chip_config(name).is_some_and(|chip| chip.contains("soc_has_ledc"))
+}
+
+/// Whether the chip has the named peripheral block (`I2S0`, `DMA_CH0`).
+///
+/// Read from `esp-metadata`'s `soc_has_<name>` symbol, like [`has_wifi`] and
+/// [`has_rmt`]: `<reserve>` uses it to refuse a name no element could build on
+/// this chip instead of letting it reach `generated.rs`. A name the catalog
+/// does not know has no peripheral rather than panicking.
+pub fn has_peripheral(chip: &str, name: &str) -> bool {
+    let symbol = format!("soc_has_{}", name.to_ascii_lowercase());
+    chip_config(chip).is_some_and(|chip| chip.contains(&symbol))
+}
+
+/// How many of `symbols` `esp-metadata` reports for `chip`.
+fn count(chip: &str, symbols: &[&str]) -> usize {
+    chip_config(chip).map_or(0, |c| {
+        symbols.iter().filter(|symbol| c.contains(symbol)).count()
+    })
+}
+
+/// How many I2C controllers the chip has.
+///
+/// Read from `esp-metadata`'s `soc_has_i2c0`/`soc_has_i2c1` symbols rather
+/// than hand-kept, so a new single-controller part is right without editing
+/// this file.
+pub fn i2c_instances(chip: &str) -> usize {
+    count(chip, &["soc_has_i2c0", "soc_has_i2c1"])
+}
+
+/// How many UART ports the chip has.
+///
+/// `soc_has_uart0..=soc_has_uart2`: `esp32s2` and the single-UART entries are
+/// two-port parts, not three.
+pub fn uart_instances(chip: &str) -> usize {
+    count(chip, &["soc_has_uart0", "soc_has_uart1", "soc_has_uart2"])
+}
+
+/// How many general-purpose SPI controllers the chip has, counting from
+/// `SPI2`: `SPI0`/`SPI1` are the flash bus.
+pub fn spi_instances(chip: &str) -> usize {
+    count(chip, &["soc_has_spi2", "soc_has_spi3"])
+}
+
+/// Whether the chip has the built-in USB-Serial-JTAG peripheral.
+///
+/// `usb_serial_jtag_driver_supported` is `esp-metadata`'s answer, so this no
+/// longer hand-keeps a list that missed `esp32c61` and `esp32s31`.
+pub fn has_usb_serial_jtag(chip: &str) -> bool {
+    chip_config(chip).is_some_and(|chip| chip.contains("usb_serial_jtag_driver_supported"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use espforge_ir::chips::{
-        NOT_YET_SUPPORTED, SLOT_TABLES as IR_SLOT_TABLES, check_chip, display_name, has_ledc,
-        has_peripheral, has_rmt, has_usb_serial_jtag, has_wifi, i2c_instances, is_supported_chip,
-        offered_chips, spi_instances, supported_chips, uart_instances,
-    };
 
     /// The bundled catalogue parses: every block a consumer can see, each with
     /// the facts `ChipDef` needs.
@@ -630,14 +861,6 @@ mod tests {
         );
     }
 
-    /// The parser validates `slot table=".."` against its own list; this crate
-    /// implements the tables. A name added to one list and not the other would
-    /// parse into a `None` table, so the lists are asserted equal.
-    #[test]
-    fn the_slot_tables_match_the_schema() {
-        assert_eq!(crate::SLOT_TABLES, IR_SLOT_TABLES);
-    }
-
     /// `esp32h2` counts pulse lengths against a 32MHz crystal, not the 80MHz
     /// APB clock every other RMT-capable chip uses.
     #[test]
@@ -668,7 +891,7 @@ mod tests {
             match rmt_caps(chip) {
                 Some(caps) => {
                     assert!(has_rmt(chip), "{chip} has caps but no RMT");
-                    for channel in caps.tx_channels.iter().chain(caps.rx_channels) {
+                    for channel in caps.tx_channels.iter().chain(caps.rx_channels.iter()) {
                         assert!(*channel < 8, "{chip} names channel {channel}");
                     }
                 }
@@ -709,8 +932,8 @@ mod tests {
                 .pins
                 .input_only
                 .iter()
-                .chain(def.pins.flash)
-                .chain(def.pins.strapping)
+                .chain(def.pins.flash.iter())
+                .chain(def.pins.strapping.iter())
             {
                 assert!(
                     pin < def.pins.pins,
@@ -767,14 +990,14 @@ mod tests {
         let mut problems: Vec<String> = Vec::new();
 
         for def in defs() {
-            let Some(chip) = chip_config(def.name) else {
+            let Some(chip) = chip_config(&def.name) else {
                 problems.push(format!(
                     "{}.metadata: chip not known to esp-metadata",
                     def.name
                 ));
                 continue;
             };
-            let name = def.name;
+            let name = def.name.as_str();
             let total = chip
                 .pins()
                 .iter()
@@ -851,7 +1074,7 @@ mod tests {
     /// never silently missing from [`defs`].
     #[test]
     fn every_metadata_chip_has_a_catalogue_block() {
-        let mut catalogued: Vec<&str> = defs().iter().map(|def| def.name).collect();
+        let mut catalogued: Vec<&str> = defs().iter().map(|def| def.name.as_str()).collect();
         catalogued.sort_unstable();
         let mut known = supported_chips();
         known.sort_unstable();
@@ -867,15 +1090,6 @@ mod tests {
                 assert!(has_peripheral(chip, "PCNT"), "{chip}");
             }
         }
-    }
-
-    /// `doctor` prints these names; a chip id with an unknown shape must not
-    /// lose its suffix.
-    #[test]
-    fn the_display_names_are_the_datasheet_names() {
-        assert_eq!(display_name("esp32"), "ESP32");
-        assert_eq!(display_name("esp32c3"), "ESP32-C3");
-        assert_eq!(display_name("esp32s31"), "ESP32-S31");
     }
 
     #[test]

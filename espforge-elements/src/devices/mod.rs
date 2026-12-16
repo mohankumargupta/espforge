@@ -14,7 +14,6 @@
 
 pub mod pin;
 pub mod recipe;
-pub mod rmt;
 
 use espf::context::ParsedNode;
 use espf::diag::node_span;
@@ -22,7 +21,8 @@ use espforge_diagnostics::codes;
 use std::ops::Range;
 
 use crate::element::{LowerCx, Reported};
-use espforge_ir::model::{Direction, Ident};
+use crate::graph::Ident;
+use espforge_ir::model::Direction;
 
 /// The value span of one attribute on `node`, or the node itself.
 pub(crate) fn span_of(node: &ParsedNode<'_>, attr: &str) -> Range<usize> {
@@ -70,6 +70,7 @@ pub(crate) fn unknown_gpio(
 }
 
 /// A device auxiliary pin on a GPIO declared as the other direction.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn wrong_direction(
     cx: &mut LowerCx<'_>,
     node: &ParsedNode<'_>,

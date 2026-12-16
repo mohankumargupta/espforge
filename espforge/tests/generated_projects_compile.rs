@@ -1,6 +1,6 @@
 //! Check 2 of the slice gate: the project we generate actually compiles.
 //!
-//! Byte-identical goldens prove the emitter reproduces the legacy tree; this
+//! The in-memory harness proves the tree has the expected structure; this
 //! proves the tree is a real crate. It is `#[ignore]`d because it spawns cargo
 //! and needs the generated project's target installed:
 //!
@@ -13,11 +13,10 @@
 //! (via `--runtime-path`, here passed straight to `generate_with`), so the
 //! runtime is compiled by this test too.
 //!
-//! The matrix itself lives in `support/archetypes.rs`, because
-//! `golden_coverage.rs` proves every golden cell is reachable from it. Cells
-//! for a target this machine has not installed are skipped and named, never
-//! silently counted; that is what lets the esp32s3 and esp32c6 shapes stay in
-//! the matrix on a RISC-V-only machine.
+//! The matrix itself lives in `support/archetypes.rs`. Cells for a target this
+//! machine has not installed are skipped and named, never silently counted;
+//! that is what lets the esp32s3 and esp32c6 shapes stay in the matrix on a
+//! RISC-V-only machine.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -145,4 +144,90 @@ fn examples_with_buses_compile() {
         "no archetype case compiled; the matrix is not running"
     );
     eprintln!("compiled {compiled} of {} archetype cases", CASES.len());
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let path = entry.path();
+        let target = to.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
+/// A project using an external `peripheral "<tag>"` package plus a companion
+/// driver crates compiles on the target.
+#[test]
+#[ignore = "spawns cargo; needs the example's target installed"]
+fn external_peripheral_package_compiles() {
+    let root = workspace_root();
+    let runtime = root.join("espforge-runtime");
+    let scratch = tempfile::tempdir().expect("create scratch dir");
+    let project = scratch.path();
+    std::fs::create_dir_all(project.join("drivers")).unwrap();
+    std::fs::copy(
+        root.join("testing/fixtures/peripherals/fx_link.kdl"),
+        project.join("drivers/fx_link.kdl"),
+    )
+    .unwrap();
+    std::fs::copy(
+        root.join("testing/fixtures/drivers/fx_link_sensor.kdl"),
+        project.join("drivers/fx_link_sensor.kdl"),
+    )
+    .unwrap();
+    copy_dir(
+        &root.join("testing/fixtures/fx-link-crate"),
+        &project.join("fx-link-crate"),
+    );
+    // The copied crate lives outside the workspace, so its path to the runtime
+    // must be absolute.
+    let fixture_cargo = project.join("fx-link-crate/Cargo.toml");
+    let text = std::fs::read_to_string(&fixture_cargo)
+        .unwrap()
+        .replace("../../../espforge-runtime", &runtime.display().to_string());
+    std::fs::write(&fixture_cargo, text).unwrap();
+    copy_dir(
+        &root.join("testing/fixtures/local-peripheral/app"),
+        &project.join("app"),
+    );
+    let spec = project.join("project.espf");
+    std::fs::copy(
+        root.join("testing/fixtures/local-peripheral/project.espf"),
+        &spec,
+    )
+    .unwrap();
+
+    let out = project.join("out");
+    let source = resolve_source(Some(&spec), None, Path::new(".")).expect("project source");
+    generate_with(
+        &source,
+        &out,
+        &Overrides::default(),
+        Some(runtime.to_path_buf()),
+    )
+    .unwrap_or_else(|e| panic!("generate external peripheral: {e:?}"));
+
+    let target = build_target(&out);
+    let installed = installed_targets();
+    if !installed.contains(&target) {
+        eprintln!("skipped external peripheral: `{target}` is not installed");
+        return;
+    }
+    let target_dir = root.join("target").join("generated-check");
+    let output = Command::new("cargo")
+        .args(["check", "--quiet"])
+        .current_dir(&out)
+        .env("CARGO_TARGET_DIR", target_dir)
+        .output()
+        .expect("run cargo check");
+    assert!(
+        output.status.success(),
+        "generated external peripheral does not compile:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

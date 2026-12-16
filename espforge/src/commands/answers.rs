@@ -6,7 +6,7 @@
 
 use clap::{Args, ValueEnum};
 use espforge_core::answers::Overrides;
-use espforge_ir::{Console, Runtime};
+use espforge_schema::{Console, Runtime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum RuntimeArg {

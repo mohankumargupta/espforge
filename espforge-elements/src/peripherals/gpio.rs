@@ -8,11 +8,12 @@ use espf::diag::node_span;
 use espforge_diagnostics::codes;
 use linkme::distributed_slice;
 
+use crate::dynamic_attrs;
 use crate::element::{Element, LowerCx, Reported, Section};
-use crate::generated::gpio::{Attrs, Direction as SchemaDirection};
+use crate::graph::GpioDecl;
 use crate::registry::ELEMENTS;
 use crate::wording::attribute_problem;
-use espforge_ir::model::{Direction, GpioDecl};
+use espforge_ir::model::Direction;
 
 /// The `<gpio>` element.
 pub struct Gpio;
@@ -31,7 +32,7 @@ impl Element for Gpio {
         definition: &'s espforge_schema::Element,
         cx: &mut LowerCx<'s>,
     ) -> Result<(), Reported> {
-        let attrs = Attrs::from_node(node).map_err(|issue| {
+        let attrs = dynamic_attrs::coerce(definition, node).map_err(|issue| {
             // A bad `pin` reads as a pin problem, a bad `direction` as a
             // direction problem: the code says which, the words are shared.
             attribute_problem(
@@ -50,14 +51,22 @@ impl Element for Gpio {
             )
         })?;
         let id = cx.checked_ident(node, Section::Peripherals)?;
+        let Some(pin) = attrs.byte("pin") else {
+            return Err(cx.internal(node_span(node), "`<gpio>` pin was not coerced"));
+        };
+        let direction = match attrs.text("direction") {
+            Some("output") => Some(Direction::Output),
+            Some("input") => Some(Direction::Input),
+            Some("bidirectional") => Some(Direction::Bidirectional),
+            Some(_) => {
+                return Err(cx.internal(node_span(node), "`<gpio>` direction was not coerced"));
+            }
+            None => None,
+        };
         cx.add_gpio(GpioDecl {
             id,
-            pin: attrs.pin.value,
-            direction: attrs.direction.map(|direction| match direction.value {
-                SchemaDirection::Output => Direction::Output,
-                SchemaDirection::Input => Direction::Input,
-                SchemaDirection::Bidirectional => Direction::Bidirectional,
-            }),
+            pin,
+            direction,
             span: node_span(node),
         });
         Ok(())

@@ -1,3 +1,7 @@
+// Build scripts emit Cargo directives on stdout; the firmware crate itself
+// never prints. Keep the runtime boundary for `src/` only.
+#![allow(clippy::disallowed_macros)]
+
 //! Record the firmware build time so the NTP era hint is decided when the
 //! firmware is built, not when the project is generated.
 //!

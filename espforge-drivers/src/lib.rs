@@ -10,6 +10,36 @@
 //! workspace work.
 
 #![cfg_attr(not(test), no_std)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::print_stdout,
+        clippy::print_stderr,
+        clippy::exit,
+        clippy::disallowed_types,
+        clippy::disallowed_methods,
+        clippy::disallowed_macros
+    )
+)]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::print_stdout,
+        clippy::print_stderr,
+        clippy::exit,
+        clippy::disallowed_types,
+        clippy::disallowed_methods,
+        clippy::disallowed_macros
+    )
+)]
 
 /// Every bundled tag, in manifest order.
 ///
@@ -61,27 +91,39 @@ pub mod ili9341;
 ))]
 pub use ili9341::*;
 
-#[cfg(all(
-    any(target_arch = "riscv32", target_arch = "xtensa"),
-    feature = "scd4x"
+#[cfg(any(
+    not(any(target_arch = "riscv32", target_arch = "xtensa")),
+    all(
+        any(target_arch = "riscv32", target_arch = "xtensa"),
+        feature = "scd4x"
+    )
 ))]
 pub mod scd4x;
 
-#[cfg(all(
-    any(target_arch = "riscv32", target_arch = "xtensa"),
-    feature = "scd4x"
+#[cfg(any(
+    not(any(target_arch = "riscv32", target_arch = "xtensa")),
+    all(
+        any(target_arch = "riscv32", target_arch = "xtensa"),
+        feature = "scd4x"
+    )
 ))]
 pub use scd4x::*;
 
-#[cfg(all(
-    any(target_arch = "riscv32", target_arch = "xtensa"),
-    feature = "adxl345"
+#[cfg(any(
+    not(any(target_arch = "riscv32", target_arch = "xtensa")),
+    all(
+        any(target_arch = "riscv32", target_arch = "xtensa"),
+        feature = "adxl345"
+    )
 ))]
 pub mod adxl345;
 
-#[cfg(all(
-    any(target_arch = "riscv32", target_arch = "xtensa"),
-    feature = "adxl345"
+#[cfg(any(
+    not(any(target_arch = "riscv32", target_arch = "xtensa")),
+    all(
+        any(target_arch = "riscv32", target_arch = "xtensa"),
+        feature = "adxl345"
+    )
 ))]
 pub use adxl345::*;
 

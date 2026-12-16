@@ -27,6 +27,9 @@ pub enum WsError {
     Timeout,
     /// The peer closed the WebSocket.
     Closed,
+    /// The client asked for certificate verification, which this runtime cannot
+    /// provide until a trust store exists.
+    TlsVerificationUnavailable,
 }
 
 /// The kind of an incoming WebSocket message.
@@ -48,7 +51,7 @@ pub struct WsMessage<'a> {
 
 /// Split `ws[s]://host[:port]/path` into its parts. `default_port` fills in
 /// the port when the URL omits one. `secure` selects the scheme prefix.
-pub(crate) fn parse_ws_url(
+pub fn parse_ws_url(
     url: &str,
     default_port: u16,
     secure: bool,
@@ -80,12 +83,7 @@ pub(crate) fn parse_ws_url(
 }
 
 /// The `Host` header value: `host`, plus `:port` when it is not the default.
-pub(crate) fn host_header<'a>(
-    host: &'a str,
-    port: u16,
-    default_port: u16,
-    buf: &'a mut [u8],
-) -> &'a str {
+pub fn host_header<'a>(host: &'a str, port: u16, default_port: u16, buf: &'a mut [u8]) -> &'a str {
     if port == default_port {
         return host;
     }
@@ -116,18 +114,18 @@ pub(crate) fn host_header<'a>(
 }
 
 /// The status code from a response's first line.
-pub(crate) fn status_code(response: &str) -> Option<u16> {
+pub fn status_code(response: &str) -> Option<u16> {
     response.lines().next()?.split(' ').nth(1)?.parse().ok()
 }
 
 /// An iterator over a response's header block as `(name, value)` pairs. The
 /// status line has no `:`, so it is skipped; the blank line ends the block.
-pub(crate) struct Headers<'a> {
+pub struct Headers<'a> {
     rest: &'a str,
 }
 
 impl<'a> Headers<'a> {
-    pub(crate) fn new(response: &'a str) -> Self {
+    pub fn new(response: &'a str) -> Self {
         Self { rest: response }
     }
 }

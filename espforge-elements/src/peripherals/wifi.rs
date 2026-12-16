@@ -9,11 +9,11 @@ use espf::diag::node_span;
 use espforge_diagnostics::codes;
 use linkme::distributed_slice;
 
-use espforge_ir::chips;
-use espforge_ir::model::{Owner, OwnerKind};
+use crate::graph::{Owner, OwnerKind};
+use espforge_schema::chips;
 
+use crate::dynamic_attrs;
 use crate::element::{Element, LowerCx, Reported, Section};
-use crate::generated::wifi::Attrs;
 use crate::registry::ELEMENTS;
 use crate::wording::attribute_problem;
 
@@ -34,7 +34,7 @@ impl Element for Wifi {
         definition: &'s espforge_schema::Element,
         cx: &mut LowerCx<'s>,
     ) -> Result<(), Reported> {
-        let _ = Attrs::from_node(node).map_err(|issue| {
+        let _ = dynamic_attrs::coerce(definition, node).map_err(|issue| {
             // Only an id can be wrong; the radio itself is checked below.
             attribute_problem(
                 cx,

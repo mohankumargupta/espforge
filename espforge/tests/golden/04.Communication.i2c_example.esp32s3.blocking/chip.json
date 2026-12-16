@@ -1,9 +1,0 @@
-{
-  "name": "i2cexample",
-  "author": "Raspberry Pi",
-  "pins": [
-    "SDA",
-    "SCL"
-  ],
-  "controls": []
-}

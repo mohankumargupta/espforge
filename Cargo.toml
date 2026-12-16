@@ -10,6 +10,7 @@ members = [
     "espforge-emit",
     "espforge-examples",
     "espforge-ir",
+    "espforge-pkg",
     "espforge-runtime",
     "espforge-schema",
 ]
@@ -81,6 +82,7 @@ espforge-drivers = { path = "espforge-drivers", version = "0.9.5" }
 espforge-elements = { path = "espforge-elements", version = "0.9.5" }
 espforge-emit = { path = "espforge-emit", version = "0.9.5" }
 espforge-ir = { path = "espforge-ir", version = "0.9.5" }
+espforge-pkg = { path = "espforge-pkg", version = "0.9.5" }
 # The package keeps its underscore name, so the dependency key matches it.
 espforge_examples = { path = "espforge-examples", version = "0.9.5" }
 espforge-runtime = { path = "espforge-runtime", version = "0.9.5" }

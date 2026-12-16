@@ -19,7 +19,7 @@ use espf::diag::node_span;
 use espforge_diagnostics::{DiagCode, codes};
 use espforge_schema::{AttrKind, Element};
 
-use crate::attrs::Issue;
+use crate::dynamic_attrs::{Issue, key_span_of, unknown_attr};
 use crate::element::{LowerCx, Reported};
 
 /// Report one schema-level attribute problem on `node`.
@@ -52,25 +52,20 @@ pub(crate) fn attribute_problem(
             ),
             node_span(node),
         ),
-        // A generated reader carries no key list; the definition is the list.
-        Issue::Unknown { attr, known } => {
+        Issue::Unknown { attr } => {
             let declared: Vec<&str> = element.attrs.iter().map(|a| a.name.as_str()).collect();
-            let known: &[&str] = if known.is_empty() { &declared } else { known };
             (
                 codes::ATTR_UNKNOWN,
                 "unknown attribute".to_string(),
-                format!(
-                    "<{tag} id=\"{id}\"> {}",
-                    crate::attrs::unknown_attr(attr, known)
-                ),
-                crate::attrs::key_span_of(node, attr),
+                format!("<{tag} id=\"{id}\"> {}", unknown_attr(attr, &declared)),
+                key_span_of(node, attr),
             )
         }
         Issue::Duplicate { attr } => (
             codes::ATTR_UNKNOWN,
             "duplicate attribute".to_string(),
             format!("<{tag} id=\"{id}\"> attribute `{attr}` is written twice"),
-            crate::attrs::key_span_of(node, attr),
+            key_span_of(node, attr),
         ),
     };
     cx.report(code, span, title, message)

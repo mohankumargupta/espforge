@@ -1,3 +1,15 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::print_stdout,
+        clippy::print_stderr,
+        clippy::exit,
+        clippy::disallowed_methods,
+        clippy::disallowed_macros
+    )
+)]
+#![cfg_attr(test, allow(clippy::disallowed_methods, clippy::disallowed_macros))]
+
 //! Turns a resolved project into files.
 //!
 //! * [`pipeline`]       - [`generate_from_board`], the pure in-memory generation
@@ -18,6 +30,7 @@
 pub mod artifact;
 pub mod codegen;
 pub mod instantiate;
+pub mod naming;
 pub mod pipeline;
 pub mod project;
 pub mod runtime_source;
@@ -111,12 +124,41 @@ pub fn write_all(out_dir: &Path, generated: &Generated) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use espforge_elements::CoreSettings;
     use espforge_elements::resolve;
-    use espforge_ir::model::{Console, Runtime};
-    use espforge_ir::options::{Answers, DerivedInputs};
+    use espforge_elements::{Answers, DerivedInputs};
+    use espforge_schema::{Console, Runtime};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    fn core() -> espforge_ir::model::Meta {
-        espforge_ir::model::Meta {
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "espforge-emit-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn core() -> CoreSettings {
+        CoreSettings {
             name: "hello world".into(),
             description: None,
             chip: "esp32c3".into(),
@@ -128,41 +170,30 @@ mod tests {
     }
 
     /// A project with no devices: every backend except the wiring is
-    /// exercised, and the example overlay is the only hardware-shaped input.
+    /// exercised, with no overlay input.
     fn board(meta: &espforge_ir::model::Meta) -> espforge_ir::model::Board {
         espforge_ir::model::Board {
             meta: meta.clone(),
-            resources: espforge_ir::model::ResourceGraph::default(),
-            devices: Vec::new(),
-            services: Vec::new(),
+            options: Default::default(),
+            reserves: Vec::new(),
+            nodes: Vec::new(),
         }
     }
 
-    fn generate_with(example: Option<&str>) -> Generated {
-        let meta = core();
-        let opts = resolve(&meta, &Answers::empty(0..0), &DerivedInputs::default()).unwrap();
-        let files: Vec<(String, &'static [u8])> = example
-            .map(|e| {
-                espforge_examples::find(e)
-                    .unwrap_or_else(|| panic!("no example {e}"))
-                    .files
-                    .iter()
-                    .map(|f| (f.path.clone(), f.contents))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let overlay: Vec<OverlayFile> = files
-            .iter()
-            .map(|(path, contents)| OverlayFile { path, contents })
-            .collect();
+    fn generate() -> Generated {
+        let core = core();
+        let opts = resolve(&core, &Answers::empty(0..0), &DerivedInputs::default()).unwrap();
+        let mut board = board(&core.meta());
+        board.options = opts.clone();
+        let meta = core.meta();
         let session = espforge_elements::Session::bundled();
         generate_from_board(GenerateInput {
-            board: &board(&meta),
+            board: &board,
             schema: session.schema(),
             meta: &meta,
             resolved: &opts,
             runtime_source: &RuntimeSource::Published,
-            overlay: &overlay,
+            overlay: &[],
             source_dir: None,
         })
         .unwrap()
@@ -177,7 +208,7 @@ mod tests {
 
     #[test]
     fn generate_produces_the_complete_helloworld_project() {
-        let g = generate_with(None);
+        let g = generate();
         let paths: Vec<&str> = g.artifacts.iter().map(|a| a.path.as_str()).collect();
         for p in [
             "Cargo.toml",
@@ -208,25 +239,25 @@ mod tests {
 
     #[test]
     fn write_all_creates_files() {
-        let dir = tempfile::tempdir().unwrap();
-        write_all(dir.path(), &generate_with(None)).unwrap();
+        let dir = TempDir::new();
+        write_all(dir.path(), &generate()).unwrap();
         assert!(dir.path().join("src/lib.rs").is_file());
         assert!(dir.path().join("README.txt").is_file());
     }
 
     #[test]
     fn rewriting_unchanged_output_is_fine() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), &generate_with(None).artifacts).unwrap();
-        write(dir.path(), &generate_with(None).artifacts).unwrap();
+        let dir = TempDir::new();
+        write(dir.path(), &generate().artifacts).unwrap();
+        write(dir.path(), &generate().artifacts).unwrap();
     }
 
     /// A file an earlier generation wrote is not left behind when the project
     /// stops declaring it: the stale table would be flashed next time.
     #[test]
     fn an_optional_output_this_generation_drops_is_removed() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut with_ota = generate_with(None);
+        let dir = TempDir::new();
+        let mut with_ota = generate();
         with_ota.artifacts.push(Artifact::new(
             "partitions.csv",
             "nvs, data, nvs, 0x9000, 0x6000",
@@ -235,7 +266,7 @@ mod tests {
         fs::write(dir.path().join("notes.md"), "mine").unwrap();
         assert!(dir.path().join("partitions.csv").is_file());
 
-        write_all(dir.path(), &generate_with(None)).unwrap();
+        write_all(dir.path(), &generate()).unwrap();
         assert!(!dir.path().join("partitions.csv").exists());
         assert!(
             dir.path().join("notes.md").is_file(),
@@ -247,10 +278,10 @@ mod tests {
     /// `build/` is disposable: an edited generated file is simply rewritten.
     #[test]
     fn an_edited_generated_file_is_overwritten() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), &generate_with(None).artifacts).unwrap();
+        let dir = TempDir::new();
+        write(dir.path(), &generate().artifacts).unwrap();
         fs::write(dir.path().join("src/lib.rs"), "// my edit").unwrap();
-        write(dir.path(), &generate_with(None).artifacts).unwrap();
+        write(dir.path(), &generate().artifacts).unwrap();
         assert!(
             fs::read_to_string(dir.path().join("src/lib.rs"))
                 .unwrap()

@@ -20,6 +20,36 @@
 //! pins an earlier runtime must be regenerated to get the `*_in` call sites.
 
 #![cfg_attr(not(test), no_std)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::print_stdout,
+        clippy::print_stderr,
+        clippy::exit,
+        clippy::disallowed_types,
+        clippy::disallowed_methods,
+        clippy::disallowed_macros
+    )
+)]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::print_stdout,
+        clippy::print_stderr,
+        clippy::exit,
+        clippy::disallowed_types,
+        clippy::disallowed_methods,
+        clippy::disallowed_macros
+    )
+)]
 
 /// Wall time and the NTP era. Host-testable: the arithmetic names no chip API,
 /// and the `Clock` handle only appears once the `embassy` feature is on.
@@ -521,13 +551,26 @@ extern crate alloc;
 /// with no service never pulls in `edge-http`, `edge-ws`, `embedded-tls` or
 /// `sntpc`.
 ///
-/// Also built under `test`, so the target-free pieces (the URL splitting and
-/// the WebSocket vocabulary) have host unit tests.
-#[cfg(any(target_arch = "riscv32", target_arch = "xtensa", test))]
-#[cfg(any(feature = "http-client", feature = "ws-client", feature = "ntp"))]
+/// On the ESP target each protocol is behind its feature; on the host the
+/// target-free pieces stay available so the deterministic simulation tests can
+/// poll them with mock sockets. See `services/mod.rs` for the per-module gates.
+#[cfg(any(
+    not(any(target_arch = "riscv32", target_arch = "xtensa")),
+    feature = "http-client",
+    feature = "ws-client",
+    feature = "https-client",
+    feature = "wss-client",
+    feature = "ntp"
+))]
 mod services;
-#[cfg(any(target_arch = "riscv32", target_arch = "xtensa", test))]
-#[cfg(any(feature = "http-client", feature = "ws-client", feature = "ntp"))]
+#[cfg(any(
+    not(any(target_arch = "riscv32", target_arch = "xtensa")),
+    feature = "http-client",
+    feature = "ws-client",
+    feature = "https-client",
+    feature = "wss-client",
+    feature = "ntp"
+))]
 pub use services::*;
 
 #[cfg(test)]
@@ -540,6 +583,6 @@ mod tests {
         let copy = logger;
         logger.info("hello");
         copy.warn("still usable");
-        let _ = Logger::default();
+        let _ = Logger;
     }
 }

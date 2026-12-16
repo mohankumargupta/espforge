@@ -21,7 +21,123 @@ use espf::context::ParsedNode;
 use espforge_schema::{AttrDef, AttrKind, Element};
 use std::collections::BTreeMap;
 
-use crate::attrs::{CoercedValue, Issue, PinOrRef, Ref, Span, Spanned};
+/// A byte range in the source file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    /// First byte of the value, as an offset into the `.espf` file.
+    pub start: usize,
+    /// One past the last byte of the value.
+    pub end: usize,
+}
+
+impl Span {
+    /// A zero-width span at the element's tag: where a defaulted attribute
+    /// "comes from".
+    pub fn at_node(node: &ParsedNode<'_>) -> Self {
+        Self {
+            start: node.offset,
+            end: node.offset,
+        }
+    }
+}
+
+/// A coerced attribute value together with the span it was written at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spanned<T> {
+    pub value: T,
+    pub span: Span,
+}
+
+/// A `$name` reference to another element, as in `gpio="$gpio18"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ref<'a> {
+    /// The value as written, including the `$` when the author used one.
+    pub raw: &'a str,
+    /// The referenced id, without the `$`.
+    pub name: &'a str,
+    pub span: Span,
+}
+
+impl<'a> Ref<'a> {
+    pub(crate) fn at(raw: &'a str, span: Span) -> Self {
+        Self {
+            raw,
+            name: raw.trim_start_matches('$'),
+            span,
+        }
+    }
+}
+
+/// A `kind="pin_or_ref"` value: a GPIO number, or anything else as a `<gpio>`
+/// reference (`cs="9"`, `cs="gpio5"`, `cs="$gpio5"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinOrRef<'a> {
+    /// `cs="9"`: the GPIO number itself.
+    Pin(Spanned<u8>),
+    /// `cs="gpio5"` or `cs="$gpio5"`: a `<gpio>` id.
+    Ref(Ref<'a>),
+}
+
+/// A value coerced to the kind the schema declares for it.
+///
+/// This is what [`coerce`] stores, so lowering reads a typed value once
+/// instead of re-parsing the same string at each step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoercedValue<'a> {
+    /// `str`, `ident`, `freq`, `ref`, `pin_or_ref` and `choice`: as written.
+    Text(&'a str),
+    /// `u32`, with its declared `range` already enforced.
+    Number(u32),
+    /// `pin` and `hex`: a byte.
+    Byte(u8),
+    /// `bool`.
+    Flag(bool),
+}
+
+/// Why an attribute could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Issue<'a> {
+    /// Not written, or written empty, where the schema says required.
+    Missing { attr: &'a str },
+    /// Written, but not a value of the declared kind.
+    Invalid {
+        attr: &'a str,
+        /// The value as written, so the message can quote it.
+        value: &'a str,
+    },
+    /// Not an attribute the element declares at all: a typo like
+    /// `backight="$gpio6"` instead of silently taking a schema default.
+    Unknown { attr: &'a str },
+    /// Written twice on one element. A scalar attribute has one value, so the
+    /// second spelling is ambiguous rather than an override.
+    Duplicate { attr: &'a str },
+}
+
+/// The one wording every element's `Issue::Unknown` arm uses:
+/// ``unknown attribute `backight`; expected one of: id, bus, address``.
+pub fn unknown_attr(attr: &str, known: &[&str]) -> String {
+    if known.is_empty() {
+        format!("unknown attribute `{attr}`")
+    } else {
+        format!(
+            "unknown attribute `{attr}`; expected one of: {}",
+            known.join(", ")
+        )
+    }
+}
+
+/// The key span of the attribute named `attr`, or the node's tag when it is
+/// (impossibly) absent.
+///
+/// An unknown attribute is underlined at its name, not its value: the name is
+/// the typo.
+pub fn key_span_of(node: &ParsedNode<'_>, attr: &str) -> std::ops::Range<usize> {
+    node.attributes
+        .iter()
+        .find(|candidate| candidate.key == attr)
+        .map(|candidate| candidate.key_offset..candidate.key_offset + candidate.key.len())
+        .unwrap_or_else(|| espf::diag::node_span(node))
+}
 
 /// The coerced values of one element's attributes on one node.
 ///
@@ -101,15 +217,15 @@ impl<'a> ValidatedAttrs<'a> {
     ///
     /// `None` when the spec wrote the attribute neither explicitly nor through
     /// a declared default.
-    pub fn owned(&self, name: &str) -> Option<espforge_ir::model::AttrValue> {
+    pub fn owned(&self, name: &str) -> Option<crate::graph::AttrValue> {
         let entry = self.values.get(name)?;
         let value = match entry.value {
-            CoercedValue::Text(text) => espforge_ir::model::AttrKind::Text(text.to_string()),
-            CoercedValue::Number(number) => espforge_ir::model::AttrKind::Number(number),
-            CoercedValue::Byte(byte) => espforge_ir::model::AttrKind::Number(u32::from(byte)),
-            CoercedValue::Flag(flag) => espforge_ir::model::AttrKind::Flag(flag),
+            CoercedValue::Text(text) => crate::graph::AttrKind::Text(text.to_string()),
+            CoercedValue::Number(number) => crate::graph::AttrKind::Number(number),
+            CoercedValue::Byte(byte) => crate::graph::AttrKind::Number(u32::from(byte)),
+            CoercedValue::Flag(flag) => crate::graph::AttrKind::Flag(flag),
         };
-        Some(espforge_ir::model::AttrValue {
+        Some(crate::graph::AttrValue {
             value,
             span: entry.span.start..entry.span.end,
         })
@@ -152,10 +268,7 @@ pub fn coerce<'a>(
             .iter()
             .any(|declared| declared.name == attr.key)
     }) {
-        return Err(Issue::Unknown {
-            attr: unknown.key,
-            known: &[],
-        });
+        return Err(Issue::Unknown { attr: unknown.key });
     }
 
     // A scalar key written twice is ambiguous: the spec said two things and
@@ -179,14 +292,13 @@ pub fn coerce<'a>(
     let mut values = BTreeMap::new();
     for attr in &element.attrs {
         // The name borrows from the schema this run lowers against, which is
-        // why `Issue` carries a lifetime rather than a `&'static str`.
+        // why `Issue` carries the schema's lifetime.
         let name = attr.name.as_str();
         let Some(written) = node.get_attr_spanned(&attr.name) else {
             if attr.required {
                 return Err(Issue::Missing { attr: name });
             }
-            // A defaulted value is anchored at the element's tag, exactly as
-            // the generated readers anchor it.
+            // A defaulted value is anchored at the element's tag.
             if let Some(default) = attr.default.as_deref() {
                 values.insert(
                     name,
@@ -263,8 +375,7 @@ fn coerce_value<'a>(
             CoercedValue::Text(value)
         }
         // A `list` attribute is repeated with `+=`; nothing in the bundled
-        // schema lowers one yet, and the generated readers refuse it at build
-        // time, so a runtime element cannot use it either.
+        // schema lowers one yet.
         AttrKind::List(_) => return Err(invalid()),
     })
 }
@@ -330,10 +441,7 @@ mod tests {
         let n = node("# peripherals\n  <gpio id=\"g\" pin=\"18\" directon=\"output\" />\n");
         assert_eq!(
             coerce(element("gpio"), &n),
-            Err(Issue::Unknown {
-                attr: "directon",
-                known: &[]
-            })
+            Err(Issue::Unknown { attr: "directon" })
         );
     }
 
@@ -344,6 +452,18 @@ mod tests {
             coerce(element("gpio"), &n),
             Err(Issue::Duplicate { attr: "pin" })
         );
+    }
+
+    #[test]
+    fn a_reference_keeps_the_dollar_and_its_span() {
+        let n = espf::parser::parse_espf("# devices\n  <led id=\"l\" gpio=\"$gpio18\" />\n")
+            .sections["devices"][0]
+            .clone();
+        let values = coerce(element("led"), &n).unwrap();
+        let reference = values.reference("gpio").expect("a gpio reference");
+        assert_eq!(reference.raw, "$gpio18");
+        assert_eq!(reference.name, "gpio18");
+        assert_eq!(reference.span.end - reference.span.start, "$gpio18".len());
     }
 
     #[test]

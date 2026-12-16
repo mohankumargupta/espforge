@@ -16,9 +16,10 @@ use espforge_diagnostics::codes;
 use espforge_schema::AttrKind;
 
 use crate::element::{Element, LowerCx, Reported, Section, is_rust_ident};
+use crate::graph::{BusMode, Ident, ProtocolService, Service};
 use crate::services::{buffer_too_small, invalid_id, span_of, unknown_network};
 use crate::wording::attribute_problem;
-use espforge_ir::model::{Ident, ProtocolService, Runtime, Service};
+use espforge_schema::Runtime;
 
 /// The interpreter for one schema element that declares a `service_recipe`.
 ///
@@ -91,7 +92,7 @@ impl Element for ServiceRecipeElement {
                 tag,
                 definition,
                 |_| codes::SERVICE_INVALID,
-                crate::attrs::Issue::Missing { attr: network_attr },
+                crate::dynamic_attrs::Issue::Missing { attr: network_attr },
             ));
         };
         let network = Ident::new(reference.name, reference.span.start..reference.span.end);
@@ -124,35 +125,33 @@ impl Element for ServiceRecipeElement {
                     ),
                 ));
             }
-            if let Some(minimum) = field.min {
-                if let Some(number) = number_of(&value) {
-                    if number < minimum {
-                        return Err(buffer_too_small(
-                            cx,
-                            node,
-                            tag,
-                            &id,
-                            &field.name,
-                            number,
-                            minimum,
-                        ));
-                    }
-                }
+            if let Some(minimum) = field.min
+                && let Some(number) = number_of(&value)
+                && number < minimum
+            {
+                return Err(buffer_too_small(
+                    cx,
+                    node,
+                    tag,
+                    &id,
+                    &field.name,
+                    number,
+                    minimum,
+                ));
             }
-            if let Some((low, high)) = field.range {
-                if let Some(number) = number_of(&value) {
-                    if !(low..=high).contains(&number) {
-                        return Err(cx.report(
-                            codes::SERVICE_INVALID,
-                            span_of(node, &field.name),
-                            format!("invalid {tag} {}", field.name),
-                            format!(
-                                "<{tag} id=\"{}\"> {}=\"{number}\" must be in {low}..={high}",
-                                id.raw, field.name
-                            ),
-                        ));
-                    }
-                }
+            if let Some((low, high)) = field.range
+                && let Some(number) = number_of(&value)
+                && !(low..=high).contains(&number)
+            {
+                return Err(cx.report(
+                    codes::SERVICE_INVALID,
+                    span_of(node, &field.name),
+                    format!("invalid {tag} {}", field.name),
+                    format!(
+                        "<{tag} id=\"{}\"> {}=\"{number}\" must be in {low}..={high}",
+                        id.raw, field.name
+                    ),
+                ));
             }
 
             // A `const` field parameterizes the recipe's Rust types instead
@@ -206,10 +205,17 @@ impl Element for ServiceRecipeElement {
                     .map(|value| (attr.name.clone(), value))
             })
             .collect();
+        let mode = if cx.runtime() == Runtime::Embassy {
+            BusMode::Async
+        } else {
+            BusMode::Blocking
+        };
         cx.push_service(Service::Protocol(ProtocolService {
             id,
             tag: tag.to_string(),
             network,
+            provides: definition.provides.clone().into_iter().collect(),
+            mode,
             feature: recipe.feature.clone(),
             heap_bytes: recipe.heap_bytes,
             attrs,

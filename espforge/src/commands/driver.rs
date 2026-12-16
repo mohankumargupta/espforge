@@ -116,7 +116,7 @@ fn execute(dir: &Path, command: &DriverCommand) -> Result<(), String> {
             let _ = yes;
             println!(
                 "{}",
-                drivers::add_spec(
+                espforge_pkg::add_spec(
                     dir,
                     source,
                     rev.as_deref(),
@@ -145,19 +145,19 @@ fn execute(dir: &Path, command: &DriverCommand) -> Result<(), String> {
             tag,
             allow_local_source,
         } => {
-            for line in drivers::update(dir, tag.as_deref(), *allow_local_source)? {
+            for line in espforge_pkg::update(dir, tag.as_deref(), *allow_local_source)? {
                 println!("updated {line}");
             }
         }
         DriverCommand::Remove { tag, prune_cache } => {
-            drivers::remove(dir, tag, *prune_cache)?;
+            espforge_pkg::remove(dir, tag, *prune_cache)?;
             println!("removed `<{tag}>`");
         }
         DriverCommand::Verify {
             refresh,
             allow_local_source,
         } => {
-            for line in drivers::verify_cache(dir, *refresh, *allow_local_source)? {
+            for line in espforge_pkg::verify_cache(dir, *refresh, *allow_local_source)? {
                 println!("{line}");
             }
         }

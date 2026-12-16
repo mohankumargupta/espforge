@@ -17,15 +17,16 @@ use espf::diag::node_span;
 use espforge_diagnostics::{DiagCode, codes};
 use espforge_schema::{
     Element as SchemaElement, IdLimit, ParamKind, PeripheralDecl, PeripheralName, PeripheralParam,
-    PinUsage,
+    PeripheralSlot, PinUsage,
 };
 
 use crate::dynamic_attrs::ValidatedAttrs;
 use crate::element::{Element, LowerCx, Reported, Section};
+use crate::graph::{Owner, OwnerKind, PinUse};
+use crate::graph::{Resource, ResourceParam, SlotSpec};
 use crate::peripherals::{parse_hz, parse_khz};
 use crate::pool::{SlotPool, allocate_slot};
-use espforge_ir::model::{Owner, OwnerKind, Pin, PinUse};
-use espforge_ir::resource::{Resource, ResourceParam, SlotSpec};
+use espforge_ir::model::Pin;
 
 use crate::resource::declared;
 use crate::wording::attribute_problem;
@@ -100,7 +101,7 @@ impl Element for PeripheralElement {
 /// The element's id, its esp-hal peripheral name and its source span.
 struct Instance {
     /// The checked element id.
-    id: espforge_ir::model::Ident,
+    id: crate::graph::Ident,
     /// The esp-hal peripheral the id names.
     peripheral: String,
     /// The span of the element node.
@@ -115,7 +116,7 @@ fn resolve_peripheral_instance(
 ) -> Result<Instance, Reported> {
     let id = cx.checked_ident(node, Section::Peripherals)?;
     let span = node_span(node);
-    let peripheral = resolve_peripheral(cx, node, &decl, &id, span.clone())?;
+    let peripheral = resolve_peripheral(cx, node, decl, &id, span.clone())?;
 
     Ok(Instance {
         id,
@@ -139,7 +140,7 @@ fn claim_declared_pins(
             if pin.optional {
                 continue;
             }
-            let label = pin_problem(&decl, resource.id().raw.as_str(), &pin.attr);
+            let label = pin_problem(decl, resource.id().raw.as_str(), &pin.attr);
             return Err(cx.report(
                 decl.invalid_pin,
                 span,
@@ -167,9 +168,9 @@ fn coerce_params(
     for param in &decl.params {
         let value = param_value(
             cx,
-            &decl,
+            decl,
             param,
-            &attrs,
+            attrs,
             resource.id().raw.as_str(),
             span.clone(),
         )?;
@@ -203,10 +204,10 @@ fn param_value(
                     label,
                 )
             })?,
-            None => match param.default {
+            None => match param_default(cx, decl, param, id, span.clone())? {
                 Some(default) => default,
                 None => {
-                    let label = frequency_problem(&decl, id, &param.attr);
+                    let label = frequency_problem(decl, id, &param.attr);
                     return Err(cx.report(
                         decl.invalid_frequency,
                         span,
@@ -255,7 +256,7 @@ fn param_value(
             None => match param.default {
                 Some(default) => default,
                 None => {
-                    let label = frequency_problem(&decl, id, &param.attr);
+                    let label = frequency_problem(decl, id, &param.attr);
                     return Err(cx.report(
                         decl.invalid_frequency,
                         span,
@@ -267,34 +268,42 @@ fn param_value(
         },
         // A duty resolution is written `8bit` and recorded as the bit
         // count the runtime maps to a `Duty` variant.
-        ParamKind::Bits => {
-            let bits = match attrs.text(&param.attr) {
-                Some(text) => parse_bits(text).ok_or_else(|| {
-                    cx.report(
+        ParamKind::Bits => match attrs.text(&param.attr) {
+            Some(text) => parse_bits(text).ok_or_else(|| {
+                cx.report(
+                    codes::PERIPHERAL_INVALID_PARAM,
+                    span.clone(),
+                    format!("invalid {} {}", decl.tag, param.name),
+                    format!(
+                        "<{} id=\"{}\"> {}=\"{text}\" is not a bit count: use e.g. `8bit`",
+                        decl.tag, id, param.attr
+                    ),
+                )
+            })?,
+            None => match param.default {
+                Some(default) => default,
+                None => {
+                    return Err(cx.report(
                         codes::PERIPHERAL_INVALID_PARAM,
-                        span.clone(),
+                        span,
                         format!("invalid {} {}", decl.tag, param.name),
-                        format!(
-                            "<{} id=\"{}\"> {}=\"{text}\" is not a bit count: use e.g. `8bit`",
-                            decl.tag, id, param.attr
-                        ),
-                    )
-                })?,
-                None => match param.default {
-                    Some(default) => default,
-                    None => {
-                        return Err(cx.report(
-                            codes::PERIPHERAL_INVALID_PARAM,
-                            span,
-                            format!("invalid {} {}", decl.tag, param.name),
-                            format!("<{} id=\"{}\"> needs {}=\"...\"", decl.tag, id, param.attr),
-                        ));
-                    }
-                },
-            };
-            bits
-        }
+                        format!("<{} id=\"{}\"> needs {}=\"...\"", decl.tag, id, param.attr),
+                    ));
+                }
+            },
+        },
     };
+    if param.kind == ParamKind::Khz && value == 0 {
+        return Err(cx.report(
+            decl.invalid_frequency,
+            span,
+            format!("invalid {} frequency", decl.tag),
+            format!(
+                "<{} id=\"{id}\">: frequency must be greater than zero",
+                decl.tag
+            ),
+        ));
+    }
     Ok(value)
 }
 
@@ -313,54 +322,28 @@ fn allocate_unit_slots(
     // chip with no verified numbers is refused before anything is claimed,
     // exactly like `<rmt>`.
     if !decl.slots.is_empty() {
-        let mut tables: Vec<(&str, Vec<u8>)> = Vec::new();
+        let mut tables: Vec<(&PeripheralSlot, Vec<u8>)> = Vec::new();
         for slot in &decl.slots {
             let Some(numbers) = espforge_schema::chips::slot_table(cx.chip(), &slot.table) else {
-                let gated = decl
-                    .chip_gate
-                    .as_deref()
-                    .is_some_and(|gate| espforge_ir::chips::has_peripheral(cx.chip(), gate));
-                let why = if gated {
-                    format!(
-                        "espforge has no verified {} table for {} yet",
-                        slot.capability.to_ascii_uppercase(),
-                        cx.chip()
-                    )
-                } else {
-                    format!(
-                        "{} has no {} peripheral",
-                        cx.chip(),
-                        peripheral_name(&decl, "LEDC")
-                    )
-                };
-                return Err(cx.report(
-                    codes::PERIPHERAL_NOT_SUPPORTED,
+                return Err(gate_failure(
+                    cx,
+                    decl,
+                    resource.id().raw.as_str(),
                     span,
-                    "peripheral not supported on this chip",
-                    format!("<{} id=\"{}\">: {why}", decl.tag, resource.id().raw),
+                    Some(slot.capability.as_str()),
                 ));
             };
-            tables.push((&slot.name, numbers));
+            tables.push((slot, numbers));
         }
         for (slot, numbers) in &tables {
-            let Some(declared) = decl.slots.iter().find(|declared| declared.name == *slot) else {
-                cx.internal(
-                    span.clone(),
-                    format!(
-                        "`<{}>` collected a `{slot}` table it never declared",
-                        decl.tag
-                    ),
-                );
-                continue;
-            };
             resource
                 .slots
-                .push(SlotSpec::new(slot, &declared.capability, numbers));
+                .push(SlotSpec::new(&slot.name, &slot.capability, numbers));
         }
         if let Some(unit) = decl.slots.iter().find(|slot| slot.unit) {
             let Some(numbers) = tables
                 .iter()
-                .find(|(name, _)| *name == unit.name)
+                .find(|(slot, _)| slot.unit && slot.name == unit.name)
                 .map(|(_, numbers)| numbers.clone())
             else {
                 return Err(cx.internal(
@@ -396,6 +379,77 @@ fn allocate_unit_slots(
 
     Ok(())
 }
+/// The default a declared param takes when the attribute is absent.
+///
+/// A literal `default` is the schema's own value; `default_from` names a chip
+/// fact lowering resolves, and a missing chip table is the same gate the
+/// peripheral's slots report.
+fn param_default(
+    cx: &mut LowerCx<'_>,
+    decl: &PeripheralDecl,
+    param: &PeripheralParam,
+    id: &str,
+    span: std::ops::Range<usize>,
+) -> Result<Option<u32>, Reported> {
+    let Some(from) = param.default_from.as_deref() else {
+        return Ok(param.default);
+    };
+    match from {
+        "rmt_base_khz" => match espforge_schema::chips::rmt_caps(cx.chip()) {
+            Some(caps) => Ok(Some(caps.base_mhz.saturating_mul(1_000))),
+            None => Err(gate_failure(cx, decl, id, span, None)),
+        },
+        other => Err(cx.internal(
+            span,
+            format!("`<{}>` names unknown `default_from` `{other}`", decl.tag),
+        )),
+    }
+}
+
+/// The chip gate refusal for a class whose slot table is absent.
+///
+/// Two cases share one code: the chip has no block at all, or it has the block
+/// but espforge has no verified slot table yet. The second is the one that must
+/// not guess a channel count.
+fn gate_failure(
+    cx: &mut LowerCx<'_>,
+    decl: &PeripheralDecl,
+    id: &str,
+    span: std::ops::Range<usize>,
+    capability: Option<&str>,
+) -> Reported {
+    let chip = cx.chip();
+    let gated = decl
+        .chip_gate
+        .as_deref()
+        .is_some_and(|gate| espforge_schema::chips::has_peripheral(chip, gate));
+    let why = if gated {
+        let noun = decl.table_noun.clone().unwrap_or_else(|| {
+            capability
+                .map(str::to_ascii_uppercase)
+                .unwrap_or_else(|| decl.tag.to_ascii_uppercase())
+        });
+        format!("espforge has no verified {noun} table for {chip} yet")
+    } else {
+        format!("{chip} has no {} peripheral", decl.tag.to_ascii_uppercase())
+    };
+    let code = decl.unsupported.unwrap_or(codes::PERIPHERAL_NOT_SUPPORTED);
+    let title = if decl.unsupported.is_some() {
+        format!(
+            "{} is not available on this chip",
+            decl.tag.to_ascii_uppercase()
+        )
+    } else {
+        "peripheral not supported on this chip".to_string()
+    };
+    cx.report(
+        code,
+        span,
+        title,
+        format!("<{} id=\"{id}\">: {why}", decl.tag),
+    )
+}
+
 /// A duty resolution written `8bit` -> `8`.
 fn parse_bits(raw: &str) -> Option<u32> {
     raw.trim()
@@ -416,8 +470,8 @@ fn owner_kind(decl: &PeripheralDecl) -> OwnerKind {
         "i2c" => OwnerKind::I2c,
         "spi" => OwnerKind::Spi,
         "uart" => OwnerKind::Uart,
-        "rmt" => OwnerKind::Rmt,
-        // A catalogue class names itself in a conflict: `<ledc id="..">`.
+        // A catalogue class names itself in a conflict: `<ledc id="..">`,
+        // and `<rmt id="..">` keeps its long-standing `rmt` wording.
         _ => OwnerKind::Peripheral(decl.tag.clone()),
     }
 }
@@ -438,7 +492,7 @@ fn resolve_peripheral(
     cx: &mut LowerCx<'_>,
     node: &ParsedNode<'_>,
     decl: &PeripheralDecl,
-    id: &espforge_ir::model::Ident,
+    id: &crate::graph::Ident,
     span: std::ops::Range<usize>,
 ) -> Result<String, Reported> {
     let raw = id.raw.as_str();
@@ -514,23 +568,23 @@ fn resolve_peripheral(
         return Err(invalid_id(cx, decl, span, label));
     };
 
-    if let Some(available) = available {
-        if usize::from(instance - first) >= available {
-            let first_id = format!("{}{first}", decl.ids.prefix);
-            let more = if available > 1 {
-                format!(" or {}{}", decl.ids.prefix, first + 1)
-            } else {
-                String::new()
-            };
-            let plural = if available == 1 { "" } else { "s" };
-            let label = format!(
-                "<{} id=\"{raw}\">: {} has {available} {}{plural}, so use {first_id}{more}",
-                decl.tag,
-                cx.chip(),
-                decl.noun
-            );
-            return Err(invalid_id(cx, decl, span, label));
-        }
+    if let Some(available) = available
+        && usize::from(instance - first) >= available
+    {
+        let first_id = format!("{}{first}", decl.ids.prefix);
+        let more = if available > 1 {
+            format!(" or {}{}", decl.ids.prefix, first + 1)
+        } else {
+            String::new()
+        };
+        let plural = if available == 1 { "" } else { "s" };
+        let label = format!(
+            "<{} id=\"{raw}\">: {} has {available} {}{plural}, so use {first_id}{more}",
+            decl.tag,
+            cx.chip(),
+            decl.noun
+        );
+        return Err(invalid_id(cx, decl, span, label));
     }
 
     Ok(peripheral_name(decl, raw))
@@ -547,9 +601,9 @@ fn peripheral_name(decl: &PeripheralDecl, raw: &str) -> String {
 /// The chip table a catalogue `instances` name refers to.
 fn chip_instances(chip: &str, table: &str) -> Option<usize> {
     match table {
-        "i2c" => Some(espforge_ir::chips::i2c_instances(chip)),
-        "spi" => Some(espforge_ir::chips::spi_instances(chip)),
-        "uart" => Some(espforge_ir::chips::uart_instances(chip)),
+        "i2c" => Some(espforge_schema::chips::i2c_instances(chip)),
+        "spi" => Some(espforge_schema::chips::spi_instances(chip)),
+        "uart" => Some(espforge_schema::chips::uart_instances(chip)),
         _ => None,
     }
 }

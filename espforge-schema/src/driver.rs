@@ -141,6 +141,8 @@ struct Codegen {
     /// Whether the constructor returns `Result` (`fallible #false` names a
     /// crate whose `new()` returns the device directly).
     fallible: bool,
+    /// Whether the bus endpoint itself is the device (`rmt_tx`/`rmt_rx`).
+    passthrough: bool,
     span: Range<usize>,
 }
 
@@ -286,6 +288,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
     }
 
     let mut format_version = None;
+    let mut requires_runtime = false;
     let mut summary = None;
     let mut description = None;
     let mut category = None;
@@ -298,6 +301,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
     let mut transports: Vec<TransportDecl> = Vec::new();
     let mut examples: Vec<Example> = Vec::new();
     let mut see_also: Vec<String> = Vec::new();
+    let mut provides: Option<String> = None;
 
     for child in children(node) {
         match child.name().value() {
@@ -322,6 +326,50 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
                         format!("`{}` takes a string", child.name().value()),
                         "quote it",
                     ));
+                }
+            }
+            "requires_runtime" => {
+                if requires_runtime {
+                    errors.push(err(
+                        node_range(child),
+                        "`requires_runtime` given twice",
+                        "keep one",
+                    ));
+                } else {
+                    requires_runtime = true;
+                    parse_requires_runtime(child, errors);
+                }
+            }
+            // A device can register as a provider for later nodes (an
+            // expander). Provider-pin targeting is deferred until `PinLine`
+            // learns to bind another device's pin; only registration lands
+            // here so a manifest can declare the interface honestly.
+            "provides" => {
+                if provides.is_some() {
+                    errors.push(err(node_range(child), "`provides` given twice", "keep one"));
+                } else {
+                    match positional_strings(child, errors).into_iter().next() {
+                        Some((value, at)) => {
+                            let valid = !value.is_empty()
+                                && value.chars().all(|c| {
+                                    c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'
+                                });
+                            if valid {
+                                provides = Some(value);
+                            } else {
+                                errors.push(err(
+                                    at,
+                                    format!("`{value}` is not an interface name"),
+                                    "write `provides \"gpio\"`: lowercase letters, digits and `_`",
+                                ));
+                            }
+                        }
+                        None => errors.push(err(
+                            node_range(child),
+                            "`provides` takes a string",
+                            "write `provides \"gpio\"`",
+                        )),
+                    }
                 }
             }
             "format_version" => {
@@ -416,8 +464,8 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
             other => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in driver `{tag}`"),
-                "expected format_version, summary, description, category, dependency, bus, pin, \
-                 attr, compose, codegen, transport, example or see_also",
+                "expected format_version, requires_runtime, summary, description, category, \
+                 dependency, bus, pin, attr, compose, codegen, transport, example or see_also",
             )),
         }
     }
@@ -670,7 +718,7 @@ pub(crate) fn parse_driver(node: &KdlNode, schema: &mut Schema, errors: &mut Vec
         attrs,
         examples,
         see_also,
-        provides: None,
+        provides,
         recipe: None,
         driver: Some(recipe),
         peripheral: None,
@@ -1061,7 +1109,7 @@ fn implementation_dependency(
 
 // ------------------------------------------------------------------- blocks
 
-fn parse_dependency(
+pub(crate) fn parse_dependency(
     node: &KdlNode,
     tag: &str,
     amendment: bool,
@@ -1238,7 +1286,7 @@ fn parse_bus(
         spi_config: false,
         mode: None,
         frequency: None,
-        cs_polarity: CsPolarity::Low,
+        cs_polarity: CsPolarity::ActiveLow,
         rmt: None,
         pool: pool_of(schema, &kind),
         rmt_direction_span: None,
@@ -1366,8 +1414,8 @@ fn parse_bus(
             (BusBinding::SpiConfig, "cs_polarity") => {
                 if let Some((value, at)) = positional_strings(child, errors).into_iter().next() {
                     match value.as_str() {
-                        "low" | "active-low" => bus.cs_polarity = CsPolarity::Low,
-                        "high" | "active-high" => bus.cs_polarity = CsPolarity::High,
+                        "low" | "active-low" => bus.cs_polarity = CsPolarity::ActiveLow,
+                        "high" | "active-high" => bus.cs_polarity = CsPolarity::ActiveHigh,
                         other => errors.push(err(
                             at,
                             format!("`{other}` is not a chip-select polarity"),
@@ -1858,6 +1906,16 @@ fn parse_codegen(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<Codege
                     .map(|entry| entry.value().as_bool() != Some(false))
                     .unwrap_or(true);
             }
+            // `passthrough #true`: the endpoint is the device, with no driver
+            // crate or wrapper constructor.
+            "passthrough" => {
+                codegen.passthrough = child
+                    .entries()
+                    .iter()
+                    .find(|entry| entry.name().is_none())
+                    .map(|entry| entry.value().as_bool() != Some(false))
+                    .unwrap_or(true);
+            }
             "map" => {
                 if let Some(map) = parse_map(child, errors) {
                     if codegen.maps.iter().any(|known| known.name == map.name) {
@@ -2285,6 +2343,101 @@ fn build_recipe(
         ));
         return None;
     }
+    if codegen.passthrough {
+        if bus.binding != BusBinding::Rmt {
+            errors.push(err(
+                codegen.span.clone(),
+                format!("`passthrough` in `{tag}` needs a `bus \"rmt\"`"),
+                "use `passthrough #true` only for a raw bus endpoint",
+            ));
+            return None;
+        }
+        let primary = codegen
+            .blocking
+            .as_ref()
+            .or(codegen.asynchronous.as_ref())?;
+        let (ty, ty_span) = primary.ty.clone()?;
+        validate_type(&ty, ty_span.clone(), errors);
+        validate_placeholders::<String>(&ty, &[], ty_span, "type", errors);
+        let (runtimes, async_mode) = match (&codegen.blocking, &codegen.asynchronous) {
+            (Some(_), Some(runtime)) => {
+                let (async_ty, async_span) = runtime.ty.clone()?;
+                validate_type(&async_ty, async_span.clone(), errors);
+                validate_placeholders::<String>(&async_ty, &[], async_span, "type", errors);
+                (
+                    Runtimes {
+                        blocking: true,
+                        asynchronous: true,
+                    },
+                    AsyncMode {
+                        ty: Some(async_ty),
+                        new: None,
+                        feature: runtime.feature.clone(),
+                        endpoint: runtime.endpoint.clone(),
+                        steps: Vec::new(),
+                        awaits: runtime.awaits.unwrap_or(true),
+                    },
+                )
+            }
+            (Some(_), None) => (Runtimes::blocking(), AsyncMode::default()),
+            (None, Some(runtime)) => {
+                let (async_ty, async_span) = runtime.ty.clone()?;
+                validate_type(&async_ty, async_span.clone(), errors);
+                validate_placeholders::<String>(&async_ty, &[], async_span, "type", errors);
+                (
+                    Runtimes {
+                        blocking: false,
+                        asynchronous: true,
+                    },
+                    AsyncMode {
+                        ty: Some(async_ty),
+                        new: None,
+                        feature: runtime.feature.clone(),
+                        endpoint: runtime.endpoint.clone(),
+                        steps: Vec::new(),
+                        awaits: runtime.awaits.unwrap_or(true),
+                    },
+                )
+            }
+            (None, None) => return None,
+        };
+        return Some(DriverRecipe {
+            bus: bus.kind.clone(),
+            rmt: bus.rmt,
+            pool: bus.pool.clone(),
+            feature: codegen.feature.clone().unwrap_or_default(),
+            kind: "device".into(),
+            ty,
+            new: "core::convert::identity".into(),
+            fallible: false,
+            deps: Vec::new(),
+            args: Vec::new(),
+            steps: Vec::new(),
+            parts: parts.to_vec(),
+            runtimes,
+            async_mode,
+            endpoint: codegen
+                .blocking
+                .as_ref()
+                .and_then(|runtime| runtime.endpoint.clone())
+                .or_else(|| {
+                    codegen
+                        .asynchronous
+                        .as_ref()
+                        .and_then(|runtime| runtime.endpoint.clone())
+                }),
+            spi_config: false,
+            cs_polarity: bus.cs_polarity,
+            address: bus.address,
+            address_default: bus.address_default,
+            address_allowed: bus.address_allowed,
+            address_map: None,
+            dependencies: Vec::new(),
+            transports: Vec::new(),
+            passthrough: true,
+            span: codegen.span.clone(),
+        });
+    }
     if codegen.feature.is_none() && dependencies.is_empty() {
         errors.push(err(
             codegen.span.clone(),
@@ -2439,9 +2592,10 @@ fn build_recipe(
     }
 
     // `build_recipe` refused a codegen block with no runtime above.
-    let Some(primary) = codegen.blocking.as_ref().or(codegen.asynchronous.as_ref()) else {
-        return None;
-    };
+    let primary = codegen
+        .blocking
+        .as_ref()
+        .or(codegen.asynchronous.as_ref())?;
     let (ty, ty_span) = primary.ty.clone()?;
     let (constructor, ctor_span) = primary.constructor.clone()?;
 
@@ -2659,7 +2813,7 @@ fn build_recipe(
 
     Some(DriverRecipe {
         bus: bus.kind.clone(),
-        rmt: bus.rmt.clone(),
+        rmt: bus.rmt,
         pool: bus.pool.clone(),
         feature: codegen.feature.clone().unwrap_or_default(),
         kind: "device".into(),
@@ -2693,6 +2847,7 @@ fn build_recipe(
         address_map,
         dependencies: Vec::new(),
         transports: Vec::new(),
+        passthrough: false,
         span: codegen.span.clone(),
     })
 }
@@ -2904,9 +3059,9 @@ fn parse_constructor(
             // A fixed argument may still hole out the bus and the address: a
             // driver that takes a wrapper (`I2CExpander::new({bus_device},
             // {address})`) is manifest-only too.
-            match wrapped_argument(&argument) {
+            match wrapped_argument(argument) {
                 Ok(holes) => args.push(CtorSpec::Fixed {
-                    text: template_text(&argument, holes),
+                    text: template_text(argument, holes),
                     span: span.clone(),
                 }),
                 Err((message, label)) => errors.push(err(span.clone(), message, label)),
@@ -3256,6 +3411,27 @@ driver "demo" {
     example "minimal" #"<demo id="d" bus="$i2c0" />"#
 }
 "##;
+
+    #[test]
+    fn requires_runtime_checks_the_workspace_version() {
+        let passing = DRIVER.replace(
+            "summary \"Demo\"",
+            "summary \"Demo\"\n    requires_runtime \">=0.9\"",
+        );
+        load(&passing).expect("the workspace version satisfies the requirement");
+
+        let failing = DRIVER.replace(
+            "summary \"Demo\"",
+            "summary \"Demo\"\n    requires_runtime \">=9.0.0\"",
+        );
+        let errors = load(&failing).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("does not satisfy")),
+            "{errors:?}"
+        );
+    }
 
     /// A `bus "none"` driver: no bus peripheral, no `bus` attribute, and a
     /// constructor that takes only its own pins and mapped values.
@@ -4629,5 +4805,29 @@ driver "{driver}" {{
                 .any(|error| error.message == "`compose \"part\"` does not fill `cs`"),
             "{errors:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        /// A manifest is untrusted text: parsing any `driver` node returns
+        /// diagnostics instead of panicking, whatever the template or KDL body.
+        #[test]
+        fn arbitrary_driver_text_never_panics(text in any::<String>()) {
+            let Ok(document) = kdl::KdlDocument::parse_v2(&text) else {
+                return Ok(());
+            };
+            let mut schema = Schema::new();
+            let mut errors = Vec::new();
+            for node in document.nodes() {
+                parse_driver(node, &mut schema, &mut errors);
+            }
+            prop_assert!(schema.elements.len() <= document.nodes().len());
+        }
     }
 }

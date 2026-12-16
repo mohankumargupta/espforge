@@ -1,16 +1,13 @@
 //! Elements that live in `# peripherals`: hardware the chip provides.
 //!
-//! `i2c` and `spi` are declared in `espforge-schema/src/peripherals.kdl` and
-//! lowered by `recipe`. `uart` and `rmt` stay hand-written: each needs
-//! single-class behaviour (a second naming route and framing for UART, a
-//! cap-derived clock and channel-slot pool for RMT) that the catalogue
-//! deliberately does not encode. The reasons are recorded at the end of
-//! Phase 3 in `revised-espforge-elements.md`.
+//! `i2c`, `spi`, `ledc`, `pcnt` and `rmt` are declared in
+//! `espforge-schema/src/peripherals.kdl` and lowered by `recipe`. `uart`
+//! stays hand-written: it needs single-class behaviour (a second naming route
+//! and framing) that the catalogue deliberately does not encode.
 
 pub mod gpio;
 pub mod recipe;
 pub mod reserve;
-pub mod rmt;
 pub mod uart;
 pub mod wifi;
 
@@ -31,7 +28,7 @@ pub(crate) fn parse_khz(raw: &str, tag: &str, id: &str) -> Result<u32, String> {
         "khz" => Ok(n),
         "mhz" => Ok(n.saturating_mul(1_000)),
         "hz" => {
-            if n == 0 || n % 1_000 != 0 {
+            if n == 0 || !n.is_multiple_of(1_000) {
                 return Err(format!(
                     "<{tag} id=\"{id}\"> frequency=\"{raw}\" is not a whole number of kHz: use \
                      a multiple of 1000Hz, or `kHz`/`MHz`"

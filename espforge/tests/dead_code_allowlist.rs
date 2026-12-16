@@ -8,9 +8,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Directories that never count: build output, VCS metadata, and the golden
-/// trees (generated projects are compared byte for byte, not linted).
-const SKIP: &[&str] = &["target", "golden", ".git", ".agents"];
+/// Directories that never count: build output and VCS metadata.
+const SKIP: &[&str] = &["target", ".git", ".agents"];
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

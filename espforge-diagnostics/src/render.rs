@@ -264,7 +264,7 @@ mod tests {
                 text: "new".into(),
             }],
         });
-        let with_fix = to_human("x.espf", "abcdef\n", &[d.clone()]);
+        let with_fix = to_human("x.espf", "abcdef\n", std::slice::from_ref(&d));
         let without = to_human(
             "x.espf",
             "abcdef\n",

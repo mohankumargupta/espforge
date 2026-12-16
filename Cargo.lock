@@ -1492,7 +1492,9 @@ dependencies = [
  "espforge-core",
  "espforge-diagnostics",
  "espforge-elements",
+ "espforge-emit",
  "espforge-ir",
+ "espforge-pkg",
  "espforge-schema",
  "espforge_examples",
  "proc-macro2",
@@ -1515,13 +1517,11 @@ dependencies = [
  "espforge-ir",
  "espforge-schema",
  "espforge_examples",
- "flate2",
+ "proptest",
  "serde",
  "serde_json",
  "sha2",
- "tar",
  "tempfile",
- "ureq",
 ]
 
 [[package]]
@@ -1536,6 +1536,7 @@ name = "espforge-drivers"
 version = "0.9.5"
 dependencies = [
  "embedded-graphics",
+ "embedded-hal 1.0.0",
  "embedded-hal-async",
  "esp-hal",
  "espforge-runtime",
@@ -1561,19 +1562,16 @@ version = "0.9.5"
 dependencies = [
  "anyhow",
  "esp-metadata-generated",
- "espf",
  "espforge-diagnostics",
  "espforge-elements",
  "espforge-ir",
  "espforge-schema",
- "espforge_examples",
  "prettyplease",
  "proc-macro2",
  "quote",
  "serde",
  "serde_json",
  "syn 3.0.8",
- "tempfile",
  "toml",
  "toml_edit 0.22.27",
 ]
@@ -1581,9 +1579,21 @@ dependencies = [
 [[package]]
 name = "espforge-ir"
 version = "0.9.5"
+
+[[package]]
+name = "espforge-pkg"
+version = "0.9.5"
 dependencies = [
- "esp-metadata-generated",
- "espforge-diagnostics",
+ "espforge-core",
+ "espforge-schema",
+ "flate2",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "ureq",
 ]
 
 [[package]]

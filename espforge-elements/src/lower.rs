@@ -7,10 +7,14 @@
 use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espforge_diagnostics::{Diagnostic, codes};
+use espforge_schema::Dependency;
 
-use crate::element::{Element, LowerCx};
+use crate::core::CoreSettings;
+use crate::element::{Element, LowerCx, Lowered};
+use crate::graph::GpioDecl;
 use crate::schema::Session;
-use espforge_ir::model::{Console, GpioDecl, LoweredBoard, Meta};
+use espforge_ir::options::ResolvedOptions;
+use espforge_schema::{Console, Runtime};
 
 /// Lower the hardware sections onto `meta`, in rank order.
 ///
@@ -20,15 +24,36 @@ use espforge_ir::model::{Console, GpioDecl, LoweredBoard, Meta};
 /// lowered after the peripherals they bind to, and services last: a pass over
 /// a failed one below it would only report the same missing reference twice.
 pub fn lower(
-    meta: Meta,
+    core: CoreSettings,
+    options: ResolvedOptions,
     peripherals: &[ParsedNode<'_>],
     devices: &[ParsedNode<'_>],
     services: &[ParsedNode<'_>],
     session: &Session,
-) -> Result<LoweredBoard, Vec<Diagnostic>> {
+) -> Result<Lowered, Vec<Diagnostic>> {
+    let cx = lower_cx(
+        core.clone(),
+        options,
+        peripherals,
+        devices,
+        services,
+        session,
+    );
+    cx.into_board(core)
+}
+
+fn lower_cx<'s>(
+    core: CoreSettings,
+    options: ResolvedOptions,
+    peripherals: &[ParsedNode<'_>],
+    devices: &[ParsedNode<'_>],
+    services: &[ParsedNode<'_>],
+    session: &'s Session,
+) -> LowerCx<'s> {
     let mut cx = LowerCx::with_schema(session.schema());
-    cx.set_meta(&meta);
-    hold_runtime_resources(&mut cx, &meta);
+    cx.set_core(&core);
+    cx.set_options(options);
+    hold_runtime_resources(&mut cx, &core);
     let peripherals: Vec<&ParsedNode<'_>> = peripherals.iter().collect();
     lower_section("peripherals", &peripherals, session, &mut cx);
     check_bus_gpio_declarations(&mut cx);
@@ -38,22 +63,104 @@ pub fn lower(
     // Peripherals are all lowered first, so a `<gpio>` written after the bus
     // that uses its pin still reaches this pass.
     if cx.has_errors() {
-        return cx.into_board(meta);
+        return cx;
     }
     let devices: Vec<&ParsedNode<'_>> = devices.iter().collect();
     lower_section("devices", &devices, session, &mut cx);
     check_unique_binding_params(&mut cx);
     if cx.has_errors() {
-        return cx.into_board(meta);
+        return cx;
     }
     check_bus_modes(&mut cx);
     check_exclusive_driver_modes(&mut cx);
+    check_driver_dependencies(&mut cx);
     if cx.has_errors() {
-        return cx.into_board(meta);
+        return cx;
     }
+    cx.resolve_bus_modes();
     let services: Vec<&ParsedNode<'_>> = services.iter().collect();
     lower_section("services", &services, session, &mut cx);
-    cx.into_board(meta)
+    cx
+}
+
+/// Test-only view of the internal lowering graph before sealing.
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(crate) struct TestBoard {
+    pub meta: CoreSettings,
+    pub devices: Vec<crate::graph::Device>,
+    pub resources: crate::graph::ResourceGraph,
+    pub services: Vec<crate::graph::Service>,
+}
+
+#[cfg(test)]
+impl TestBoard {
+    pub fn bus_mode(&self, bus: crate::graph::BusId) -> crate::graph::BusMode {
+        crate::graph::bus_mode_of(&self.devices, self.meta.runtime, bus)
+    }
+
+    pub fn service_features(&self) -> Vec<&str> {
+        self.services
+            .iter()
+            .filter_map(|service| match service {
+                crate::graph::Service::Protocol(protocol) => Some(protocol.feature.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn max_service_heap(&self) -> Option<u32> {
+        self.services
+            .iter()
+            .filter_map(|service| match service {
+                crate::graph::Service::Protocol(protocol) => protocol.heap_bytes,
+                _ => None,
+            })
+            .max()
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(crate) struct RawLowered {
+    pub board: TestBoard,
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// Test-only lowering entry point that returns the internal graph view.
+#[cfg(test)]
+pub(crate) fn lower_raw(
+    meta: CoreSettings,
+    options: ResolvedOptions,
+    peripherals: &[ParsedNode<'_>],
+    devices: &[ParsedNode<'_>],
+    services: &[ParsedNode<'_>],
+    session: &Session,
+) -> Result<RawLowered, Vec<Diagnostic>> {
+    let cx = lower_cx(
+        meta.clone(),
+        options,
+        peripherals,
+        devices,
+        services,
+        session,
+    );
+    if cx.has_errors() {
+        return Err(cx.into_board(meta).expect_err("errors were reported"));
+    }
+    let (devices, resources, services, warnings, options) = cx.snapshot();
+    Ok(RawLowered {
+        board: TestBoard {
+            meta,
+            devices,
+            resources,
+            services,
+        },
+        warnings: {
+            let _ = options;
+            warnings
+        },
+    })
 }
 
 /// Record what the generated `main()` takes for itself, before any element is
@@ -63,7 +170,7 @@ pub fn lower(
 /// timer group timer and an interrupt line of its own. Holding those names in
 /// the graph turns a spec that asks for the same silicon into a located error
 /// instead of a collision nobody sees until hardware.
-fn hold_runtime_resources(cx: &mut LowerCx<'_>, meta: &Meta) {
+fn hold_runtime_resources(cx: &mut LowerCx<'_>, meta: &CoreSettings) {
     if meta.console == Console::Uart {
         cx.hold(
             "UART0",
@@ -85,7 +192,7 @@ fn hold_runtime_resources(cx: &mut LowerCx<'_>, meta: &Meta) {
             "remove `<ota />` from `# espforge` if another element needs raw FLASH access",
         );
     }
-    if meta.runtime == espforge_ir::model::Runtime::Embassy {
+    if meta.runtime == Runtime::Embassy {
         cx.hold(
             "TIMG0.timer0",
             "the embassy tick (`esp_rtos::start`)",
@@ -148,7 +255,7 @@ fn check_unique_binding_params(cx: &mut LowerCx<'_>) {
     // (bus, parameter, value, tag, id, span) for every device whose bus names a
     // unique parameter and whose binding carries one.
     type Entry = (
-        espforge_ir::model::BusId,
+        crate::graph::BusId,
         String,
         u32,
         String,
@@ -156,16 +263,16 @@ fn check_unique_binding_params(cx: &mut LowerCx<'_>) {
         std::ops::Range<usize>,
     );
     let mut devices: Vec<Entry> = Vec::new();
-    for device in cx
-        .devices()
-        .iter()
-        .filter_map(espforge_ir::model::Device::as_bus)
-    {
+    for device in cx.devices().iter().filter_map(crate::graph::Device::as_bus) {
         let bus = device.transport.bus();
         let Some(resource) = cx.bus(bus) else {
             continue;
         };
-        let Some(unique) = resource.binding().unique_param.as_ref() else {
+        let Some(contract) = crate::resource::binding_contract(cx.schema(), resource.class())
+        else {
+            continue;
+        };
+        let Some(unique) = contract.unique_param.as_ref() else {
             continue;
         };
         let Some(value) = device.transport.number(&unique.name) else {
@@ -181,7 +288,7 @@ fn check_unique_binding_params(cx: &mut LowerCx<'_>) {
         ));
     }
 
-    let mut claimed: Vec<(espforge_ir::model::BusId, String, u32)> = Vec::new();
+    let mut claimed: Vec<(crate::graph::BusId, String, u32)> = Vec::new();
     let mut conflicts: Vec<(
         espforge_diagnostics::DiagCode,
         std::ops::Range<usize>,
@@ -205,7 +312,11 @@ fn check_unique_binding_params(cx: &mut LowerCx<'_>) {
         let Some(resource) = cx.bus(*bus) else {
             continue;
         };
-        let Some(unique) = resource.binding().unique_param.as_ref() else {
+        let Some(contract) = crate::resource::binding_contract(cx.schema(), resource.class())
+        else {
+            continue;
+        };
+        let Some(unique) = contract.unique_param.as_ref() else {
             continue;
         };
         conflicts.push((
@@ -231,12 +342,8 @@ fn check_unique_binding_params(cx: &mut LowerCx<'_>) {
 fn check_bus_modes(cx: &mut LowerCx<'_>) {
     // Collect first: reporting needs `&mut cx`, which the device list borrow
     // forbids while it is alive.
-    let mut buses: Vec<espforge_ir::model::BusId> = Vec::new();
-    for device in cx
-        .devices()
-        .iter()
-        .filter_map(espforge_ir::model::Device::as_bus)
-    {
+    let mut buses: Vec<crate::graph::BusId> = Vec::new();
+    for device in cx.devices().iter().filter_map(crate::graph::Device::as_bus) {
         if !buses.contains(&device.bus()) {
             buses.push(device.bus());
         }
@@ -244,7 +351,7 @@ fn check_bus_modes(cx: &mut LowerCx<'_>) {
     let mut conflicts: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     for bus in buses {
         // The state owns the decision; this check only reports it.
-        if cx.bus_mode_state(bus) != espforge_ir::model::BusModeState::Conflicting {
+        if cx.bus_mode_state(bus) != crate::graph::BusModeState::Conflicting {
             continue;
         }
         // The bus is mixed, so both kinds exist. Only this error path needs to
@@ -252,12 +359,12 @@ fn check_bus_modes(cx: &mut LowerCx<'_>) {
         let blocking = cx
             .devices()
             .iter()
-            .filter_map(espforge_ir::model::Device::as_bus)
+            .filter_map(crate::graph::Device::as_bus)
             .find(|other| other.bus() == bus && other.driver.runtimes.blocking_only());
         let asynchronous = cx
             .devices()
             .iter()
-            .filter_map(espforge_ir::model::Device::as_bus)
+            .filter_map(crate::graph::Device::as_bus)
             .find(|other| other.bus() == bus && other.driver.runtimes.async_only());
         let (Some(blocking), Some(asynchronous)) = (blocking, asynchronous) else {
             continue;
@@ -294,25 +401,21 @@ fn check_exclusive_driver_modes(cx: &mut LowerCx<'_>) {
     let mut first: Vec<(String, &'static str, String, String)> = Vec::new();
     let mut conflicts: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let mut reported: Vec<String> = Vec::new();
-    for device in cx
-        .devices()
-        .iter()
-        .filter_map(espforge_ir::model::Device::as_bus)
-    {
+    for device in cx.devices().iter().filter_map(crate::graph::Device::as_bus) {
         // The mode the bus resolves to, which is what emission reads for the
         // dependency's feature set: a dual-mode driver follows its bus, so a
         // blocking-only device beside it decides the answer. Asking the
         // project's runtime instead reported a conflict on a pair that both
         // use the blocking API.
         let state = cx.bus_mode_state(device.bus());
-        if state == espforge_ir::model::BusModeState::Conflicting {
+        if state == crate::graph::BusModeState::Conflicting {
             // `E0909` already names this bus and the pair on it. The bus has
             // no mode to compare, so this check would only repeat that error.
             continue;
         }
         let mode = match state.resolve(cx.runtime()) {
-            espforge_ir::model::BusMode::Async => "async",
-            espforge_ir::model::BusMode::Blocking => "blocking",
+            crate::graph::BusMode::Async => "async",
+            crate::graph::BusMode::Blocking => "blocking",
         };
         // The crates whose two halves are one feature each: lowering already
         // kept their names.
@@ -352,6 +455,159 @@ fn check_exclusive_driver_modes(cx: &mut LowerCx<'_>) {
     }
 }
 
+/// Two drivers that name one crate from different sources cannot share a
+/// project: Cargo would silently pick one. Report the conflict at the second
+/// device so the user sees the `.espf` element that has to change.
+fn check_driver_dependencies(cx: &mut LowerCx<'_>) {
+    struct Sighting {
+        tag: String,
+        id: String,
+        span: std::ops::Range<usize>,
+        manifest: String,
+        dependencies: Vec<Dependency>,
+    }
+    let mut sightings: Vec<Sighting> = Vec::new();
+    for device in cx.devices() {
+        let Some(driver) = device.driver() else {
+            continue;
+        };
+        // The mode emission will apply to the dependency features. A mixed
+        // bus already reported `E0909` and has no mode to resolve.
+        let asynchronous = match device {
+            crate::graph::Device::Bus(bus) => {
+                let state = cx.bus_mode_state(bus.bus());
+                if state == crate::graph::BusModeState::Conflicting {
+                    continue;
+                }
+                state.resolve(cx.runtime()) == crate::graph::BusMode::Async
+            }
+            crate::graph::Device::Pins(_) => cx.runtime() == Runtime::Embassy,
+            _ => continue,
+        };
+        let class = match device {
+            crate::graph::Device::Bus(bus) => Some(bus.transport.class()),
+            _ => None,
+        };
+        let mut dependencies = recipe_dependencies(cx.schema(), device.tag(), class).to_vec();
+        for dependency in &mut dependencies {
+            dependency.use_mode(asynchronous);
+        }
+        if dependencies.is_empty() {
+            continue;
+        }
+        let manifest = driver
+            .manifest
+            .clone()
+            .unwrap_or_else(|| format!("bundled <{}>", device.tag()));
+        sightings.push(Sighting {
+            tag: device.tag().to_string(),
+            id: device.id().raw.clone(),
+            span: device.id().span.clone(),
+            manifest,
+            dependencies,
+        });
+    }
+    // An external peripheral package names crates too; its dependencies join
+    // the same source-conflict check so Cargo cannot pick one silently.
+    let asynchronous = cx.runtime() == Runtime::Embassy;
+    for resource in cx.buses() {
+        let Some(element) = cx.schema().element(resource.class()) else {
+            continue;
+        };
+        if element.peripheral.is_none() || element.dependencies.is_empty() {
+            continue;
+        }
+        let mut dependencies = element.dependencies.clone();
+        for dependency in &mut dependencies {
+            dependency.use_mode(asynchronous);
+        }
+        sightings.push(Sighting {
+            tag: resource.class().to_string(),
+            id: resource.id().raw.clone(),
+            span: resource.id().span.clone(),
+            manifest: element
+                .source
+                .clone()
+                .unwrap_or_else(|| format!("bundled <{}>", resource.class())),
+            dependencies,
+        });
+    }
+
+    let mut first: Vec<(String, Dependency, String, String, String)> = Vec::new();
+    let mut conflicts: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let mut reported: Vec<String> = Vec::new();
+    for sighting in sightings {
+        for dependency in sighting.dependencies {
+            let known = first
+                .iter()
+                .position(|(package, ..)| *package == dependency.package);
+            let Some(index) = known else {
+                first.push((
+                    dependency.package.clone(),
+                    dependency,
+                    sighting.tag.clone(),
+                    sighting.id.clone(),
+                    sighting.manifest.clone(),
+                ));
+                continue;
+            };
+            let (_, kept, first_tag, first_id, first_manifest) = &first[index];
+            if kept.same_source(&dependency) || reported.contains(&dependency.package) {
+                continue;
+            }
+            reported.push(dependency.package.clone());
+            let mut label = format!(
+                "<{} id=\"{}\"> names `{}` with a different source than <{first_tag} id=\"{first_id}\"> (`{}` vs `{first_manifest}`)",
+                sighting.tag, sighting.id, dependency.package, sighting.manifest
+            );
+            if let (Some(kept_version), Some(wanted_version)) = (&kept.version, &dependency.version)
+            {
+                label.push_str(&format!(
+                    "; `{kept_version}` and `{wanted_version}` do not overlap"
+                ));
+            }
+            label.push_str("; use one source, narrow a requirement, or rename one crate");
+            conflicts.push((sighting.span.clone(), label));
+        }
+    }
+    for (span, label) in conflicts {
+        cx.report(
+            codes::DEVICE_DRIVER_DEPENDENCY_CONFLICT,
+            span,
+            "driver dependency conflict",
+            label,
+        );
+    }
+}
+
+/// The effective dependency list of one driver recipe, for its bus transport.
+fn recipe_dependencies<'a>(
+    schema: &'a espforge_schema::Schema,
+    tag: &str,
+    class: Option<&str>,
+) -> &'a [Dependency] {
+    let Some(element) = schema.element(tag) else {
+        return &[];
+    };
+    let Some(recipe) = element.driver.as_ref() else {
+        return &[];
+    };
+    let selected = if recipe.transports.is_empty() {
+        recipe
+    } else {
+        let wanted = class.unwrap_or("none");
+        let Some(known) = recipe.transports.iter().find(|known| known.bus == wanted) else {
+            return &[];
+        };
+        known
+    };
+    if selected.dependencies.is_empty() {
+        &element.dependencies
+    } else {
+        &selected.dependencies
+    }
+}
+
 fn lower_section<'s>(
     section: &str,
     nodes: &[&ParsedNode<'_>],
@@ -370,6 +626,15 @@ fn lower_section<'s>(
                 let checkpoint = cx.checkpoint();
                 if element.lower(node, definition, cx).is_err() {
                     cx.rollback(checkpoint);
+                } else if section == "devices"
+                    && let Some(interface) = definition.provides.as_deref()
+                {
+                    // Register device-as-provider interfaces. Binding another
+                    // device's pin to a provider is deferred until a pin
+                    // target can name a provider pin, so registering here does
+                    // not claim expander support.
+                    let id = cx.ident(node);
+                    cx.add_provider(interface, id.raw);
                 }
             }
             None => {

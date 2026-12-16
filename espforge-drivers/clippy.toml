@@ -1,0 +1,28 @@
+# Firmware boundary: no host heap/IO, no process exit, no panic macros.
+# These lints are enabled with `cfg_attr(not(test), deny(...))` in `lib.rs`;
+# the `cfg(test)` allow in `lib.rs` and the test files permits test-only panics.
+disallowed-types = [
+    { path = "std::boxed::Box", reason = "no_std drivers: no heap boxes" },
+    { path = "std::collections::HashMap", reason = "no_std drivers: no heap maps" },
+    { path = "std::collections::HashSet", reason = "no_std drivers: no heap sets" },
+    { path = "std::string::String", reason = "no_std drivers: use fixed buffers" },
+    { path = "std::vec::Vec", reason = "no_std drivers: use fixed buffers" },
+    { path = "std::fs::File", reason = "drivers have no host filesystem" },
+    { path = "std::net::TcpStream", reason = "drivers do not use std net" },
+    { path = "std::net::UdpSocket", reason = "drivers do not use std net" },
+    { path = "std::path::PathBuf", reason = "drivers have no host paths" },
+    { path = "std::process::Command", reason = "drivers cannot spawn host processes" },
+    { path = "std::thread::Thread", reason = "drivers do not create host threads" },
+]
+disallowed-methods = [
+    { path = "std::process::exit", reason = "drivers must not exit" },
+    { path = "std::thread::spawn", reason = "drivers do not create host threads" },
+    { path = "std::env::args", reason = "drivers have no host arguments" },
+]
+disallowed-macros = [
+    { path = "std::print", reason = "drivers log through `log`" },
+    { path = "std::println", reason = "drivers log through `log`" },
+    { path = "std::eprint", reason = "drivers log through `log`" },
+    { path = "std::eprintln", reason = "drivers log through `log`" },
+    { path = "std::dbg", reason = "drivers log through `log`" },
+]

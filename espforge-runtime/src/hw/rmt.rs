@@ -104,10 +104,9 @@ impl<Dm: DriverMode> RmtTxChannel<Dm> {
 impl RmtTxChannel<esp_hal::Blocking> {
     /// Transmit one pulse-code sequence and wait for it to finish.
     pub fn transmit(&mut self, data: &[PulseCode]) -> Result<(), RmtError> {
-        let channel = self
-            .channel
-            .take()
-            .expect("an RMT TX channel is present between transmissions");
+        let Some(channel) = self.channel.take() else {
+            return Err(RmtError::InvalidArgument);
+        };
         let transaction = match channel.transmit(data) {
             Ok(transaction) => transaction,
             Err((error, channel)) => {
@@ -148,10 +147,9 @@ impl<Dm: DriverMode> RmtRxChannel<Dm> {
 impl RmtRxChannel<esp_hal::Blocking> {
     /// Receive one pulse-code sequence into `buffer`, returning its length.
     pub fn receive(&mut self, buffer: &mut [PulseCode]) -> Result<usize, RmtError> {
-        let channel = self
-            .channel
-            .take()
-            .expect("an RMT RX channel is present between receptions");
+        let Some(channel) = self.channel.take() else {
+            return Err(RmtError::InvalidArgument);
+        };
         let transaction = match channel.receive(buffer) {
             Ok(transaction) => transaction,
             Err((error, channel)) => {
@@ -181,11 +179,10 @@ pub type BlockingRmtRxEndpoint = RmtRxChannel<esp_hal::Blocking>;
 impl RmtTxChannel<esp_hal::Async> {
     /// Transmit one pulse-code sequence and await its completion.
     pub async fn transmit(&mut self, data: &[PulseCode]) -> Result<(), RmtError> {
-        self.channel
-            .as_mut()
-            .expect("an RMT TX channel is present between transmissions")
-            .transmit(data)
-            .await
+        let Some(channel) = self.channel.as_mut() else {
+            return Err(RmtError::InvalidArgument);
+        };
+        channel.transmit(data).await
     }
 }
 
@@ -193,11 +190,10 @@ impl RmtTxChannel<esp_hal::Async> {
 impl RmtRxChannel<esp_hal::Async> {
     /// Receive one pulse-code sequence into `buffer`, awaiting completion.
     pub async fn receive(&mut self, buffer: &mut [PulseCode]) -> Result<usize, RmtError> {
-        self.channel
-            .as_mut()
-            .expect("an RMT RX channel is present between receptions")
-            .receive(buffer)
-            .await
+        let Some(channel) = self.channel.as_mut() else {
+            return Err(RmtError::InvalidArgument);
+        };
+        channel.receive(buffer).await
     }
 }
 
@@ -220,17 +216,14 @@ pub fn _probe_tx_blocking(
 ) -> Result<(), RmtError> {
     use esp_hal::rmt::{Rmt, TxChannelCreator};
 
-    let rmt = Rmt::new(peripheral, Rate::from_mhz(80)).expect("probe: RMT clock");
+    let rmt = Rmt::new(peripheral, Rate::from_mhz(80)).map_err(|_| RmtError::InvalidArgument)?;
     let channel = rmt
         .channel0
         .configure_tx(&TxChannelConfig::default())
-        .expect("probe: TX channel")
+        .map_err(|_| RmtError::InvalidArgument)?
         .with_pin(pin);
-    let _channel = channel
-        .transmit(data)
-        .expect("probe: transmit")
-        .wait()
-        .expect("probe: wait");
+    let transaction = channel.transmit(data).map_err(|(error, _)| error)?;
+    let _channel = transaction.wait().map_err(|(error, _)| error)?;
     Ok(())
 }
 
@@ -250,18 +243,18 @@ pub async fn _probe_tx_rx_async(
     use esp_hal::rmt::{Rmt, RxChannelCreator, TxChannelCreator};
 
     let rmt = Rmt::new(peripheral, Rate::from_mhz(80))
-        .expect("probe: RMT clock")
+        .map_err(|_| RmtError::InvalidArgument)?
         .into_async();
     let mut tx = rmt
         .channel0
         .configure_tx(&TxChannelConfig::default())
-        .expect("probe: TX channel")
+        .map_err(|_| RmtError::InvalidArgument)?
         .with_pin(tx_pin);
     tx.transmit(data).await?;
     let mut rx = rmt
         .channel2
         .configure_rx(&RxChannelConfig::default())
-        .expect("probe: RX channel")
+        .map_err(|_| RmtError::InvalidArgument)?
         .with_pin(rx_pin);
     rx.receive(buffer).await
 }

@@ -9,50 +9,38 @@
 //! hand-written class (UART) emits its own. The walk itself knows no class
 //! name, so a packaged peripheral gets a raw handle without touching this file.
 
-use espforge_ir::{Board, BusDevice, BusId, Resource, Runtime};
+use crate::codegen::values;
+use crate::naming;
+use espforge_ir::{Board, Node};
+use espforge_schema::Runtime;
+use espforge_schema::Schema;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
 use super::EmitCx;
-use super::bus::{gpio, int, parity, peripheral_access, runtime_type, stop_bits};
+use super::bus::{gpio, int, peripheral_access, runtime_type};
 
-/// Emit a raw handle for every bus that no device binds to.
-pub(super) fn emit_raw_buses(board: &Board, cx: &mut EmitCx) {
-    let bound: Vec<BusId> = board
-        .devices
-        .iter()
-        .filter_map(|device| device.as_bus().map(BusDevice::bus))
-        .collect();
-    for (index, resource) in board.resources.buses().iter().enumerate() {
-        let slot = BusId(index);
-        if bound.contains(&slot) {
-            continue;
-        }
-        if let Some((ty, value)) = super::bus::catalogue_raw(cx, board, slot, resource) {
-            emit_handle(cx, board, resource, ty, value);
-            continue;
-        }
-        if resource.class() == "uart" {
-            emit_uart(cx, board, resource);
-        }
-        // `<rmt>` with no channel is intentionally field-less: `Rmt` is a
-        // bucket of unconfigured channel creators and cannot own a pin, so a
-        // raw handle would expose nothing usable. Raw pulse access is always an
-        // `<rmt_tx>`/`<rmt_rx>` channel (or a `bus "rmt"` driver), never
-        // `<rmt>` itself.
+/// Emit a raw handle for one bus that no device binds to.
+pub(super) fn emit_raw_bus(board: &Board, schema: &Schema, resource: &Node, cx: &mut EmitCx) {
+    if let Some((ty, value)) = super::bus::catalogue_raw(cx, schema, board, resource) {
+        emit_handle(cx, board, resource, ty, value);
+        return;
+    }
+    if resource.tag == "uart" {
+        emit_uart(cx, schema, board, resource);
     }
 }
 
 /// One catalogue handle as a `Devices` field, wrapped on an embassy board.
 fn emit_handle(
     cx: &mut EmitCx,
-    board: &Board,
-    resource: &Resource,
+    _board: &Board,
+    resource: &Node,
     ty: TokenStream,
     value: TokenStream,
 ) {
-    let name = format_ident!("{}", resource.id().rust_name());
-    if board.meta.runtime == Runtime::Embassy {
+    let name = format_ident!("{}", naming::rust_ident(resource.id.as_str()));
+    if cx.runtime() == Runtime::Embassy {
         cx.device_field(quote! { pub #name: espforge_runtime::AsyncMutex<#ty>, });
         cx.device_init(quote! { #name: espforge_runtime::AsyncMutex::new(#value), });
     } else {
@@ -61,10 +49,10 @@ fn emit_handle(
     }
 }
 
-fn emit_uart(cx: &mut EmitCx, board: &Board, resource: &Resource) {
-    let name = format_ident!("{}", resource.id().rust_name());
+fn emit_uart(cx: &mut EmitCx, schema: &Schema, _board: &Board, resource: &Node) {
+    let name = format_ident!("{}", naming::rust_ident(resource.id.as_str()));
     let recorded = (
-        resource.peripheral(),
+        resource.text("peripheral"),
         resource.pin("tx"),
         resource.pin("rx"),
         resource.number("baud"),
@@ -72,21 +60,52 @@ fn emit_uart(cx: &mut EmitCx, board: &Board, resource: &Resource) {
     let (Some(peripheral), Some(tx), Some(rx), Some(baud)) = recorded else {
         cx.bug(format!(
             "`<{}>` is missing a value the UART builder reads",
-            resource.class()
+            resource.tag.as_str()
         ));
         return;
     };
     let peripheral = peripheral_access(cx, peripheral);
-    let tx = gpio(cx, tx.pin().0);
-    let rx = gpio(cx, rx.pin().0);
-    let baud = int(baud);
-    let Some(framing) = resource.framing().copied() else {
-        cx.bug(format!("`<{}>` records no UART framing", resource.class()));
+    let (Some(tx), Some(rx)) = (tx.pin(), rx.pin()) else {
+        cx.bug(format!(
+            "`<{}>` has an unresolved UART pin",
+            resource.tag.as_str()
+        ));
         return;
     };
-    let parity = parity(framing.parity);
-    let stop_bits = stop_bits(framing.stop_bits);
-    let runtime = runtime_type(board.meta.runtime);
+    let tx = gpio(cx, tx.0);
+    let rx = gpio(cx, rx.0);
+    let baud = int(baud);
+    let Ok(parity_token) = values::token(schema, &resource.tag, false, &resource.params, "parity")
+    else {
+        cx.bug(format!("`<{}>` records no UART parity", resource.tag));
+        return;
+    };
+    let Ok(stop_token) = values::token(schema, &resource.tag, false, &resource.params, "stop_bits")
+    else {
+        cx.bug(format!("`<{}>` records no UART stop bits", resource.tag));
+        return;
+    };
+    let parity = match parity_token {
+        "none" => quote! { espforge_runtime::Parity::None },
+        "even" => quote! { espforge_runtime::Parity::Even },
+        "odd" => quote! { espforge_runtime::Parity::Odd },
+        other => {
+            cx.bug(format!("`<{}>` parity `{other}` is unknown", resource.tag));
+            return;
+        }
+    };
+    let stop_bits = match stop_token {
+        "1" => quote! { espforge_runtime::StopBits::_1 },
+        "2" => quote! { espforge_runtime::StopBits::_2 },
+        other => {
+            cx.bug(format!(
+                "`<{}>` stop bits `{other}` is unknown",
+                resource.tag
+            ));
+            return;
+        }
+    };
+    let runtime = runtime_type(cx.runtime());
     let init = quote! {
         espforge_runtime::UartDevice::build(
             #peripheral,

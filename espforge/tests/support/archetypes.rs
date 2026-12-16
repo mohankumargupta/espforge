@@ -1,12 +1,12 @@
-//! The archetype compile matrix, shared by the compile gate and coverage.
+//! The archetype compile matrix for the compile gate.
 //!
-//! `generated_projects_compile.rs` compiles these cases; `golden_coverage.rs`
-//! proves every golden cell is reachable from one. Keeping the list here means
-//! the coverage proof cannot drift from the gate it is proving.
+//! `generated_projects_compile.rs` compiles these cases. Keeping the list here
+//! means the compile gate stays separate from the reference cells declared in
+//! each example's `example.toml`.
 
-use espforge_ir::model::Runtime;
+use espforge_schema::Runtime;
 
-/// The runtime name as it appears in a golden slug.
+/// The runtime name as it appears in a cell slug.
 impl Case {
     pub fn runtime_name(&self) -> &'static str {
         match self.runtime {
@@ -381,7 +381,7 @@ pub const CASES: &[Case] = &[
              # services\n",
         ),
     },
-    // Everything below closes a coverage gap: the golden matrix declares a
+    // Everything below closes a coverage gap: the cell matrix declares a
     // cell for these examples that no case above compiles. The chip is the
     // one the example declares first, except `ws2812_async`, whose only cell is
     // `esp32s3` (the Xtensa target is skipped when its toolchain is absent).

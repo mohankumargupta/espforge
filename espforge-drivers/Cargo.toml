@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 espforge-runtime = { workspace = true }
+embedded-hal = "1.0"
 embedded-graphics = { version = "0.8", optional = true }
 ssd1306 = { version = "0.9", default-features = false, features = ["graphics"], optional = true }
 # ssd1306 0.9's async impls are expanded by maybe-async-cfg; 0.2.5 rewrites
@@ -66,6 +67,10 @@ ws2812-rmt-async = ["ws2812-rmt", "espforge-runtime/embassy"]
 # Drivers only build for esp targets, so keep esp-hal invisible to host builds.
 [target.'cfg(any(target_arch = "riscv32", target_arch = "xtensa"))'.dependencies]
 esp-hal = { version = "1", features = ["unstable"] }
+
+# Host simulation tests drive the async driver code with mock SPI devices.
+[target.'cfg(not(any(target_arch = "riscv32", target_arch = "xtensa")))'.dependencies]
+embedded-hal-async = "1.0"
 
 [lints]
 workspace = true

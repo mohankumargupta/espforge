@@ -18,21 +18,130 @@
 //! Derived option names come from `derived=#true` in the schema; there is no
 //! hand-kept list.
 
+use crate::core::CoreSettings;
 use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espf::value::Value;
 use espforge_diagnostics::{Diagnostic, codes};
-use espforge_ir::chips;
-use espforge_ir::model::{Console, Meta, Runtime};
-use espforge_schema::{Kind, OptValue, OptionDef, Schema, schema};
+use espforge_ir::options::{OptValue, ResolvedOptions};
+use espforge_schema::{Console, Kind, LogLevel, OptionDef, Runtime, Schema, chips, schema};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 // ------------------------------------------------------------------ answers
 
-pub use espforge_ir::options::{
-    Answer, Answers, DerivedInputs, OptionValueState, Origin, Resolved, ResolvedOptions, Why,
-};
+/// Where an answered option came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// Given in the `.espf`; span of the value.
+    Espf(Range<usize>),
+    /// Given on the command line.
+    Flag,
+}
+
+/// One option value the user asked for explicitly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub value: OptValue,
+    pub origin: Origin,
+}
+
+/// What the user asked for explicitly: `<options .../>` plus flags.
+#[derive(Debug, Clone)]
+pub struct Answers {
+    pub defaults: bool,
+    pub values: BTreeMap<String, Answer>,
+    /// Span used for errors caused by defaults.
+    pub fallback_span: Range<usize>,
+}
+
+impl Answers {
+    /// No explicit answers; `fallback` is where default-caused errors point.
+    pub fn empty(fallback: Range<usize>) -> Self {
+        Self {
+            defaults: true,
+            values: BTreeMap::new(),
+            fallback_span: fallback,
+        }
+    }
+}
+
+/// Facts the derived flags and checks are computed from.
+#[derive(Debug, Clone, Default)]
+pub struct DerivedInputs {
+    /// Tag and span of every element in `# peripherals`.
+    pub peripherals: Vec<(String, Range<usize>)>,
+    /// Span of `<console>` in `# espforge`, if present.
+    pub console_span: Option<Range<usize>>,
+}
+
+/// Why an option has its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    Explicit(Origin),
+    Default,
+    /// Computed; optional span of what it was computed from, and a reason.
+    Derived(Option<Range<usize>>, String),
+    /// Turned on because another option requires it.
+    Implied(String),
+}
+
+impl Why {
+    /// The source span this reason points at, when it has one.
+    pub fn span(&self) -> Option<Range<usize>> {
+        match self {
+            Why::Explicit(Origin::Espf(s)) => Some(s.clone()),
+            Why::Derived(Some(s), _) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    /// The reason in words, for a diagnostic's label.
+    pub fn describe(&self) -> String {
+        match self {
+            Why::Explicit(Origin::Espf(_)) => "set in <options>".into(),
+            Why::Explicit(Origin::Flag) => "set by a command-line flag".into(),
+            Why::Default => "its default".into(),
+            Why::Derived(_, reason) => reason.clone(),
+            Why::Implied(by) => format!("implied by `{by}`"),
+        }
+    }
+}
+
+/// Which pass decided one value, and whether a later pass suppressed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionValueState {
+    /// No pass has filled it. A resolved set never holds one.
+    Unset,
+    /// The user wrote it in `<options>` or on a command-line flag.
+    Explicit,
+    /// The schema's default filled it.
+    Defaulted,
+    /// A `derived=#true` option the project computed.
+    Derived,
+    /// Another option's `requires` turned it on.
+    Implied,
+    /// A default the chip's `compatible` block hides.
+    SuppressedByCompat,
+    /// A default whose `selection_group` holds a deliberate choice.
+    SuppressedByGroup,
+}
+
+/// One resolved option: its value, why, and which pass set it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    pub value: OptValue,
+    pub why: Why,
+    /// The pass that set `value`. `Off` defaults keep their reason in `why`.
+    pub state: OptionValueState,
+}
+
+impl Resolved {
+    /// Whether the value counts as switched on.
+    pub fn is_on(&self) -> bool {
+        self.value.is_on()
+    }
+}
 
 fn expected_kind(kind: &Kind) -> &'static str {
     match kind {
@@ -197,61 +306,124 @@ pub fn derived_inputs(espforge: &[ParsedNode], peripherals: &[ParsedNode]) -> De
     }
 }
 
-/// The value of a derived flag, from the facts it is computed from.
+/// A derived option's value, or that the option is absent for this project.
+enum Derived {
+    Value(OptValue, Option<Range<usize>>, String),
+    Absent,
+}
+
+/// The value of a derived option, from the facts it is computed from.
 ///
-/// `None` means this slice has no rule for that derived name; the schema only
-/// marks flags a stage actually computes (`embassy` today).
-fn derived_flag(
-    name: &str,
-    core: &Meta,
-    derived: &DerivedInputs,
-) -> Option<(bool, Option<Range<usize>>, String)> {
-    match name {
+/// `None` means this slice has no rule for that derived name.
+fn derived_value(name: &str, core: &CoreSettings, derived: &DerivedInputs) -> Option<Derived> {
+    let logger_rule = |rule: Option<LogLevel>| match rule {
+        None => "inherit".to_string(),
+        Some(level) => level.choice().to_string(),
+    };
+    Some(match name {
         "embassy" => {
             let on = core.runtime == Runtime::Embassy;
-            Some((
-                on,
+            Derived::Value(
+                OptValue::Bool(on),
                 None,
                 if on {
                     "derived from <runtime type=\"embassy\" />".into()
                 } else {
                     "off because <runtime type=\"blocking\" />".into()
                 },
-            ))
+            )
         }
         "wifi" => {
             let radio = derived.peripherals.iter().find(|(t, _)| t == "wifi");
-            Some((
-                radio.is_some(),
+            Derived::Value(
+                OptValue::Bool(radio.is_some()),
                 radio.map(|(_, s)| s.clone()),
                 if radio.is_some() {
                     "derived from <wifi> in # peripherals".into()
                 } else {
                     "off because there is no <wifi> in # peripherals".into()
                 },
-            ))
+            )
         }
         "ota" => {
             let on = core.ota.is_some();
-            Some((
-                on,
+            Derived::Value(
+                OptValue::Bool(on),
                 None,
                 if on {
                     "derived from <ota /> in # espforge".into()
                 } else {
                     "off because there is no <ota /> in # espforge".into()
                 },
-            ))
+            )
         }
-        _ => None,
-    }
+        "runtime" => Derived::Value(
+            OptValue::Str(core.runtime.as_str().into()),
+            None,
+            "derived from <runtime> in # espforge".into(),
+        ),
+        "console" => Derived::Value(
+            OptValue::Str(core.console.as_str().into()),
+            None,
+            "derived from <console> in # espforge".into(),
+        ),
+        "ota_flash_size" => match core.ota {
+            Some(ota) => Derived::Value(
+                OptValue::Str(ota.flash_size.choice().into()),
+                None,
+                "derived from <ota> in # espforge".into(),
+            ),
+            None => Derived::Absent,
+        },
+        "ota_rollback" => match core.ota {
+            Some(ota) => Derived::Value(
+                OptValue::Bool(ota.rollback),
+                None,
+                "derived from <ota> in # espforge".into(),
+            ),
+            None => Derived::Absent,
+        },
+        "logger" => Derived::Value(
+            OptValue::Bool(core.logger.is_some()),
+            None,
+            if core.logger.is_some() {
+                "derived from <logger> in # espforge".into()
+            } else {
+                "off because there is no <logger /> in # espforge".into()
+            },
+        ),
+        "logger_level" => match core.logger {
+            Some(config) => Derived::Value(
+                OptValue::Str(config.level.choice().into()),
+                None,
+                "derived from <logger> in # espforge".into(),
+            ),
+            None => Derived::Absent,
+        },
+        "logger_drivers" | "logger_network" | "logger_hal" => match core.logger {
+            Some(config) => {
+                let level = match name {
+                    "logger_drivers" => config.drivers,
+                    "logger_network" => config.network,
+                    _ => config.hal,
+                };
+                Derived::Value(
+                    OptValue::Str(logger_rule(level)),
+                    None,
+                    "derived from <logger> in # espforge".into(),
+                )
+            }
+            None => Derived::Absent,
+        },
+        _ => return None,
+    })
 }
 
 // ------------------------------------------------------------------ resolver
 
 /// Resolve against the option schema embedded from `espf.schema.kdl`.
 pub fn resolve(
-    core: &Meta,
+    core: &CoreSettings,
     answers: &Answers,
     derived: &DerivedInputs,
 ) -> Result<ResolvedOptions, Vec<Diagnostic>> {
@@ -260,10 +432,26 @@ pub fn resolve(
 
 pub fn resolve_with(
     schema: &Schema,
-    core: &Meta,
+    core: &CoreSettings,
     answers: &Answers,
     derived: &DerivedInputs,
 ) -> Result<ResolvedOptions, Vec<Diagnostic>> {
+    let detailed = resolve_detailed_with(schema, core, answers, derived)?;
+    Ok(ResolvedOptions::from_entries(
+        detailed
+            .into_iter()
+            .map(|(name, r)| (name, r.value))
+            .collect(),
+    ))
+}
+
+/// Resolve and keep the reason/state metadata.
+fn resolve_detailed_with(
+    schema: &Schema,
+    core: &CoreSettings,
+    answers: &Answers,
+    derived: &DerivedInputs,
+) -> Result<BTreeMap<String, Resolved>, Vec<Diagnostic>> {
     let mut res = Resolution::new(schema, core, answers, derived);
     // The order is the module's documented order. No pass returns early: a
     // later pass names a different cause, and the corpus expects every cause.
@@ -274,13 +462,13 @@ pub fn resolve_with(
     filter_compat(&mut res);
     enforce_groups(&mut res);
     check_console(&mut res);
-    finish(res)
+    finish_detailed(res)
 }
 
 /// The state the seven passes share, so no pass needs eight arguments.
 struct Resolution<'a> {
     schema: &'a Schema,
-    core: &'a Meta,
+    core: &'a CoreSettings,
     answers: &'a Answers,
     derived: &'a DerivedInputs,
     /// Span a diagnostic points at when the cause is a default.
@@ -292,7 +480,7 @@ struct Resolution<'a> {
 impl<'a> Resolution<'a> {
     fn new(
         schema: &'a Schema,
-        core: &'a Meta,
+        core: &'a CoreSettings,
         answers: &'a Answers,
         derived: &'a DerivedInputs,
     ) -> Self {
@@ -359,7 +547,7 @@ fn apply_derived(res: &mut Resolution<'_>) {
     let map = &mut res.map;
     let errors = &mut res.errors;
     for def in schema.options.iter().filter(|d| d.derived) {
-        let Some((on, span, reason)) = derived_flag(&def.name, core, derived) else {
+        let Some(outcome) = derived_value(&def.name, core, derived) else {
             continue;
         };
         if let Some(Resolved {
@@ -375,17 +563,24 @@ fn apply_derived(res: &mut Resolution<'_>) {
                 codes::OPTION_DERIVED,
                 at,
                 format!("`{}` cannot be set in <options>", def.name),
-                format!("it is derived, not chosen: {reason}; remove it"),
+                "it is derived, not chosen: derived from # espforge elements; remove it",
             ));
         }
-        map.insert(
-            def.name.clone(),
-            Resolved {
-                value: OptValue::Bool(on),
-                why: Why::Derived(span, reason),
-                state: OptionValueState::Derived,
-            },
-        );
+        match outcome {
+            Derived::Value(value, span, reason) => {
+                map.insert(
+                    def.name.clone(),
+                    Resolved {
+                        value,
+                        why: Why::Derived(span, reason),
+                        state: OptionValueState::Derived,
+                    },
+                );
+            }
+            Derived::Absent => {
+                map.remove(&def.name);
+            }
+        }
     }
 }
 
@@ -517,7 +712,7 @@ fn enforce_groups(res: &mut Resolution<'_>) {
                 .map(|d| d.name.clone())
                 .collect()
         };
-        let mut on = active(&map);
+        let mut on = active(map);
         if on.len() > 1 {
             // A default must not fight a deliberate choice: drop defaults
             // when something else was explicitly or implicitly chosen.
@@ -535,7 +730,7 @@ fn enforce_groups(res: &mut Resolution<'_>) {
                         );
                     }
                 }
-                on = active(&map);
+                on = active(map);
             }
         }
         if on.len() > 1 {
@@ -578,13 +773,30 @@ fn check_console(res: &mut Resolution<'_>) {
     }
 }
 
-/// Hand back the resolved set, or every error in source order.
-fn finish(mut res: Resolution<'_>) -> Result<ResolvedOptions, Vec<Diagnostic>> {
+/// Hand back the resolved entries, or every error in source order.
+fn finish_detailed(mut res: Resolution<'_>) -> Result<BTreeMap<String, Resolved>, Vec<Diagnostic>> {
     if res.errors.is_empty() {
-        Ok(ResolvedOptions::from_entries(res.map))
+        Ok(res.map)
     } else {
         res.errors.sort_by_key(|e| e.primary.start);
         Err(res.errors)
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct Detailed(BTreeMap<String, Resolved>);
+
+#[cfg(test)]
+impl Detailed {
+    fn is_on(&self, name: &str) -> bool {
+        self.0.get(name).is_some_and(Resolved::is_on)
+    }
+    fn value(&self, name: &str) -> Option<&OptValue> {
+        self.0.get(name).map(|r| &r.value)
+    }
+    fn get(&self, name: &str) -> Option<&Resolved> {
+        self.0.get(name)
     }
 }
 
@@ -619,7 +831,7 @@ options {
         )
     }
 
-    fn run(src: &str) -> Result<ResolvedOptions, Vec<Diagnostic>> {
+    fn run(src: &str) -> Result<Detailed, Vec<Diagnostic>> {
         let schema = load(SCHEMA).unwrap();
         let p = parse_espf(src);
         let header = p.header_offsets["espforge"];
@@ -627,7 +839,7 @@ options {
         let (core, opt) = core_from_section(header, nodes).unwrap();
         let answers = answers_from_node(&schema, opt, header..header)?;
         let derived = derived_inputs(nodes, &p.sections["peripherals"]);
-        resolve_with(&schema, &core, &answers, &derived)
+        resolve_detailed_with(&schema, &core, &answers, &derived).map(Detailed)
     }
 
     #[test]
@@ -835,7 +1047,7 @@ options {
         let (core, opt) = core_from_section(header, nodes).unwrap();
         let answers = answers_from_node(&schema, opt, header..header).unwrap();
         let derived = derived_inputs(nodes, &p.sections["peripherals"]);
-        let r = resolve_with(&schema, &core, &answers, &derived).unwrap();
+        let r = Detailed(resolve_detailed_with(&schema, &core, &answers, &derived).unwrap());
         assert!(r.is_on("g1"));
         assert!(!r.is_on("g2"));
         assert_eq!(
@@ -930,5 +1142,71 @@ options {
         assert!(!r.is_on("embassy"));
         assert!(!r.is_on("probe-rs"));
         assert!(!r.is_on("stack-smashing-protection"));
+    }
+
+    /// `<options defaults="false" />` drops user bool defaults, but project
+    /// settings still project into the derived option names.
+    #[test]
+    fn project_settings_project_even_when_defaults_are_false() {
+        let schema = crate::schema::schema();
+        let src = file(
+            "esp32c3",
+            "blocking",
+            "  <options defaults=\"false\" />\n  <ota flash_size=\"8MB\" rollback=\"false\" />\n  <logger level=\"debug\" drivers=\"warn\" network=\"error\" hal=\"none\" />\n",
+            "",
+        );
+        let p = parse_espf(&src);
+        let header = p.header_offsets["espforge"];
+        let nodes = &p.sections["espforge"];
+        let (core, opt) = core_from_section(header, nodes).unwrap();
+        let answers = answers_from_node(schema, opt, header..header).unwrap();
+        let derived = derived_inputs(nodes, &p.sections["peripherals"]);
+        let r = resolve_with(schema, &core, &answers, &derived).unwrap();
+        assert_eq!(r.get("runtime"), Some(&OptValue::Str("blocking".into())));
+        assert_eq!(r.get("console"), Some(&OptValue::Str("uart".into())));
+        assert_eq!(r.get("ota"), Some(&OptValue::Bool(true)));
+        assert_eq!(r.get("ota_flash_size"), Some(&OptValue::Str("8MB".into())));
+        assert_eq!(r.get("ota_rollback"), Some(&OptValue::Bool(false)));
+        assert_eq!(r.get("logger"), Some(&OptValue::Bool(true)));
+        assert_eq!(r.get("logger_level"), Some(&OptValue::Str("debug".into())));
+        assert_eq!(r.get("logger_drivers"), Some(&OptValue::Str("warn".into())));
+        assert_eq!(
+            r.get("logger_network"),
+            Some(&OptValue::Str("error".into()))
+        );
+        assert_eq!(r.get("logger_hal"), Some(&OptValue::Str("none".into())));
+    }
+
+    #[test]
+    fn absent_ota_and_logger_leave_their_derived_options_unset() {
+        let schema = crate::schema::schema();
+        let src = file(
+            "esp32c3",
+            "blocking",
+            "  <options defaults=\"false\" />\n",
+            "",
+        );
+        let p = parse_espf(&src);
+        let header = p.header_offsets["espforge"];
+        let nodes = &p.sections["espforge"];
+        let (core, opt) = core_from_section(header, nodes).unwrap();
+        let answers = answers_from_node(schema, opt, header..header).unwrap();
+        let derived = derived_inputs(nodes, &p.sections["peripherals"]);
+        let r = resolve_with(schema, &core, &answers, &derived).unwrap();
+        assert_eq!(r.get("ota"), Some(&OptValue::Bool(false)));
+        assert_eq!(r.get("logger"), Some(&OptValue::Bool(false)));
+        for name in [
+            "ota_flash_size",
+            "ota_rollback",
+            "logger_level",
+            "logger_drivers",
+            "logger_network",
+            "logger_hal",
+        ] {
+            assert!(
+                r.get(name).is_none(),
+                "`{name}` is unset without its element"
+            );
+        }
     }
 }

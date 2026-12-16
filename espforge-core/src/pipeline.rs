@@ -9,11 +9,12 @@ use std::path::Path;
 use espf::diag::junk_diagnostics;
 use espf::parser::{Parsed, parse_espf};
 use espforge_diagnostics::{Diagnostic, Diagnostics};
+use espforge_elements::{Answers, CoreSettings};
 use espforge_elements::{
     Session, answers_from_node, core_from_section, derived_inputs, lower, resolve,
 };
-use espforge_ir::model::{Board, Meta};
-use espforge_ir::options::{Answers, ResolvedOptions};
+use espforge_ir::model::Board;
+use espforge_ir::options::ResolvedOptions;
 
 use crate::answers::Overrides;
 use crate::source::Source;
@@ -69,7 +70,7 @@ pub struct Checked<'a> {
     /// recomposing it.
     pub session: Session,
     /// Core settings after flag overrides.
-    pub meta: Meta,
+    pub meta: CoreSettings,
     /// Option answers after flag overrides.
     pub answers: Answers,
     pub resolved: ResolvedOptions,
@@ -179,6 +180,7 @@ fn validate_parsed<'a>(
     // 5. Lower the hardware onto the board, collecting every problem.
     let lowered = lower(
         meta.clone(),
+        resolved.clone(),
         &parsed.sections["peripherals"],
         &parsed.sections["devices"],
         &parsed.sections["services"],
@@ -232,9 +234,7 @@ mod tests {
 
     #[test]
     fn the_helloworld_header_validates() {
-        let c = validate(hello(), &Overrides::default())
-            .ok()
-            .expect("hello validates");
+        let c = validate(hello(), &Overrides::default()).expect("hello validates");
         assert!(c.notes.is_empty(), "{:?}", c.notes);
         assert_eq!(c.meta.chip, "esp32c3");
         assert!(c.resolved.is_on("unstable-hal"));
@@ -245,19 +245,20 @@ mod tests {
 
     #[test]
     fn blink_validates_to_a_board_with_one_pin_device() {
-        let c = validate(BLINK, &Overrides::default())
-            .ok()
-            .expect("blink validates");
-        assert_eq!(c.board.devices.len(), 1);
-        assert_eq!(c.board.devices[0].id().rust_name(), "red_led");
-        assert!(
-            c.board
-                .resources
-                .claim_of(espforge_ir::model::Pin(18))
-                .is_some()
+        let c = validate(BLINK, &Overrides::default()).expect("blink validates");
+        let led = c
+            .board
+            .nodes
+            .iter()
+            .find(|node| node.tag == "led")
+            .expect("the board has a led");
+        assert_eq!(led.id.as_str(), "red_led");
+        assert_eq!(
+            led.pin("pin").and_then(|pin| pin.pin()),
+            Some(espforge_ir::model::Pin(18))
         );
         // Same defaults as helloworld, which spells them out.
-        assert_eq!(c.meta.console, espforge_ir::model::Console::Uart);
+        assert_eq!(c.meta.console, espforge_schema::Console::Uart);
         assert!(c.resolved.is_on("unstable-hal"));
         assert!(c.resolved.is_on("alloc"));
         assert!(c.resolved.is_on("wokwi"));
@@ -270,7 +271,7 @@ mod tests {
             chip: Some("esp32s3".into()),
             ..Default::default()
         };
-        let c = validate(hello(), &overrides).ok().expect("validates");
+        let c = validate(hello(), &overrides).expect("validates");
         assert_eq!(c.meta.chip, "esp32s3");
         assert_eq!(c.notes.len(), 1, "{:?}", c.notes);
     }
@@ -351,15 +352,18 @@ mod tests {
         )
         .unwrap();
         let c = validate_with_dir(ENV_SPEC, &Overrides::default(), &[], Some(dir.path()))
-            .ok()
             .expect("the file resolves every marker");
         assert_eq!(c.meta.name, "env-blink");
-        assert_eq!(c.board.devices[0].id().raw, "red_led");
-        assert!(
-            c.board
-                .resources
-                .claim_of(espforge_ir::model::Pin(18))
-                .is_some()
+        let led = c
+            .board
+            .nodes
+            .iter()
+            .find(|node| node.tag == "led")
+            .expect("the board has a led");
+        assert_eq!(led.id.as_str(), "red_led");
+        assert_eq!(
+            led.pin("pin").and_then(|pin| pin.pin()),
+            Some(espforge_ir::model::Pin(18))
         );
     }
 
@@ -385,7 +389,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("substitutions.env"), "not a pair\n").unwrap();
         validate_with_dir(hello(), &Overrides::default(), &[], Some(dir.path()))
-            .ok()
             .expect("helloworld substitutes nothing");
     }
 
@@ -407,15 +410,68 @@ mod tests {
         )
         .unwrap();
         let c = validate_with_dir(&src, &Overrides::default(), &[], Some(dir.path()))
-            .ok()
             .expect("the station resolves its credentials");
-        let espforge_ir::model::Service::WifiStation(station) = &c.board.services[0] else {
-            panic!("the service is a wifi station");
+        let station = c
+            .board
+            .nodes
+            .iter()
+            .find(|node| node.tag == "wifi_station")
+            .expect("the board has a wifi station");
+        assert_eq!(station.text("ssid"), Some("Lab"));
+        assert_eq!(station.text("password"), Some("secret12345"));
+    }
+
+    fn dependency_manifest(tag: &str, version: &str) -> (String, String) {
+        let text = format!(
+            r##"driver "{tag}" {{
+    format_version 2
+    summary "Fixture {tag}"
+    category "sensor"
+    dependency "shared-crate" {{ version "{version}" }}
+    bus "i2c" {{ address default="0x10" allowed="0x08..=0x77" }}
+    codegen {{
+        runtime "blocking" {{
+            type "shared_crate::Fixture"
+            constructor "shared_crate::Fixture::new({{bus_device}}, {{address}})"
+        }}
+    }}
+    example "minimal" #"<{tag} id="{tag}" bus="$i2c0" address="0x10" />"#
+}}
+"##
+        );
+        (format!("drivers/{tag}.kdl"), text)
+    }
+
+    /// A dependency source conflict is a located spec error from validation,
+    /// at the `.espf` element that names the second source.
+    #[test]
+    fn a_driver_dependency_conflict_is_a_located_diagnostic() {
+        let manifests = [
+            dependency_manifest("dep_a", "1.0.0"),
+            dependency_manifest("dep_b", "2.0.0"),
+        ];
+        let src = "# espforge\n  <project name=\"deps\" />\n  \
+                   <chip type=\"esp32c3\" />\n  <runtime type=\"blocking\" />\n\
+                   # peripherals\n  <i2c id=\"i2c0\" sda=\"6\" scl=\"7\" />\n\
+                   # devices\n  <dep_a id=\"a\" bus=\"$i2c0\" address=\"0x10\" />\n  \
+                   <dep_b id=\"b\" bus=\"$i2c0\" address=\"0x11\" />\n# services\n";
+        let err = match validate_with(src, &Overrides::default(), &manifests) {
+            Err(err) => err,
+            Ok(_) => panic!("the dependency conflict must fail validation"),
         };
-        assert_eq!(station.ssid, "Lab");
-        assert_eq!(
-            station.password,
-            espforge_elements::services::wifi_station::Password::Literal("secret12345".into())
+        let Invalid::Diagnostics(diagnostics) = err else {
+            panic!("expected located diagnostics")
+        };
+        let conflict = diagnostics
+            .iter()
+            .find(|error| {
+                error.code == espforge_diagnostics::codes::DEVICE_DRIVER_DEPENDENCY_CONFLICT
+            })
+            .unwrap_or_else(|| panic!("a dependency conflict: {diagnostics:#?}"));
+        assert_eq!(&src[conflict.primary.clone()], "b");
+        assert!(
+            conflict.message.contains("dependency conflict"),
+            "{conflict:#?}"
         );
     }
 }

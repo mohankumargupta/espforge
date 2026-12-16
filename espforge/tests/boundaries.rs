@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const MEMBERS: [&str; 11] = [
+const MEMBERS: [&str; 12] = [
     "espf",
     "espforge",
     "espforge-core",
@@ -30,6 +30,7 @@ const MEMBERS: [&str; 11] = [
     "espforge-emit",
     "espforge-examples",
     "espforge-ir",
+    "espforge-pkg",
     "espforge-runtime",
     "espforge-schema",
 ];
@@ -135,6 +136,97 @@ fn the_ir_layer_names_no_parser_emitter_or_schema() {
     );
 }
 
+/// The sealed IR is zero-dependency pure data: no diagnostics, no source
+/// spans, and no lowering rules.
+#[test]
+fn the_ir_layer_is_zero_dependency_pure_data() {
+    let deps = normal_deps("espforge-ir");
+    assert!(
+        deps.is_empty(),
+        "espforge-ir must have zero dependencies, but has {deps:?}"
+    );
+    let mut files = Vec::new();
+    rust_sources(
+        &workspace_root().join("espforge-ir").join("src"),
+        &mut files,
+    );
+    let mut text = String::new();
+    for file in files {
+        text.push_str(&fs::read_to_string(&file).expect("IR source is UTF-8"));
+        text.push('\n');
+    }
+    assert!(
+        !text.contains("Diagnostic"),
+        "espforge-ir must not mention Diagnostic"
+    );
+    assert!(
+        !text.contains("Range<usize>"),
+        "espforge-ir must not carry source spans"
+    );
+    assert!(
+        !text.contains("std::ops::Range"),
+        "espforge-ir must not carry source spans"
+    );
+    // The removed source/target vocabulary stays out: the IR is neutral board
+    // structure, not source sections, target names or platform settings.
+    let forbidden = [
+        "Section",
+        "Access",
+        "BusMode",
+        "Runtime",
+        "Console",
+        "FlashSize",
+        "OtaMeta",
+        "LogLevel",
+        "LoggerConfig",
+        "CsPolarity",
+        "SpiConfig",
+        "RmtDirection",
+        "RmtLevel",
+        "Parity",
+        "StopBits",
+        "Framing",
+        "crate_name",
+        "RESERVED_IDENTS",
+        "rust_name",
+    ];
+    for word in forbidden {
+        assert!(
+            !contains_word(&text, word),
+            "espforge-ir must not name the removed vocabulary word `{word}`"
+        );
+    }
+    // `NodeId::new` takes one spelling, never a second target spelling.
+    for call in ["NodeId::new(", "Self::new("] {
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(call) {
+            let args = &rest[at + call.len()..];
+            let mut nesting = 0i32;
+            let mut commas = 0;
+            for c in args.chars() {
+                match c {
+                    '(' | '[' | '{' => nesting += 1,
+                    ')' | ']' | '}' if nesting == 0 => break,
+                    ')' | ']' | '}' => nesting -= 1,
+                    ',' if nesting == 0 => commas += 1,
+                    _ => {}
+                }
+            }
+            assert_eq!(commas, 0, "`{call}` must take one spelling argument");
+            rest = &rest[at + call.len()..];
+        }
+    }
+}
+
+fn contains_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + word.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
 #[test]
 fn the_elements_layer_does_not_reach_ahead() {
     assert_no_deps(
@@ -187,20 +279,59 @@ fn the_driver_crate_only_sees_the_runtime() {
     );
 }
 
-/// Fetching a driver is host-side only.
+/// Fetching a package is host-side only and lives behind `espforge-pkg`.
+///
+/// The guarantee is crate-level, not binary-level. The `espforge` CLI binary
+/// links `espforge-pkg` for `espforge driver`, so the binary contains those
+/// crates. What this proves is that `espforge-core` and every crate used by
+/// the `check`/`gen`/`build` pipeline have no network or archive dependency,
+/// and that only `espforge` depends on `espforge-pkg`, from the driver command.
 #[test]
-fn only_the_host_driver_fetcher_links_the_network() {
+fn only_the_host_package_manager_links_the_network() {
     for member in MEMBERS {
-        if member == "espforge-core" {
+        if member == "espforge-pkg" {
             continue;
         }
         assert_no_deps(member, &["ureq", "tar", "flate2"]);
     }
-    assert_no_deps("espforge-core", &[]);
-    let core = normal_deps("espforge-core");
+    let pkg = normal_deps("espforge-pkg");
     for crate_ in ["ureq", "tar", "flate2"] {
-        assert!(core.contains(crate_), "espforge-core owns {crate_}");
+        assert!(pkg.contains(crate_), "espforge-pkg owns {crate_}");
     }
+    // Only the CLI may depend on the package manager.
+    for member in MEMBERS {
+        if member == "espforge" {
+            continue;
+        }
+        assert_no_deps(member, &["espforge-pkg"]);
+    }
+}
+
+/// The driver command is the one place the pipeline crate can call the online
+/// package manager. The source scan keeps the narrow guarantee honest: `gen`,
+/// `check` and `build` never name `espforge_pkg`.
+#[test]
+fn only_the_driver_command_calls_espforge_pkg() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    rust_sources(&root.join("espforge").join("src"), &mut files);
+    let mut callers = Vec::new();
+    for file in files {
+        let text = fs::read_to_string(&file).expect("source file is UTF-8");
+        if text.contains("espforge_pkg") {
+            callers.push(
+                file.strip_prefix(&root)
+                    .expect("inside workspace")
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    assert_eq!(
+        callers,
+        ["espforge/src/commands/driver.rs"],
+        "only the driver command calls espforge-pkg"
+    );
 }
 
 /// `(file under `espforge-elements/src`, occurrences)`: the HAL and `quote!`
@@ -221,11 +352,6 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Occurrences of `needle` under `espforge-elements/src`.
-fn counts(root: &Path, needle: &str) -> BTreeMap<String, usize> {
-    counts_in(&root.join("espforge-elements").join("src"), needle)
-}
-
 /// Occurrences of `needle` per source file under `base`, relative to `base`,
 /// for every file that has at least one.
 fn counts_in(base: &Path, needle: &str) -> BTreeMap<String, usize> {
@@ -237,7 +363,7 @@ fn counts_in(base: &Path, needle: &str) -> BTreeMap<String, usize> {
         let found = text.matches(needle).count();
         if found > 0 {
             let rel = file
-                .strip_prefix(&base)
+                .strip_prefix(base)
                 .expect("walked inside the crate")
                 .to_string_lossy()
                 .replace('\\', "/");

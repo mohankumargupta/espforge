@@ -16,6 +16,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use espforge_ir::{Board, Meta, ResolvedOptions};
+use espforge_schema::Schema;
 
 use super::chip::Chip;
 use super::{cargo_config, diagram, esp_config, firmware, manifest, partitions, toolchain, wokwi};
@@ -26,6 +27,7 @@ use crate::runtime_source::RuntimeSource;
 /// generation, by reference.
 pub struct BuildContext<'a> {
     pub board: &'a Board,
+    pub schema: &'a Schema,
     pub meta: &'a Meta,
     pub opts: &'a ResolvedOptions,
     pub plan: &'a EmitPlan,
@@ -125,7 +127,7 @@ impl FilePlan {
 mod tests {
     use super::*;
     use crate::codegen::test_support::case;
-    use espforge_ir::model::Runtime;
+    use espforge_schema::Runtime;
 
     fn options(defaults: bool, flags: &[(&str, &str)]) -> ResolvedOptions {
         case("esp32c3", Runtime::Blocking, defaults, flags, &[]).opts
@@ -167,17 +169,12 @@ mod tests {
         let off = FilePlan::for_project(&options(true, &[]));
         assert!(off.get("partitions.csv").is_none(), "no <ota />, no table");
 
-        let mut meta = crate::codegen::test_support::meta("esp32c3");
-        meta.ota = Some(espforge_ir::model::OtaMeta {
-            flash_size: espforge_ir::model::FlashSize::Mb4,
+        let mut core = crate::codegen::test_support::core("esp32c3");
+        core.ota = Some(espforge_schema::OtaMeta {
+            flash_size: espforge_schema::FlashSize::Mb4,
             rollback: true,
         });
-        let opts = espforge_elements::resolve(
-            &meta,
-            &espforge_ir::options::Answers::empty(0..0),
-            &espforge_ir::options::DerivedInputs::default(),
-        )
-        .unwrap();
+        let opts = crate::codegen::test_support::resolve_with_flags(&core, true, &[], &[]);
         let on = FilePlan::for_project(&opts);
         let build = on.get("partitions.csv").map(|file| file.build);
         assert!(

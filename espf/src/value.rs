@@ -1,3 +1,6 @@
+// `Diagnostic` is the public error type; boxing it would change every caller.
+#![allow(clippy::result_large_err)]
+
 //! Typed value tree built from the parser's raw `(key, op, value)` attributes.
 //!
 //! The parser is lossless and does no structural validation. [`assemble`]
@@ -253,7 +256,7 @@ fn insert_at(
             format!("`{}` has no key segment", attr.key),
             "write a key, as in `a.b=\"1\"`",
         )),
-        [head, rest @ ..] if rest.is_empty() => insert_leaf(obj, head, attr, key_span, val),
+        [head] => insert_leaf(obj, head, attr, key_span, val),
         [head, rest @ ..] => {
             let entry = obj
                 .fields

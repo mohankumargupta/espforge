@@ -8,9 +8,12 @@
 
 use std::collections::BTreeMap;
 
-use espforge_ir::model::{BusDevice, BusMode, Direction, Driver, Init, PinsDevice};
-use espforge_ir::{Board, Runtime};
-use espforge_schema::RustExpr;
+use crate::codegen::values::{self, ExecRuntime};
+use crate::naming;
+use espforge_ir::Board;
+use espforge_ir::model::{Direction, Init, Node};
+use espforge_schema::Runtime;
+use espforge_schema::{RustExpr, Schema};
 
 use crate::instantiate::{DriverPlan, EmitPlan, FactoryArg, Step};
 use crate::substrate::esp_hal::EspHal;
@@ -26,26 +29,27 @@ use super::EmitCx;
 /// argument is the driver's own. A deferred device stores its raw pins and
 /// rebuilds them in `init`, which is what makes `init="deferred"` legal for
 /// a part that must be powered up before it is built.
-pub(super) fn emit_pins(device: &PinsDevice, board: &Board, plan: &EmitPlan, cx: &mut EmitCx) {
-    let PinsDevice { id, tag, driver } = device;
-    let Some(driver_plan) = plan.driver(&id.raw) else {
-        cx.bug(format!("`<{tag}>` has no plan for `{}`", id.raw));
+pub(super) fn emit_pins(device: &Node, _board: &Board, plan: &EmitPlan, cx: &mut EmitCx) {
+    let id = &device.id;
+    let tag = &device.tag;
+    let Some(driver_plan) = plan.driver(id.as_str()) else {
+        cx.bug(format!("`<{tag}>` has no plan for `{}`", id.as_str()));
         return;
     };
-    let name = format_ident!("{}", id.rust_name());
+    let name = format_ident!("{}", naming::rust_ident(id.as_str()));
     let ty = &driver_plan.ty;
     let new = &driver_plan.new;
     let args = constructor_args(cx, driver_plan, None);
-    let device = Literal::string(id.raw.as_str());
-    let fail = fail_tokens(driver_plan, &device);
+    let device_name = Literal::string(id.as_str());
+    let fail = fail_tokens(driver_plan, &device_name);
     let check = if driver_plan.fallible {
         quote! { #fail? }
     } else {
         quote! {}
     };
 
-    if driver.init == Init::Deferred {
-        let factory = format_ident!("{}", factory_name(&id.rust_name()));
+    if device.init == Init::Deferred {
+        let factory = format_ident!("{}", naming::factory_name(id.as_str()));
         let mut fields = Vec::new();
         let mut pin_inits = Vec::new();
         let mut call_args = Vec::new();
@@ -61,11 +65,7 @@ pub(super) fn emit_pins(device: &PinsDevice, board: &Board, plan: &EmitPlan, cx:
                     open_drain,
                 } => {
                     let field = format_ident!("pin_{}", name);
-                    let Some(pin) = driver
-                        .pins
-                        .iter()
-                        .find(|pin| &pin.name == name)
-                        .map(|pin| pin.pin)
+                    let Some(pin) = device.pin(name).and_then(|pin| pin.pin()).map(|pin| pin.0)
                     else {
                         cx.bug(format!("deferred device `<{tag}>` has no pin `{name}`"));
                         continue;
@@ -117,8 +117,9 @@ pub(super) fn emit_pins(device: &PinsDevice, board: &Board, plan: &EmitPlan, cx:
             }
         } else {
             let local = format_ident!("{}_device", name);
-            let pins = rebuilt_pins(cx, driver, driver_plan);
-            let statements = step_statements(cx, steps, &quote! { #local }, true, &device, &pins);
+            let pins = rebuilt_pins(cx, device, driver_plan);
+            let statements =
+                step_statements(cx, steps, &quote! { #local }, true, &device_name, &pins);
             let constructed = if driver_plan.fallible {
                 quote! { #construct #fail }
             } else {
@@ -150,7 +151,7 @@ pub(super) fn emit_pins(device: &PinsDevice, board: &Board, plan: &EmitPlan, cx:
                 #(#pin_inits,)*
             }
         };
-        if board.meta.runtime == Runtime::Embassy {
+        if cx.runtime() == Runtime::Embassy {
             cx.device_field(quote! {
                 pub #name: espforge_runtime::AsyncMutex<
                     espforge_runtime::Deferred<#factory>,
@@ -172,7 +173,7 @@ pub(super) fn emit_pins(device: &PinsDevice, board: &Board, plan: &EmitPlan, cx:
         return;
     }
 
-    claim_pins(cx, driver);
+    claim_pins(cx, device);
     let steps = driver_plan.steps.as_slice();
     let constructed = quote! { #new(#(#args),*) #check };
     let value = if steps.is_empty() {
@@ -184,7 +185,7 @@ pub(super) fn emit_pins(device: &PinsDevice, board: &Board, plan: &EmitPlan, cx:
             steps,
             &quote! { #local },
             false,
-            &device,
+            &device_name,
             &BTreeMap::new(),
         );
         cx.device_prelude(quote! {
@@ -195,7 +196,7 @@ pub(super) fn emit_pins(device: &PinsDevice, board: &Board, plan: &EmitPlan, cx:
         quote! { #local }
     };
 
-    if board.meta.runtime == Runtime::Embassy {
+    if cx.runtime() == Runtime::Embassy {
         cx.device_field(quote! {
             pub #name: espforge_runtime::AsyncMutex<#ty>,
         });
@@ -217,29 +218,41 @@ pub(super) fn emit_pins(device: &PinsDevice, board: &Board, plan: &EmitPlan, cx:
 /// A recipe's pin slots render as bare `GPIO<n>` locals (the schema's
 /// `pin_template`), so every pin the recipe declares is a `Peripherals` field
 /// moved into `Devices::new`, exactly like a bus's.
-fn claim_pins(cx: &mut EmitCx, driver: &Driver) {
-    for pin in &driver.pins {
-        cx.claim(&format!("GPIO{}", pin.pin));
+fn claim_pins(cx: &mut EmitCx, device: &Node) {
+    for pin in device.pins.values().filter_map(|pin| pin.pin()) {
+        cx.claim(&format!("GPIO{}", pin.0));
     }
 }
 
 /// Emit a bus-backed driver.
-pub(super) fn emit_bus(device: &BusDevice, board: &Board, plan: &EmitPlan, cx: &mut EmitCx) {
-    let BusDevice {
-        id,
-        tag,
-        driver,
-        transport,
-    } = device;
-    let Some(driver_plan) = plan.driver(&id.raw) else {
-        cx.bug(format!("`<{tag}>` has no plan for `{}`", id.raw));
+pub(super) fn emit_bus(
+    device: &Node,
+    board: &Board,
+    schema: &Schema,
+    plan: &EmitPlan,
+    cx: &mut EmitCx,
+) {
+    let id = &device.id;
+    let tag = &device.tag;
+    let Some(driver_plan) = plan.driver(id.as_str()) else {
+        cx.bug(format!("`<{tag}>` has no plan for `{}`", id.as_str()));
         return;
     };
-    let name = format_ident!("{}", id.rust_name());
-    let name_text = id.rust_name();
+    let Some(transport) = device.bindings.first() else {
+        cx.bug(format!("`<{tag}>` has no bus binding"));
+        return;
+    };
+    let name = format_ident!("{}", naming::rust_ident(id.as_str()));
+    let name_text = naming::rust_ident(id.as_str());
     // A dual-mode driver on an embassy project resolves its bus async; the
     // device then takes the async type and is always deferred.
-    let async_bus = board.bus_mode(transport.bus()) == BusMode::Async;
+    let async_bus = match values::node_exec_mode(schema, &device.tag, &device.params) {
+        Ok(mode) => mode == ExecRuntime::Async,
+        Err(message) => {
+            cx.bug(message);
+            return;
+        }
+    };
     let ty = if async_bus {
         driver_plan.async_ty.as_ref().unwrap_or(&driver_plan.ty)
     } else {
@@ -250,7 +263,7 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, plan: &EmitPlan, cx: &
     } else {
         &driver_plan.new
     };
-    let deferred = async_bus || driver.init == Init::Deferred;
+    let deferred = async_bus || device.init == Init::Deferred;
 
     // Build the bus and the device's own handle inside `Devices::new`, so
     // the bus exists exactly once and nothing is exposed through a
@@ -259,21 +272,40 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, plan: &EmitPlan, cx: &
     // The panel address is a constructor argument, not something the
     // endpoint rewrites: the driver's own `I2c` calls reach the address it
     // asks for, so a second part on the same bus is addressable too.
-    let handle = match transport.class() {
+    let handle = match transport.capability.as_str() {
         // A UART port has one peer, so the device takes the whole port and
         // emission builds it once: lowering already refused a second bind.
-        "uart" => super::bus::uart_device(cx, board, transport.bus()),
-        "rmt" => super::bus::rmt_device(cx, board, transport),
-        // Every catalogue class (i2c, spi, and whatever a package adds)
+        "uart" => super::bus::uart_device(cx, schema, board, &transport.provider),
+        // Every catalogue class (i2c, spi, rmt, and whatever a package adds)
         // builds its bus and endpoint from its `codegen` templates.
         _ => {
-            let Some(handle) = super::bus::catalogue_endpoint(cx, board, transport) else {
+            let Some(handle) = super::bus::catalogue_endpoint(cx, schema, board, transport) else {
                 // The reason is already recorded on `cx`.
                 return;
             };
             handle
         }
     };
+
+    if driver_plan.passthrough {
+        claim_pins(cx, device);
+        if cx.runtime() == Runtime::Embassy {
+            cx.device_field(quote! {
+                pub #name: espforge_runtime::AsyncMutex<#ty>,
+            });
+            cx.device_init(quote! {
+                #name: espforge_runtime::AsyncMutex::new(#handle),
+            });
+        } else {
+            cx.device_field(quote! {
+                pub #name: #ty,
+            });
+            cx.device_init(quote! {
+                #name: #handle,
+            });
+        }
+        return;
+    }
 
     // The endpoint is the constructor's first argument, unless the manifest
     // wrapped it (`I2CExpander::new({bus_device}, {address})`): then the
@@ -288,8 +320,8 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, plan: &EmitPlan, cx: &
     // whose error type espforge cannot even spell: the part is still named,
     // and the failure reports as `Init`, the only kind a constructor can
     // raise.
-    let device = Literal::string(id.raw.as_str());
-    let fail = fail_tokens(driver_plan, &device);
+    let device_name = Literal::string(id.as_str());
+    let fail = fail_tokens(driver_plan, &device_name);
     // The `?` that turns a constructor error into `Devices::new`'s.
     let check = if driver_plan.fallible {
         quote! { #fail? }
@@ -301,8 +333,24 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, plan: &EmitPlan, cx: &
         // A deferred device stores a factory. The endpoint and its control
         // lines are built now; the driver constructor and its I/O run when
         // the app calls `init()`.
-        let factory = format_ident!("{}", factory_name(&name_text));
-        let Some(endpoint_text) = transport.endpoint(async_bus) else {
+        let factory = format_ident!("{}", naming::factory_name(&name_text));
+        let endpoint_text = schema
+            .element(tag)
+            .and_then(|element| {
+                crate::instantiate::recipe_of(element, Some(transport.capability.as_str()))
+            })
+            .and_then(|recipe| {
+                if async_bus {
+                    recipe
+                        .async_mode
+                        .endpoint
+                        .as_deref()
+                        .or(recipe.endpoint.as_deref())
+                } else {
+                    recipe.endpoint.as_deref()
+                }
+            });
+        let Some(endpoint_text) = endpoint_text else {
             cx.bug(format!(
                 "deferred device `<{tag}>` has no `endpoint` in its driver recipe"
             ));
@@ -339,11 +387,7 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, plan: &EmitPlan, cx: &
                     open_drain,
                 } => {
                     let field = format_ident!("pin_{}", name);
-                    let Some(pin) = driver
-                        .pins
-                        .iter()
-                        .find(|pin| &pin.name == name)
-                        .map(|pin| pin.pin)
+                    let Some(pin) = device.pin(name).and_then(|pin| pin.pin()).map(|pin| pin.0)
                     else {
                         cx.bug(format!("deferred device `<{tag}>` has no pin `{name}`"));
                         continue;
@@ -408,8 +452,9 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, plan: &EmitPlan, cx: &
             }
         } else {
             let local = format_ident!("{}_device", name);
-            let pins = rebuilt_pins(cx, driver, driver_plan);
-            let statements = step_statements(cx, steps, &quote! { #local }, true, &device, &pins);
+            let pins = rebuilt_pins(cx, device, driver_plan);
+            let statements =
+                step_statements(cx, steps, &quote! { #local }, true, &device_name, &pins);
             let constructed = if driver_plan.fallible {
                 quote! { #construct #fail }
             } else {
@@ -482,7 +527,7 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, plan: &EmitPlan, cx: &
                     espforge_runtime::AsyncDeferred::new(#factory_expr),
                 ),
             });
-        } else if board.meta.runtime == Runtime::Embassy {
+        } else if cx.runtime() == Runtime::Embassy {
             cx.device_field(quote! {
                 pub #name: espforge_runtime::AsyncMutex<
                     espforge_runtime::Deferred<#factory>,
@@ -505,7 +550,7 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, plan: &EmitPlan, cx: &
     }
 
     // A boot-time bus device names its control lines as bare `GPIO<n>` locals.
-    claim_pins(cx, driver);
+    claim_pins(cx, device);
 
     // A `then` step runs on the value the constructor returned, so the
     // device becomes a local in the prelude. A recipe with no steps keeps
@@ -525,7 +570,7 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, plan: &EmitPlan, cx: &
             steps,
             &quote! { #local },
             false,
-            &device,
+            &device_name,
             &BTreeMap::new(),
         );
         cx.device_prelude(quote! {
@@ -536,7 +581,7 @@ pub(super) fn emit_bus(device: &BusDevice, board: &Board, plan: &EmitPlan, cx: &
         quote! { #local }
     };
 
-    if board.meta.runtime == Runtime::Embassy {
+    if cx.runtime() == Runtime::Embassy {
         cx.device_field(quote! {
             pub #name: espforge_runtime::AsyncMutex<#ty>,
         });
@@ -630,7 +675,7 @@ fn bus_values(cx: &mut EmitCx, handle: &TokenStream) -> BTreeMap<String, RustExp
 /// Lowering leaves the pin holes in `Step::factory` as sentinels: only
 /// emission knows the local the device was built into. This fills them with
 /// the line the factory builds from the peripheral it stored.
-fn rebuilt_pins(cx: &mut EmitCx, driver: &Driver, plan: &DriverPlan) -> BTreeMap<String, RustExpr> {
+fn rebuilt_pins(cx: &mut EmitCx, device: &Node, plan: &DriverPlan) -> BTreeMap<String, RustExpr> {
     let mut values = BTreeMap::new();
     for arg in &plan.factory_args {
         let FactoryArg::Pin {
@@ -644,7 +689,7 @@ fn rebuilt_pins(cx: &mut EmitCx, driver: &Driver, plan: &DriverPlan) -> BTreeMap
         else {
             continue;
         };
-        let expression = match driver.pins.iter().find(|pin| &pin.name == name) {
+        let expression = match device.pin(name) {
             Some(_) => {
                 let field = format_ident!("pin_{}", name);
                 let build = line_from(
@@ -746,11 +791,11 @@ fn line_from(
     open_drain: bool,
     pin: TokenStream,
 ) -> TokenStream {
-    let level = match level {
+    let level = match level.and_then(|token| values::level_variant(token).ok()) {
         Some("High") => quote! { espforge_runtime::Level::High },
         _ => quote! { espforge_runtime::Level::Low },
     };
-    let pull = match pull {
+    let pull = match pull.and_then(|token| values::pull_variant(token).ok()) {
         Some("Up") => quote! { espforge_runtime::Pull::Up },
         Some("Down") => quote! { espforge_runtime::Pull::Down },
         _ => quote! { espforge_runtime::Pull::None },
@@ -785,24 +830,4 @@ fn line_build(
             espforge_runtime::Bidirectional::new(#pin, #pull)
         },
     }
-}
-
-/// The generated factory type for one deferred device: `oled` -> `OledFactory`.
-fn factory_name(id: &str) -> String {
-    let mut out = String::new();
-    let mut upper = true;
-    for ch in id.chars() {
-        if ch == '_' {
-            upper = true;
-            continue;
-        }
-        if upper {
-            out.extend(ch.to_uppercase());
-            upper = false;
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push_str("Factory");
-    out
 }

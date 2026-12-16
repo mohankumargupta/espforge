@@ -19,7 +19,7 @@ use espf::diag::node_span;
 use espforge_diagnostics::codes;
 
 use crate::element::{LowerCx, Reported};
-use espforge_ir::model::Ident;
+use crate::graph::Ident;
 
 /// The value span of one attribute on `node`, or the node itself.
 pub(crate) fn span_of(node: &ParsedNode<'_>, attr: &str) -> std::ops::Range<usize> {

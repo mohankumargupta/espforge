@@ -39,19 +39,14 @@ impl std::fmt::Display for ChipError {
 
 impl std::error::Error for ChipError {}
 
-/// Two driver manifests name one crate with different sources, so only the
-/// user can pick one. Typed so the CLI reports it as a user error (exit 1)
-/// rather than an internal one; the message is `Board::driver_dependencies`'.
-#[derive(Debug)]
-pub struct DriverDependencyConflict(pub String);
-
-impl std::fmt::Display for DriverDependencyConflict {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
+/// Format one emitter bug as the user-facing `E1301` report.
+pub(crate) fn internal_error(message: impl Into<String>) -> anyhow::Error {
+    anyhow::anyhow!(
+        "espforge internal error ({}): {}\nplease report this with the project that produced it",
+        espforge_diagnostics::codes::INTERNAL.as_str(),
+        message.into()
+    )
 }
-
-impl std::error::Error for DriverDependencyConflict {}
 
 /// A driver dependency's relative `path` cannot be used: the crate is not
 /// readable, or the path leaves the project (and its manifest's directory).
@@ -337,15 +332,16 @@ mod tests {
     use crate::codegen::test_support::case;
     use crate::instantiate::EmitPlan;
     use crate::runtime_source::RuntimeSource;
-    use espforge_ir::model::Runtime;
+    use espforge_elements::schema::schema;
+    use espforge_schema::Runtime;
 
     fn board_case() -> (Board, ResolvedOptions) {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let board = Board {
             meta: case.meta.clone(),
-            resources: espforge_ir::model::ResourceGraph::default(),
-            devices: Vec::new(),
-            services: Vec::new(),
+            options: case.opts.clone(),
+            reserves: Vec::new(),
+            nodes: Vec::new(),
         };
         (board, case.opts)
     }
@@ -353,6 +349,7 @@ mod tests {
     fn generated(board: &Board, opts: &ResolvedOptions, overlay: &[OverlayFile]) -> Rendered {
         let artifacts = codegen::generate(
             board,
+            schema(),
             &board.meta,
             opts,
             &EmitPlan::default(),
@@ -390,6 +387,7 @@ mod tests {
     ) -> anyhow::Error {
         let artifacts = codegen::generate(
             board,
+            schema(),
             &board.meta,
             opts,
             &EmitPlan::default(),
@@ -425,6 +423,7 @@ mod tests {
         let overlay = overlay_files(&[("diagram.json", b"{{ nope }}")]);
         let artifacts = codegen::generate(
             &board,
+            schema(),
             &board.meta,
             &opts,
             &EmitPlan::default(),

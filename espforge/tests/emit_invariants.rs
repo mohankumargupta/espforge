@@ -1,25 +1,23 @@
-//! The properties the golden diff was really guarding, asserted directly.
+//! The structural properties of generated projects, asserted directly.
 //!
-//! `espforge/tests/golden_projects.rs` compares 61 generated trees byte for
-//! byte. That catches everything and explains nothing. This suite states the
-//! structure those bytes are supposed to have, so Phase F can retire the
-//! goldens on evidence rather than on confidence.
-//!
-//! The checks themselves live in `support/invariants.rs`, because
-//! `golden_coverage.rs` asks the same checks which cells they assert. This file
-//! is the runner: one test per invariant, so a failure names the property that
-//! broke rather than "the suite".
+//! This suite runs the checks from `support/invariants.rs` over live in-memory
+//! generation for every declared example cell. This file is the runner: one
+//! test per invariant, so a failure names the property that broke rather than
+//! "the suite".
 //!
 //! Invariants 1 and 2 were shrink-only counts in Phase 0 and Phase B took them
 //! to zero; they are exact now. The rest are exact and were true before this
 //! suite existed.
 
+#[path = "support/cells.rs"]
+mod cells;
 #[path = "support/goldens.rs"]
 mod goldens;
 #[path = "support/invariants.rs"]
 mod invariants;
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use invariants::{Class, INVARIANTS, SUITE_INVARIANTS};
 
@@ -67,7 +65,7 @@ invariant_tests! {
 }
 
 // 15. Diagnostics → exit code mapping is total. It is not a per-node
-// property, so it runs once against the catalogue instead of per golden:
+// property, so it runs once against the catalogue instead of per project:
 // `E…` is a user error (exit 1), `W…` a warning (exit 0), and exactly one
 // `E13xx` is the internal failure (exit 2). The corpus test pins the wording;
 // this pins the classification.
@@ -79,6 +77,38 @@ fn invariant_15_every_diagnostic_code_has_one_exit_class() {
         "the diagnostic catalogue has no total exit classification:\n{}",
         failures.join("\n")
     );
+}
+
+/// Carrier tick resolution belongs to lowering and schema capabilities, never
+/// to the runtime: no runtime or driver source may read carrier_hz or compute
+/// ticks from a clock and duty cycle.
+#[test]
+fn runtime_never_computes_carrier_ticks() {
+    fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read runtime source directory") {
+            let path = entry.expect("read directory entry").path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the test lives one directory below the workspace root");
+    let mut files = Vec::new();
+    for crate_dir in ["espforge-runtime/src", "espforge-drivers/src"] {
+        sources(&root.join(crate_dir), &mut files);
+    }
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("read runtime source");
+        assert!(
+            !text.contains("carrier_hz") && !text.contains("carrier_ticks"),
+            "{} must not compute carrier ticks at runtime",
+            file.display()
+        );
+    }
 }
 
 /// The plan's "15/15" is a claim about the suite, so it is asserted: the table

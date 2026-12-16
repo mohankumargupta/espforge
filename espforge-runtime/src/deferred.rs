@@ -91,7 +91,10 @@ impl<F: DeferredInit> Deferred<F> {
         match &mut self.state {
             SlotState::Ready(device) => Ok(device),
             SlotState::Failed(error) => Err(*error),
-            SlotState::Pending(_) => unreachable!("a pending slot is initialised above"),
+            SlotState::Pending(_) => Err(crate::DeviceError {
+                device: "deferred",
+                kind: crate::DeviceErrorKind::Init,
+            }),
         }
     }
 
@@ -110,7 +113,6 @@ impl<F: DeferredInit> Deferred<F> {
 /// a `PhantomData<*const ()>` and are deliberately `!Send`, so a bound here
 /// would reject every real panel. The generated entry point awaits `init`
 /// before any task is spawned, which is where an embassy executor needs it.
-#[cfg(feature = "embassy")]
 pub trait AsyncDeferredInit {
     /// The driver type the app receives once the part answers.
     type Device;
@@ -122,12 +124,10 @@ pub trait AsyncDeferredInit {
 ///
 /// An async device is always deferred: `Devices::new` is synchronous and runs
 /// before the executor, so there is no place to await a constructor at boot.
-#[cfg(feature = "embassy")]
 pub struct AsyncDeferred<F: AsyncDeferredInit> {
     state: SlotState<F, F::Device>,
 }
 
-#[cfg(feature = "embassy")]
 impl<F: AsyncDeferredInit> AsyncDeferred<F> {
     /// Store the factory. No bus traffic and no device init happens here.
     pub fn new(factory: F) -> Self {
@@ -162,7 +162,10 @@ impl<F: AsyncDeferredInit> AsyncDeferred<F> {
         match &mut self.state {
             SlotState::Ready(device) => Ok(device),
             SlotState::Failed(error) => Err(*error),
-            SlotState::Pending(_) => unreachable!("a pending slot is initialised above"),
+            SlotState::Pending(_) => Err(crate::DeviceError {
+                device: "deferred",
+                kind: crate::DeviceErrorKind::Init,
+            }),
         }
     }
 

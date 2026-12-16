@@ -9,15 +9,16 @@
 //! and the password's character length (there is no length `range` kind, and
 //! adding one for two attributes is not worth a schema feature).
 
+use crate::dynamic_attrs;
 use crate::element::{Element, LowerCx, Reported, Section, is_rust_ident};
-use crate::generated::wifi_station::{Attrs, Auth};
+use crate::graph::{BusMode, Ident, Service};
 use crate::registry::ELEMENTS;
 use crate::services::span_of;
 use crate::wording::attribute_problem;
 use espf::context::ParsedNode;
 use espf::diag::node_span;
 use espforge_diagnostics::codes;
-use espforge_ir::model::{Ident, Service};
+use espforge_schema::Runtime;
 use linkme::distributed_slice;
 
 /// The `<wifi_station>` element.
@@ -37,7 +38,7 @@ impl Element for WifiStationElement {
         definition: &'s espforge_schema::Element,
         cx: &mut LowerCx<'s>,
     ) -> Result<(), Reported> {
-        let attrs = Attrs::from_node(node).map_err(|issue| {
+        let attrs = dynamic_attrs::coerce(definition, node).map_err(|issue| {
             attribute_problem(
                 cx,
                 node,
@@ -48,7 +49,10 @@ impl Element for WifiStationElement {
             )
         })?;
         let id = cx.checked_ident(node, Section::Services)?;
-        let radio = Ident::new(attrs.wifi.name, span_of(node, "wifi"));
+        let Some(radio_ref) = attrs.reference("wifi") else {
+            return Err(cx.internal(node_span(node), "`<wifi_station>` wifi was not coerced"));
+        };
+        let radio = Ident::new(radio_ref.name, radio_ref.span.start..radio_ref.span.end);
 
         if !is_rust_ident(&id.rust_name()) {
             return Err(cx.report(
@@ -87,7 +91,9 @@ impl Element for WifiStationElement {
         }
 
         // `ssid`: 1 to 32 bytes, as in the legacy validations.
-        let ssid = attrs.ssid.value;
+        let Some(ssid) = attrs.text("ssid") else {
+            return Err(cx.internal(node_span(node), "`<wifi_station>` ssid was not coerced"));
+        };
         let ssid_bytes = ssid.len();
         if ssid_bytes == 0 || ssid_bytes > 32 {
             return Err(cx.report(
@@ -101,9 +107,9 @@ impl Element for WifiStationElement {
             ));
         }
 
-        let password = match attrs.auth.value {
+        let password = match attrs.text("auth") {
             // An open network carries no password at all.
-            Auth::Open => match attrs.password.as_ref().map(|p| p.value) {
+            Some("open") => match attrs.text("password") {
                 Some(written) if !written.is_empty() => {
                     return Err(cx.report(
                         codes::COMPONENT_OPEN_WITH_PASSWORD,
@@ -117,7 +123,7 @@ impl Element for WifiStationElement {
                 }
                 _ => Password::Open,
             },
-            Auth::Wpa2 => match attrs.password.as_ref().map(|p| p.value) {
+            Some("wpa2") => match attrs.text("password") {
                 None => {
                     return Err(cx.report(
                         codes::COMPONENT_INVALID_PASSWORD,
@@ -148,6 +154,9 @@ impl Element for WifiStationElement {
                     Password::Literal(raw.to_string())
                 }
             },
+            _ => {
+                return Err(cx.internal(node_span(node), "`<wifi_station>` auth was not coerced"));
+            }
         };
 
         cx.set_radio_station(radio.as_str(), id.raw.clone());
@@ -164,11 +173,18 @@ impl Element for WifiStationElement {
             ));
         };
         cx.add_provider(&interface, id.raw.clone());
+        let mode = if cx.runtime() == Runtime::Embassy {
+            BusMode::Async
+        } else {
+            BusMode::Blocking
+        };
         cx.push_service(Service::WifiStation(WifiStationService {
             id,
             radio,
             ssid: ssid.to_string(),
             password,
+            provides: vec![interface],
+            mode,
         }));
         Ok(())
     }
@@ -176,4 +192,4 @@ impl Element for WifiStationElement {
 
 /// The password and the lowered service record are data: they live in
 /// `espforge-ir`.
-pub use espforge_ir::services::wifi_station::{Password, WifiStationService};
+pub use crate::graph::{Password, WifiStationService};

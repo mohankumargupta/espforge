@@ -7,8 +7,8 @@
 //! `espforge-drivers` stays a `no_std` crate of driver glue.
 //!
 //! The label is the path a user can open. `espforge-elements` composes these
-//! with the core schema at run time and in its build script. A new bundled
-//! driver is one file plus an entry in [`DRIVER_MANIFESTS`].
+//! with the core schema at run time. A new bundled driver is one file plus an
+//! entry in [`DRIVER_MANIFESTS`].
 
 /// Every bundled driver manifest, `(label, text)`, in schema order.
 pub const DRIVER_MANIFESTS: &[(&str, &str)] = &[
@@ -63,6 +63,14 @@ pub const DRIVER_MANIFESTS: &[(&str, &str)] = &[
     (
         "espforge-schema/manifests/tm1637.kdl",
         include_str!("../manifests/tm1637.kdl"),
+    ),
+    (
+        "espforge-schema/manifests/rmt_tx.kdl",
+        include_str!("../manifests/rmt_tx.kdl"),
+    ),
+    (
+        "espforge-schema/manifests/rmt_rx.kdl",
+        include_str!("../manifests/rmt_rx.kdl"),
     ),
     (
         "espforge-schema/manifests/ws2812_rmt.kdl",

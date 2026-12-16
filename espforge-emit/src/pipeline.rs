@@ -12,7 +12,8 @@ use std::path::Path;
 
 use crate::Generated;
 use crate::codegen;
-use crate::instantiate::{self, UnfilledHoles};
+use crate::instantiate;
+use crate::naming;
 use crate::project;
 use crate::project::OverlayFile;
 use crate::runtime_source::RuntimeSource;
@@ -50,15 +51,15 @@ pub struct GenerateInput<'a> {
 ///
 /// Pure: no filesystem access.
 pub fn generate_from_board(input: GenerateInput<'_>) -> Result<Generated> {
-    // Fill every recipe template once, before any emitter reads the board. A
-    // hole that cannot be filled is a located spec error, so `check` reports
-    // what `gen` would. The emitters still read the parsed fields lowering
-    // fills.
+    // Fill every recipe template once, before any emitter reads the board.
+    // The schema and lowering already validated them, so a failure here means
+    // the board and the schema disagree: an internal bug (`E1301`).
     let plan = instantiate::instantiate(input.board, input.schema)
-        .map_err(|problems| anyhow::Error::new(UnfilledHoles::new(problems)))?;
+        .map_err(|problems| project::internal_error(problems.join("; ")))?;
     let mut rendered = project::Rendered {
         artifacts: codegen::generate(
             input.board,
+            input.schema,
             input.meta,
             input.resolved,
             &plan,
@@ -76,7 +77,7 @@ pub fn generate_from_board(input: GenerateInput<'_>) -> Result<Generated> {
 fn finish(rendered: project::Rendered, core: &Meta) -> Result<Generated> {
     let mut artifacts = rendered.artifacts;
     let assets = rendered.assets;
-    artifacts.push(project::readme(&core.crate_name()));
+    artifacts.push(project::readme(&naming::crate_name(&core.name)));
     Ok(Generated {
         artifacts,
         assets,

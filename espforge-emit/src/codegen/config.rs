@@ -9,8 +9,9 @@
 //! (frame pointers cost performance but give backtraces), so they are kept as
 //! decor above the key they belong to rather than dropped with the template.
 
+use crate::codegen::values;
 use anyhow::{Context, Result};
-use espforge_ir::{Meta, ResolvedOptions};
+use espforge_ir::ResolvedOptions;
 use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
 
 use super::chip::Chip;
@@ -35,13 +36,13 @@ pub fn cargo_config(opts: &ResolvedOptions, chip: &Chip) -> Result<String> {
 
     let mut build = Table::new();
     build["rustflags"] = value(flags(opts, chip));
-    if chip.riscv() {
-        if let Some(mut key) = build.key_mut("rustflags") {
-            key.leaf_decor_mut().set_prefix(
-                "# Required to obtain backtraces (e.g. when using the \"esp-backtrace\" crate.)\n\
-                 # NOTE: May negatively impact performance of produced code\n",
-            );
-        }
+    if chip.riscv()
+        && let Some(mut key) = build.key_mut("rustflags")
+    {
+        key.leaf_decor_mut().set_prefix(
+            "# Required to obtain backtraces (e.g. when using the \"esp-backtrace\" crate.)\n\
+             # NOTE: May negatively impact performance of produced code\n",
+        );
     }
     build["target"] = value(chip.rust_target.as_str());
     doc["build"] = Item::Table(build);
@@ -144,10 +145,11 @@ pub fn toolchain(chip: &Chip) -> Result<String> {
 /// through `esp-config` — filters exactly what the generated logger would.
 /// Without `<logger>` the file is the static `ESP_LOG="info"` it has always
 /// been.
-pub fn esp_config(meta: &Meta) -> String {
-    let level = match meta.logger {
-        Some(logger) => super::emit::esp_log(logger),
-        None => "info".to_string(),
+pub fn esp_config(opts: &ResolvedOptions) -> String {
+    let level = match values::logger_config(opts) {
+        Ok(Some(logger)) => super::emit::esp_log(logger),
+        Ok(None) => "info".to_string(),
+        Err(_) => "info".to_string(),
     };
     format!("# Keep user/runtime configuration values in this file.\n[env]\nESP_LOG=\"{level}\"\n")
 }
@@ -164,7 +166,7 @@ fn array(items: &[&str]) -> Array {
 mod tests {
     use super::*;
     use crate::codegen::test_support::{case, chip};
-    use espforge_ir::model::Runtime;
+    use espforge_schema::{FlashSize, LogLevel, LoggerConfig, OtaMeta, Runtime};
     use toml_edit::DocumentMut;
 
     fn parse(text: &str) -> DocumentMut {
@@ -283,17 +285,12 @@ mod tests {
     /// bootloader's slot state.
     #[test]
     fn ota_flashes_the_generated_table_and_erases_otadata() {
-        let mut meta = crate::codegen::test_support::meta("esp32c3");
-        meta.ota = Some(espforge_ir::model::OtaMeta {
-            flash_size: espforge_ir::model::FlashSize::Mb4,
+        let mut core = crate::codegen::test_support::core("esp32c3");
+        core.ota = Some(OtaMeta {
+            flash_size: FlashSize::Mb4,
             rollback: true,
         });
-        let opts = espforge_elements::resolve(
-            &meta,
-            &espforge_ir::options::Answers::empty(0..0),
-            &espforge_ir::options::DerivedInputs::default(),
-        )
-        .unwrap();
+        let opts = crate::codegen::test_support::resolve_with_flags(&core, true, &[], &[]);
         let doc = parse(&cargo_config(&opts, &chip("esp32c3")).unwrap());
         assert_eq!(
             doc["target"]["riscv32imc-unknown-none-elf"]["runner"].as_str(),
@@ -310,9 +307,10 @@ mod tests {
 
     #[test]
     fn esp_config_is_the_static_file_without_a_logger() {
-        let meta = crate::codegen::test_support::meta("esp32c3");
+        let opts =
+            crate::codegen::test_support::case("esp32c3", Runtime::Blocking, true, &[], &[]).opts;
         assert_eq!(
-            esp_config(&meta),
+            esp_config(&opts),
             "# Keep user/runtime configuration values in this file.\n[env]\nESP_LOG=\"info\"\n"
         );
     }
@@ -321,14 +319,15 @@ mod tests {
     /// logger installs, in esp-println's spelling (`off`, not `none`).
     #[test]
     fn esp_log_follows_the_logger_element() {
-        let mut meta = crate::codegen::test_support::meta("esp32c3");
-        meta.logger = Some(espforge_ir::model::LoggerConfig {
-            level: espforge_ir::model::LogLevel::Warn,
-            drivers: Some(espforge_ir::model::LogLevel::Debug),
-            network: Some(espforge_ir::model::LogLevel::Off),
-            hal: Some(espforge_ir::model::LogLevel::Warn),
+        let mut core = crate::codegen::test_support::core("esp32c3");
+        core.logger = Some(LoggerConfig {
+            level: LogLevel::Warn,
+            drivers: Some(LogLevel::Debug),
+            network: Some(LogLevel::Off),
+            hal: Some(LogLevel::Warn),
         });
-        let text = esp_config(&meta);
+        let opts = crate::codegen::test_support::resolve_with_flags(&core, true, &[], &[]);
+        let text = esp_config(&opts);
         assert!(
             text.contains(
                 "ESP_LOG=\"warn,espforge_drivers=debug,ssd1306=debug,sky_ili9341=debug,\
@@ -338,10 +337,13 @@ mod tests {
         );
 
         // Silence is the whole string: no rule can re-enable a level.
-        meta.logger = Some(espforge_ir::model::LoggerConfig {
-            level: espforge_ir::model::LogLevel::Off,
-            ..Default::default()
+        core.logger = Some(LoggerConfig {
+            level: LogLevel::Off,
+            drivers: None,
+            network: None,
+            hal: None,
         });
-        assert!(esp_config(&meta).contains("ESP_LOG=\"off\""));
+        let opts = crate::codegen::test_support::resolve_with_flags(&core, true, &[], &[]);
+        assert!(esp_config(&opts).contains("ESP_LOG=\"off\""));
     }
 }

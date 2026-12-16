@@ -470,8 +470,7 @@ driver \"demo\" {
             ("drivers/demo.kdl".to_string(), manifest("one")),
             ("vendor/demo.kdl".to_string(), manifest("two")),
         ])
-        .err()
-        .expect("a duplicate tag is refused");
+        .expect_err("a duplicate tag is refused");
         let message = errors
             .iter()
             .map(|e| e.message.clone())

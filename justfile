@@ -52,8 +52,7 @@ bump version:
         Cargo.toml > Cargo.toml.tmp
     @mv Cargo.toml.tmp Cargo.toml
     @cargo update --workspace --quiet
-    @echo "==> [bump] Cargo.toml and Cargo.lock updated. Regenerate the goldens:"
-    @echo "    UPDATE_GOLDENS=1 cargo test -p espforge --test golden_projects"
+    @echo "==> [bump] Cargo.toml and Cargo.lock updated."
     echo "Now do cargo build, push to github, before you tag"
 tag version:
     #!/usr/bin/env bash
@@ -70,20 +69,21 @@ test-compile-fail:
     @echo "==> [compile-fail] Mutating and compiling the two guard cases..."
     cargo test -p espforge --test compile_fail -- --ignored
 
-# Fast local gate: formatting plus the host crates that carry the logic.
-# Warnings are not denied here yet: the baseline is 68, and the ones that must
-# never ship (`dbg!/todo!/unimplemented`, unused imports) are denied in
-# `[workspace.lints]` instead of by a `-D warnings` that would fail on style.
+# Fast local gate: formatting plus clippy on the whole workspace, all targets.
+# Per-crate `clippy.toml` files carry the host-runtime and library boundaries;
+# test-only panics/prints are allowed inside `#[cfg(test)]` (see lib.rs attrs).
 check-fast:
-    @echo "==> [check-fast] fmt + clippy on the parsing crates"
+    @echo "==> [check-fast] fmt + workspace clippy (warnings are errors)"
     cargo fmt --all -- --check
-    cargo clippy -q -p espf -p espforge-schema -p espforge-elements --all-targets
+    cargo clippy --workspace --all-targets -- -D warnings
 
 # The two cores the examples target: catches a `cfg` that only exists on riscv.
 check-target:
     @echo "==> [check-target] check runtime and drivers on riscv32"
-    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imc-unknown-none-elf
-    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imac-unknown-none-elf
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imc-unknown-none-elf -F esp-hal/esp32c3 -F esp-println/esp32c3 -F esp-println/auto
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imc-unknown-none-elf -F esp-hal/esp32c3 -F esp-println/esp32c3 -F esp-println/auto -F espforge-runtime/embassy
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imac-unknown-none-elf -F esp-hal/esp32c6 -F esp-println/esp32c6 -F esp-println/auto
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imac-unknown-none-elf -F esp-hal/esp32c6 -F esp-println/esp32c6 -F esp-println/auto -F espforge-runtime/embassy
 
 # Mutation testing (weekly, opt-in: needs `cargo install cargo-mutants`).
 mutants:
@@ -95,23 +95,12 @@ mutants:
 # forbids editing .github/workflows, so this recipe is the per-change gate and
 # the workflow stays the release-day one.
 check-full: check-fast check-target
-    @echo "==> [check-full] workspace tests + golden compile"
+    @echo "==> [check-full] workspace tests + generated-project compile"
     cargo test --workspace
     cargo test -p espforge --test golden_projects -- --ignored
 
-# Regenerate the golden trees from the generator, then review every line that
-# moved (the plan's §5.1 rule: a phase ships its golden diff, explainable line by
-# line):
-#   just goldens
-#   git diff --stat -- espforge/tests/golden
-# `UPDATE_GOLDENS` is a plain env var: the byte compare is skipped and the trees
-# are rewritten in place.
-goldens:
-    @echo "==> [goldens] rewriting espforge/tests/golden from the generator"
-    UPDATE_GOLDENS=1 cargo test -p espforge --test golden_projects
-
 # Every gate CI can run, in the order CI runs them. `cargo test --workspace`
-# already covers `boundaries` and the byte-compare half of the goldens; the
+# already covers `boundaries` and the in-memory generated-project checks; the
 # dedicated invocations below are the ratchets and the generated-project build.
 gates: check-fast check-target
     @echo "==> [gates] host suite"

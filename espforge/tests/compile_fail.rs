@@ -5,7 +5,7 @@
 //! tests generate real projects, replace one app file, and assert the compiler
 //! accepts the shapes the unified macro promises.
 //!
-//! They are `#[ignore]` for the same reason the golden compile gate is: they
+//! They are `#[ignore]` for the same reason the generated-project compile gate is: they
 //! shell out to `cargo` for a riscv target and need the dependency cache. Run
 //! them in the release gate:
 //!

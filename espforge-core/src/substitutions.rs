@@ -413,3 +413,45 @@ mod tests {
         assert_eq!(spec.sections["peripherals"][0].get_attr("pin"), Some("18"));
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        /// `KEY=VALUE` text is arbitrary: parsing never panics, and every
+        /// refusal names a real 1-based line with a non-empty reason.
+        #[test]
+        fn arbitrary_env_file_text_never_panics(text in any::<String>()) {
+            match Table::parse(&text) {
+                Ok(_) => {}
+                Err((line, message)) => {
+                    prop_assert!(line >= 1);
+                    prop_assert!(line <= text.lines().count().max(1));
+                    prop_assert!(!message.is_empty());
+                }
+            }
+        }
+
+        /// Resolving substitutions in any parsed spec with any environment
+        /// value returns diagnostics instead of panicking.
+        #[test]
+        fn arbitrary_spec_resolution_never_panics(
+            text in any::<String>(),
+            name in any::<String>(),
+            value in any::<String>(),
+        ) {
+            let mut spec = espf::parser::parse_espf(&text);
+            let errors = resolve(&mut spec, None, &|asked| {
+                (asked == name).then(|| value.clone())
+            });
+            for error in &errors {
+                prop_assert!(error.primary.start <= error.primary.end);
+                prop_assert!(error.primary.end <= text.len());
+                prop_assert!(!error.message.is_empty());
+            }
+        }
+    }
+}

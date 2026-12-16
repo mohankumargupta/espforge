@@ -5,13 +5,20 @@
 //! `embedded_hal::spi::SpiDevice`, so it works with any endpoint the runtime
 //! builds; the generated wiring gives it its own chip select and SPI mode.
 
+use embedded_hal::spi::{Operation, SpiDevice};
 use espforge_runtime::DeviceErrorKind;
 
 /// The SPI endpoint the generated wiring builds.
 ///
 /// Named apart from the display's `SpiEndpoint` so both drivers can be
 /// re-exported from `espforge_drivers` without an ambiguous glob.
+#[cfg(any(target_arch = "riscv32", target_arch = "xtensa"))]
 pub type Adxl345Endpoint = espforge_runtime::ConfiguredSpiDevice;
+
+/// Host placeholder for the default type parameter. Host tests pass their own
+/// mock `SpiDevice`; firmware uses the endpoint above.
+#[cfg(not(any(target_arch = "riscv32", target_arch = "xtensa")))]
+pub struct Adxl345Endpoint;
 
 /// `DEVID`: the fixed identity register.
 const DEVID: u8 = 0x00;
@@ -61,12 +68,23 @@ pub fn milli_g(counts: i16) -> i32 {
 }
 
 /// The async SPI endpoint the generated wiring builds (`adxl345-async`).
-#[cfg(feature = "adxl345-async")]
+#[cfg(all(
+    any(target_arch = "riscv32", target_arch = "xtensa"),
+    feature = "adxl345-async"
+))]
 pub type AsyncAdxl345Endpoint = espforge_runtime::ConfiguredAsyncSpiDevice;
 
+/// Host placeholder for the async endpoint. Host tests pass a mock
+/// `embedded-hal-async` SPI device; firmware uses the endpoint above.
+#[cfg(not(all(
+    any(target_arch = "riscv32", target_arch = "xtensa"),
+    feature = "adxl345-async"
+)))]
+pub struct AsyncAdxl345Endpoint;
+
 /// An ADXL345 on an SPI device endpoint.
-pub struct Adxl345 {
-    device: Adxl345Endpoint,
+pub struct Adxl345<D = Adxl345Endpoint> {
+    device: D,
 }
 
 /// An ADXL345 whose transfers are async (`adxl345-async`).
@@ -74,15 +92,24 @@ pub struct Adxl345 {
 /// Always built after boot: `Devices::new` is synchronous, so the generated
 /// wiring stores a factory and the app awaits `init()`. The register protocol
 /// is the same as [`Adxl345`]'s; only the endpoint's transfer is awaited.
-#[cfg(feature = "adxl345-async")]
-pub struct AsyncAdxl345 {
-    device: AsyncAdxl345Endpoint,
+#[cfg(any(
+    not(any(target_arch = "riscv32", target_arch = "xtensa")),
+    feature = "adxl345-async"
+))]
+pub struct AsyncAdxl345<D = AsyncAdxl345Endpoint> {
+    device: D,
 }
 
-#[cfg(feature = "adxl345-async")]
-impl AsyncAdxl345 {
+#[cfg(any(
+    not(any(target_arch = "riscv32", target_arch = "xtensa")),
+    feature = "adxl345-async"
+))]
+impl<D> AsyncAdxl345<D>
+where
+    D: embedded_hal_async::spi::SpiDevice,
+{
     /// Check the identity register and take the endpoint.
-    pub async fn new(device: AsyncAdxl345Endpoint) -> Result<Self, DeviceErrorKind> {
+    pub async fn new(device: D) -> Result<Self, DeviceErrorKind> {
         let mut this = Self { device };
         match this.device_id().await {
             Ok(DEVID_VALUE) => Ok(this),
@@ -96,10 +123,7 @@ impl AsyncAdxl345 {
         let command = [DEVID | READ];
         embedded_hal_async::spi::SpiDevice::transaction(
             &mut self.device,
-            &mut [
-                espforge_runtime::embedded_hal::spi::Operation::Write(&command),
-                espforge_runtime::embedded_hal::spi::Operation::Read(&mut id),
-            ],
+            &mut [Operation::Write(&command), Operation::Read(&mut id)],
         )
         .await
         .map_err(|_| Adxl345Error::Bus)?;
@@ -112,10 +136,7 @@ impl AsyncAdxl345 {
         let command = [DATAX0 | READ | MULTI];
         embedded_hal_async::spi::SpiDevice::transaction(
             &mut self.device,
-            &mut [
-                espforge_runtime::embedded_hal::spi::Operation::Write(&command),
-                espforge_runtime::embedded_hal::spi::Operation::Read(&mut raw),
-            ],
+            &mut [Operation::Write(&command), Operation::Read(&mut raw)],
         )
         .await
         .map_err(|_| Adxl345Error::Bus)?;
@@ -123,12 +144,12 @@ impl AsyncAdxl345 {
     }
 }
 
-impl Adxl345 {
+impl<D: SpiDevice> Adxl345<D> {
     /// Check the identity register and take the endpoint.
     ///
     /// A part that answers with another id is `DeviceErrorKind::Init`, so the
     /// boot log names the device instead of drawing bogus axes.
-    pub fn new(device: Adxl345Endpoint) -> Result<Self, DeviceErrorKind> {
+    pub fn new(device: D) -> Result<Self, DeviceErrorKind> {
         let mut this = Self { device };
         match this.device_id() {
             Ok(DEVID_VALUE) => Ok(this),
@@ -139,18 +160,24 @@ impl Adxl345 {
     /// The identity register: `0xE5` on an ADXL345.
     pub fn device_id(&mut self) -> Result<u8, Adxl345Error> {
         let mut id = [0u8; 1];
-        self.device
-            .write_read(&[DEVID | READ], &mut id)
-            .map_err(|_| Adxl345Error::Bus)?;
+        let command = [DEVID | READ];
+        SpiDevice::transaction(
+            &mut self.device,
+            &mut [Operation::Write(&command), Operation::Read(&mut id)],
+        )
+        .map_err(|_| Adxl345Error::Bus)?;
         Ok(id[0])
     }
 
     /// Read all three axes.
     pub fn read(&mut self) -> Result<Reading, Adxl345Error> {
         let mut raw = [0u8; 6];
-        self.device
-            .write_read(&[DATAX0 | READ | MULTI], &mut raw)
-            .map_err(|_| Adxl345Error::Bus)?;
+        let command = [DATAX0 | READ | MULTI];
+        SpiDevice::transaction(
+            &mut self.device,
+            &mut [Operation::Write(&command), Operation::Read(&mut raw)],
+        )
+        .map_err(|_| Adxl345Error::Bus)?;
         decode(&raw)
     }
 }

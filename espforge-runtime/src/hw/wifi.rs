@@ -12,6 +12,7 @@
 
 use core::cell::RefCell;
 
+use critical_section::Mutex;
 use embassy_executor::Spawner;
 use embassy_net::{Runner, Stack, StackResources};
 use embassy_time::{Duration, Timer};
@@ -111,7 +112,8 @@ impl Wifi {
 /// It constructs in `Components::new` — no peripheral, no `unsafe` — and
 /// *starts* from `main` after `esp_rtos::start`, because the radio needs the
 /// scheduler and the heap. `start` therefore takes `&self` and parks the
-/// network runner behind a `RefCell`, and `Components` never needs to be `mut`.
+/// network runner behind a critical-section mutex, and `Components` never
+/// needs to be `mut` while the handle stays `Sync`.
 pub struct WifiStation {
     config: WifiConfig,
     /// Built in `new`, not in `start`: the generated `Services::new` builds a
@@ -121,7 +123,7 @@ pub struct WifiStation {
     /// The radio, the association and DHCP still wait for `start`.
     stack: Stack<'static>,
     /// The runner `start` hands to the network task; `None` once started.
-    runner: RefCell<Option<Runner<'static, Interface>>>,
+    runner: Mutex<RefCell<Option<Runner<'static, Interface>>>>,
 }
 
 impl WifiStation {
@@ -132,17 +134,14 @@ impl WifiStation {
         Self {
             config,
             stack,
-            runner: RefCell::new(Some(runner)),
+            runner: Mutex::new(RefCell::new(Some(runner))),
         }
     }
 
     /// Bring the radio up and spawn the association and network tasks. Returns
     /// right away; use [`WifiStation::wait_connected`] to wait for an address.
     pub fn start(&self, wifi: WIFI<'static>, spawner: &Spawner) -> Result<(), WifiError> {
-        let runner = self
-            .runner
-            .borrow_mut()
-            .take()
+        let runner = critical_section::with(|cs| self.runner.borrow(cs).borrow_mut().take())
             .ok_or(WifiError::AlreadyStarted)?;
         spawn_station(spawner, wifi, self.config, runner)
     }

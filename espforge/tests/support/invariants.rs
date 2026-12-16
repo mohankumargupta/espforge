@@ -1,21 +1,22 @@
-//! The fifteen properties the golden diff was really guarding, as checks.
+//! The fifteen properties the generated projects are supposed to have, as
+//! checks.
 //!
 //! `rewrite-solidcraft-principles.md` §5.2 lists them. They live here rather
-//! than inside `emit_invariants.rs` so `golden_coverage.rs` can ask the same
-//! checks which goldens they actually assert: coverage is computed, not
-//! declared twice.
+//! than inside `emit_invariants.rs` so the checks can run over live in-memory
+//! generation instead of a checked-in generated tree.
 //!
 //! Every check is textual or parsed, never "whatever the emitter says about
 //! itself": a bug in the emitter must not be able to make its own assertion
-//! pass. `invariants 1`–`14` run per golden; `15` is catalogue-wide and is
-//! exposed separately.
+//! pass. `invariants 1`–`14` run per generated project; `15` is catalogue-wide
+//! and is exposed separately.
 
 use std::collections::BTreeSet;
 
-use crate::goldens::{Golden, block_after, brace_body, goldens, workspace_root};
+use crate::goldens::{
+    GeneratedProject, block_after, brace_body, generated_projects, workspace_root,
+};
 
-/// Which artefact class a check reads. `golden_coverage.rs` requires each of
-/// the four project artefacts to be asserted at least once.
+/// Which artefact class a check reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
     Rust,
@@ -53,10 +54,10 @@ pub struct Invariant {
     pub number: usize,
     pub title: &'static str,
     pub class: Class,
-    pub check: fn(&Golden) -> Verdict,
+    pub check: fn(&GeneratedProject) -> Verdict,
 }
 
-/// The per-golden half of §5.2. Invariant 15 is catalogue-wide and lives in
+/// The per-project half of §5.2. Invariant 15 is catalogue-wide and lives in
 /// [`diagnostic_exit_classes`].
 pub const INVARIANTS: &[Invariant] = &[
     Invariant {
@@ -151,7 +152,7 @@ pub const SUITE_INVARIANTS: usize = 1;
 
 // 1. The HAL seam is closed: emitted code takes every peripheral by value, so
 // no `unsafe` token survives in what a project compiles.
-fn no_unsafe(golden: &Golden) -> Verdict {
+fn no_unsafe(golden: &GeneratedProject) -> Verdict {
     let files = golden.emitted();
     if files.is_empty() {
         return Verdict::skipped();
@@ -168,7 +169,7 @@ fn no_unsafe(golden: &Golden) -> Verdict {
 
 // 2. There is no registry funnel left: no `PeripheralRegistry`, no
 // `registry.peripherals` field access, no `clone_unchecked`.
-fn no_clone_unchecked(golden: &Golden) -> Verdict {
+fn no_clone_unchecked(golden: &GeneratedProject) -> Verdict {
     let files = golden.emitted();
     if files.is_empty() {
         return Verdict::skipped();
@@ -194,7 +195,7 @@ fn no_clone_unchecked(golden: &Golden) -> Verdict {
 }
 
 // 3. One `static __<ID>_STORAGE` per bound resource; none duplicated.
-fn one_storage_per_resource(golden: &Golden) -> Verdict {
+fn one_storage_per_resource(golden: &GeneratedProject) -> Verdict {
     let Some(text) = golden.read("src/generated.rs") else {
         return Verdict::skipped();
     };
@@ -219,7 +220,7 @@ fn one_storage_per_resource(golden: &Golden) -> Verdict {
 }
 
 // 4. `Home` (station) is constructed before each `Client` that names it.
-fn station_before_client(golden: &Golden) -> Verdict {
+fn station_before_client(golden: &GeneratedProject) -> Verdict {
     let Some(text) = golden.read("src/generated.rs") else {
         return Verdict::skipped();
     };
@@ -256,7 +257,7 @@ fn station_before_client(golden: &Golden) -> Verdict {
 }
 
 // 5. Every deferred factory field appears in its `DeferredInit::init` body.
-fn factory_reads_every_field(golden: &Golden) -> Verdict {
+fn factory_reads_every_field(golden: &GeneratedProject) -> Verdict {
     let Some(text) = golden.read("src/generated.rs") else {
         return Verdict::skipped();
     };
@@ -308,7 +309,7 @@ fn factory_reads_every_field(golden: &Golden) -> Verdict {
 
 // 6. Embassy devices are `AsyncMutex<AsyncDeferred<..>>`; blocking devices are
 // `Deferred<..>` and never async.
-fn deferred_wrapping(golden: &Golden) -> Verdict {
+fn deferred_wrapping(golden: &GeneratedProject) -> Verdict {
     let Some(text) = golden.read("src/generated.rs") else {
         return Verdict::skipped();
     };
@@ -344,7 +345,7 @@ fn deferred_wrapping(golden: &Golden) -> Verdict {
 }
 
 // 7. Every runtime feature a manifest asks for exists in the runtime crate.
-fn manifest_features_exist(golden: &Golden) -> Verdict {
+fn manifest_features_exist(golden: &GeneratedProject) -> Verdict {
     let Some(text) = golden.read("Cargo.toml") else {
         return Verdict::skipped();
     };
@@ -394,7 +395,7 @@ fn manifest_features_exist(golden: &Golden) -> Verdict {
 
 // 8. Every `# devices`/`# services` element has a `Self { … }` field, and no
 // constructor sets a field the struct does not declare.
-fn fields_match_construction(golden: &Golden) -> Verdict {
+fn fields_match_construction(golden: &GeneratedProject) -> Verdict {
     let Some(text) = golden.read("src/generated.rs") else {
         return Verdict::skipped();
     };
@@ -446,7 +447,7 @@ fn fields_match_construction(golden: &Golden) -> Verdict {
 
 // 9. Every `esp:<n>` a diagram wires is one of the pins `Devices::new` claims,
 // and the board part is the one the chip registry names.
-fn diagram_pins_are_claimed(golden: &Golden) -> Verdict {
+fn diagram_pins_are_claimed(golden: &GeneratedProject) -> Verdict {
     let Some(text) = golden.read("diagram.json") else {
         return Verdict::skipped();
     };
@@ -474,7 +475,7 @@ fn diagram_pins_are_claimed(golden: &Golden) -> Verdict {
         ));
     }
     let expected = espforge_schema::chips::def(golden.chip())
-        .map(|def| def.wokwi_board)
+        .map(|def| def.wokwi_board.as_str())
         .unwrap_or("<unknown chip>");
     if board["type"].as_str() != Some(expected) {
         failures.push(format!(
@@ -534,7 +535,7 @@ fn esp_pin(endpoint: &str) -> Option<&str> {
 
 // 10. `partitions.csv` is present exactly for an OTA project, and its offsets
 // are strictly increasing.
-fn partitions_match_ota(golden: &Golden) -> Verdict {
+fn partitions_match_ota(golden: &GeneratedProject) -> Verdict {
     let text: String = golden
         .rust_files()
         .into_iter()
@@ -595,7 +596,7 @@ fn partitions_match_ota(golden: &Golden) -> Verdict {
 // needs: nothing speculative, nothing missing. Derived from the emitted text,
 // not from the lowering that also produced the manifest, so this is not
 // circular.
-fn runtime_features_match_usage(golden: &Golden) -> Verdict {
+fn runtime_features_match_usage(golden: &GeneratedProject) -> Verdict {
     let Some(text) = golden.read("Cargo.toml") else {
         return Verdict::skipped();
     };
@@ -661,7 +662,7 @@ fn runtime_features_match_usage(golden: &Golden) -> Verdict {
 // 12. The `device!` macro expands to the accessor its devices actually have:
 // `&mut` for blocking, `lock().await` for an embassy `AsyncMutex`, and the
 // shared-reference spelling on a board with no devices.
-fn device_macro_matches_wrapper(golden: &Golden) -> Verdict {
+fn device_macro_matches_wrapper(golden: &GeneratedProject) -> Verdict {
     let (Some(lib), Some(generated)) = (golden.read("src/lib.rs"), golden.read("src/generated.rs"))
     else {
         return Verdict::skipped();
@@ -727,7 +728,7 @@ const MAIN_HAL_PATHS: [&str; 6] = [
     "esp_hal::main",
 ];
 
-fn hal_paths_stay_in_main(golden: &Golden) -> Verdict {
+fn hal_paths_stay_in_main(golden: &GeneratedProject) -> Verdict {
     let mut failures = Vec::new();
     let mut applicable = false;
     if let Some(generated) = golden.read("src/generated.rs") {
@@ -786,7 +787,7 @@ const UNFILLED_HOLES: [&str; 6] = [
     "{id}",
 ];
 
-fn complete_expressions(golden: &Golden) -> Verdict {
+fn complete_expressions(golden: &GeneratedProject) -> Verdict {
     let files = golden.rust_files();
     if files.is_empty() {
         return Verdict::skipped();
@@ -911,13 +912,12 @@ fn push_key(part: &str, keys: &mut BTreeSet<String>) {
     }
 }
 
-/// Run one invariant over every golden, naming the golden on each failure.
-/// A check that does not apply to a golden contributes nothing, which is why
-/// `golden_coverage.rs` counts applicability separately.
+/// Run one invariant over every generated project, naming the project on each
+/// failure. A check that does not apply to a project contributes nothing.
 pub fn failures(invariant: &Invariant) -> Vec<String> {
     let mut failures = Vec::new();
-    for golden in goldens() {
-        let verdict = (invariant.check)(&golden);
+    for project in generated_projects() {
+        let verdict = (invariant.check)(&project);
         if !verdict.applicable {
             continue;
         }

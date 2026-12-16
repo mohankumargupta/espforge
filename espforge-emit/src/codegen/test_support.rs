@@ -1,33 +1,28 @@
 //! Fixtures shared by the codegen backends' unit tests.
-//!
-//! `wifi` and `embassy` are derived flags: they follow `# peripherals` and the
-//! runtime, and setting them by hand is a resolver error. So the fixture takes
-//! the runtime and the peripheral list, not an option flag for them.
 
 use std::collections::BTreeMap;
 
-use espforge_elements::{apply_flag, resolve};
+use espforge_elements::schema::schema;
+use espforge_elements::{Answers, CoreSettings, DerivedInputs, apply_flag, resolve};
 use espforge_ir::{
-    Answers, Board, BusDevice, BusId, Console, DerivedInputs, Device, Driver, Ident, Meta,
-    ProtocolService, ResolvedOptions, ResourceBinding, ResourceGraph, Runtime, Service,
+    Binding, Board, Direction, Init, InitStage, Meta, Node, NodeId, Pin, PinLine, PinMode,
+    PinTarget, ResolvedOptions, Value,
 };
-use espforge_schema::schema;
+use espforge_schema::{Console, Runtime};
 
 use crate::codegen::emit::{EmitParts, collect};
+pub use crate::codegen::values::ExecRuntime as BusMode;
 use crate::instantiate::{DriverPlan, EmitPlan, ServicePlan};
 
 use super::chip::Chip;
 
 pub struct Case {
     pub meta: Meta,
+    pub core: CoreSettings,
     pub opts: ResolvedOptions,
 }
 
 /// A resolved project: `hello world` on `chip`, with `flags` applied.
-///
-/// `defaults` is the `<options defaults=...>` switch; `peripherals` are the
-/// tags in `# peripherals` (a `<wifi>` there is the only way to turn `wifi`
-/// on).
 pub fn case(
     chip: &str,
     runtime: Runtime,
@@ -35,10 +30,27 @@ pub fn case(
     flags: &[(&str, &str)],
     peripherals: &[&str],
 ) -> Case {
-    let meta = Meta {
+    let meta = meta(chip);
+    let core = CoreSettings {
+        name: meta.name.clone(),
+        description: meta.description.clone(),
+        chip: meta.chip.clone(),
         runtime,
-        ..meta(chip)
+        console: Console::Uart,
+        ota: None,
+        logger: None,
     };
+    let opts = resolve_with_flags(&core, defaults, flags, peripherals);
+    Case { meta, core, opts }
+}
+
+/// Resolve options for a `CoreSettings` plus explicit answers.
+pub fn resolve_with_flags(
+    core: &CoreSettings,
+    defaults: bool,
+    flags: &[(&str, &str)],
+    peripherals: &[&str],
+) -> ResolvedOptions {
     let mut answers = Answers::empty(0..0);
     answers.defaults = defaults;
     for (name, value) in flags {
@@ -52,9 +64,7 @@ pub fn case(
             .collect(),
         console_span: None,
     };
-    let opts = resolve(&meta, &answers, &derived)
-        .unwrap_or_else(|e| panic!("resolving the fixture: {e:?}"));
-    Case { meta, opts }
+    resolve(core, &answers, &derived).unwrap_or_else(|e| panic!("resolving the fixture: {e:?}"))
 }
 
 pub fn chip(name: &str) -> Chip {
@@ -63,27 +73,149 @@ pub fn chip(name: &str) -> Chip {
 
 /// A board with no hardware: enough for a backend that only reads `meta`.
 pub fn board() -> Board {
+    let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
     Board {
-        meta: meta("esp32c3"),
-        resources: ResourceGraph::default(),
-        devices: Vec::new(),
-        services: Vec::new(),
+        meta: case.meta,
+        options: case.opts,
+        reserves: Vec::new(),
+        nodes: Vec::new(),
+    }
+}
+
+pub fn empty_board(case: &Case) -> Board {
+    Board {
+        meta: case.meta.clone(),
+        options: case.opts.clone(),
+        reserves: Vec::new(),
+        nodes: Vec::new(),
+    }
+}
+
+pub fn pin_line(pin: u8, direction: Direction) -> PinLine {
+    PinLine {
+        target: PinTarget::Chip(Pin(pin)),
+        mode: PinMode {
+            direction,
+            open_drain: false,
+        },
+        optional: false,
+        level: None,
+        pull: None,
+    }
+}
+
+pub fn binding(
+    provider: &str,
+    capability: &str,
+    slots: BTreeMap<String, u8>,
+    pins: BTreeMap<String, PinLine>,
+    params: BTreeMap<String, Value>,
+) -> Binding {
+    Binding {
+        provider: NodeId::new(provider),
+        capability: capability.into(),
+        slots,
+        pins,
+        params,
+    }
+}
+
+fn exec_mode(mode: BusMode) -> Value {
+    Value::Enum(
+        match mode {
+            BusMode::Blocking => "blocking",
+            BusMode::Async => "async",
+        }
+        .into(),
+    )
+}
+
+pub fn i2c_provider(mode: BusMode) -> Node {
+    let params = BTreeMap::from([
+        ("peripheral".to_string(), Value::Text("I2C0".into())),
+        ("frequency".to_string(), Value::Int(400)),
+        ("exec_mode".to_string(), exec_mode(mode)),
+    ]);
+    let pins = BTreeMap::from([
+        ("sda".to_string(), pin_line(6, Direction::Bidirectional)),
+        ("scl".to_string(), pin_line(7, Direction::Bidirectional)),
+    ]);
+    Node {
+        id: NodeId::new("i2c0"),
+        tag: "i2c".into(),
+        stage: InitStage::Hardware,
+        provides: vec!["i2c".into()],
+        bindings: Vec::new(),
+        pins,
+        params,
+        slots: Vec::new(),
+        init: Init::Boot,
+    }
+}
+
+pub fn spi_provider(mode: BusMode) -> Node {
+    let params = BTreeMap::from([
+        ("peripheral".to_string(), Value::Text("SPI2".into())),
+        ("frequency".to_string(), Value::Int(100)),
+        ("mode".to_string(), Value::Int(0)),
+        ("exec_mode".to_string(), exec_mode(mode)),
+    ]);
+    let pins = BTreeMap::from([
+        ("sclk".to_string(), pin_line(8, Direction::Output)),
+        ("mosi".to_string(), pin_line(7, Direction::Output)),
+        ("miso".to_string(), pin_line(6, Direction::Input)),
+    ]);
+    Node {
+        id: NodeId::new("spi2"),
+        tag: "spi".into(),
+        stage: InitStage::Hardware,
+        provides: vec!["spi".into()],
+        bindings: Vec::new(),
+        pins,
+        params,
+        slots: Vec::new(),
+        init: Init::Boot,
+    }
+}
+
+pub fn uart_provider(mode: BusMode) -> Node {
+    let params = BTreeMap::from([
+        ("peripheral".to_string(), Value::Text("UART1".into())),
+        ("baud".to_string(), Value::Int(9600)),
+        ("parity".to_string(), Value::Enum("none".into())),
+        ("stop_bits".to_string(), Value::Enum("1".into())),
+        ("exec_mode".to_string(), exec_mode(mode)),
+    ]);
+    let pins = BTreeMap::from([
+        ("tx".to_string(), pin_line(6, Direction::Output)),
+        ("rx".to_string(), pin_line(5, Direction::Input)),
+    ]);
+    Node {
+        id: NodeId::new("uart1"),
+        tag: "uart".into(),
+        stage: InitStage::Hardware,
+        provides: vec!["uart".into()],
+        bindings: Vec::new(),
+        pins,
+        params,
+        slots: Vec::new(),
+        init: Init::Boot,
     }
 }
 
 /// One lowered device, and the plan emission reads for it.
 pub struct Fixture {
-    pub device: Device,
+    pub device: Node,
     pub plan: DriverPlan,
 }
 
-/// A driver plan with the fixture's own defaults: fallible, taking the slot-0
-/// address, with the bus at argument 0.
+/// A driver plan with the fixture's own defaults.
 pub fn driver_plan(ty: &str, new: &str) -> DriverPlan {
     DriverPlan {
         ty: espforge_schema::RustType::parse(ty).expect("a fixture device type"),
         async_ty: None,
         new: espforge_schema::RustPath::parse(new).expect("a fixture constructor"),
+        passthrough: false,
         async_new: None,
         external: false,
         fallible: true,
@@ -102,30 +234,29 @@ pub fn driver_plan(ty: &str, new: &str) -> DriverPlan {
 }
 
 /// One lowered device, as a driver recipe builds it.
-///
-/// Only the two fields a manifest reads are interesting here: the feature the
-/// project asks `espforge-drivers` for, and the crates the driver needs named.
-/// The device sits on an I2C bus at slot 0; a test that emits its field must
-/// put that bus on the board.
-pub fn device(feature: &'static str, deps: &[&str]) -> Fixture {
+pub fn device(feature: &'static str, _deps: &[&str]) -> Fixture {
+    let binding = binding(
+        "i2c0",
+        "i2c",
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::from([("address".to_string(), Value::Int(0x3C))]),
+    );
     Fixture {
-        device: Device::Bus(BusDevice {
-            id: Ident::new(feature, 0..0),
+        device: Node {
+            id: NodeId::new(feature),
             tag: feature.into(),
-            driver: Driver {
-                feature: feature.to_string(),
-                deps: deps.iter().map(|dep| (*dep).to_string()).collect(),
-                pins: Vec::new(),
-                attrs: std::collections::BTreeMap::new(),
-                runtimes: espforge_ir::RuntimeSupport::BlockingOnly,
-                init: espforge_ir::model::Init::Boot,
-                async_feature: None,
-                external: false,
-                exclusive_crates: Vec::new(),
-                manifest: None,
-            },
-            transport: ResourceBinding::i2c(BusId(0), 0x3C, None, None),
-        }),
+            stage: InitStage::Hardware,
+            provides: Vec::new(),
+            bindings: vec![binding],
+            pins: BTreeMap::new(),
+            params: BTreeMap::from([
+                ("exec_mode".to_string(), Value::Enum("blocking".into())),
+                ("address".to_string(), Value::Int(0x3C)),
+            ]),
+            slots: Vec::new(),
+            init: Init::Boot,
+        },
         plan: driver_plan(
             &format!("espforge_drivers::{feature}"),
             &format!("espforge_drivers::{feature}::new"),
@@ -134,28 +265,33 @@ pub fn device(feature: &'static str, deps: &[&str]) -> Fixture {
 }
 
 /// A service fixture: the lowered service and the plan emission reads.
-///
-/// Only the fields a backend reads are interesting here: the runtime feature
-/// the manifest asks for, and the heap the service needs.
 pub struct ServiceFixture {
-    pub service: Service,
+    pub service: Node,
     pub plan: ServicePlan,
 }
 
-pub fn service(tag: &'static str, feature: &str, heap_bytes: Option<u32>) -> ServiceFixture {
-    // A fixture tag mirrors a manifest tag, which may carry a hyphen; a Rust
-    // type path may not.
+pub fn service(tag: &str, feature: &str, heap_bytes: Option<u32>) -> ServiceFixture {
     let name = tag.replace('-', "_");
+    let _ = (feature, heap_bytes);
+    let binding = binding(
+        "home",
+        "network",
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
     ServiceFixture {
-        service: Service::Protocol(ProtocolService {
-            id: Ident::new(tag, 0..0),
+        service: Node {
+            id: NodeId::new(tag),
             tag: tag.into(),
-            network: Ident::new("home", 0..0),
-            feature: feature.to_string(),
-            heap_bytes,
-            attrs: std::collections::BTreeMap::new(),
-            manifest: None,
-        }),
+            stage: InitStage::Software,
+            provides: Vec::new(),
+            bindings: vec![binding],
+            pins: BTreeMap::new(),
+            params: BTreeMap::from([("exec_mode".to_string(), Value::Enum("blocking".into()))]),
+            slots: Vec::new(),
+            init: Init::Boot,
+        },
         plan: ServicePlan {
             ty: espforge_schema::RustType::parse(&format!("espforge_runtime::{name}"))
                 .expect("a fixture service type"),
@@ -170,20 +306,14 @@ pub fn service(tag: &'static str, feature: &str, heap_bytes: Option<u32>) -> Ser
 }
 
 /// A test board and the plans emission reads for it.
-///
-/// The fixtures below build devices and services by hand rather than running
-/// the pass, so each one carries its own plan and this records them. It reads
-/// as a `Board` for everything else.
 pub struct FixtureBoard {
     board: Board,
     drivers: BTreeMap<String, DriverPlan>,
     services: BTreeMap<String, ServicePlan>,
-    /// The driver ids in the order the test pushed them.
     order: Vec<String>,
 }
 
 impl FixtureBoard {
-    /// Wrap a board a test helper built.
     pub fn of(board: Board) -> Self {
         Self {
             board,
@@ -193,15 +323,18 @@ impl FixtureBoard {
         }
     }
 
-    /// Add a device fixture and record its plan.
     pub fn push(&mut self, fixture: Fixture) -> &mut Self {
         let id = fixture.id();
         self.plan_driver(&id, fixture.plan);
-        self.board.devices.push(fixture.device);
+        self.board.nodes.push(fixture.device);
         self
     }
 
-    /// Record the plan for a device the test built by hand.
+    pub fn push_node(&mut self, node: Node) -> &mut Self {
+        self.board.nodes.push(node);
+        self
+    }
+
     pub fn plan_driver(&mut self, id: &str, mut plan: DriverPlan) -> &mut Self {
         if plan.tag.is_empty() {
             plan.tag = id.to_string();
@@ -212,21 +345,18 @@ impl FixtureBoard {
         self
     }
 
-    /// Add a service fixture and record its plan.
     pub fn push_service(&mut self, fixture: ServiceFixture) -> &mut Self {
         self.services
-            .insert(fixture.service.id().raw.clone(), fixture.plan);
-        self.board.services.push(fixture.service);
+            .insert(fixture.service.id.as_str().to_string(), fixture.plan);
+        self.board.nodes.push(fixture.service);
         self
     }
 
-    /// Record the plan for a service the test built by hand.
     pub fn plan_service(&mut self, id: &str, plan: ServicePlan) -> &mut Self {
         self.services.insert(id.to_string(), plan);
         self
     }
 
-    /// The plan, as emission takes it.
     pub fn plan(&self) -> EmitPlan {
         let mut plan = EmitPlan::default();
         for id in &self.order {
@@ -240,9 +370,8 @@ impl FixtureBoard {
         plan
     }
 
-    /// What this board emits.
     pub fn parts(&self) -> EmitParts {
-        collect(&self.board, &self.plan())
+        collect(&self.board, schema(), &self.board.options, &self.plan())
     }
 }
 
@@ -261,15 +390,23 @@ impl std::ops::DerefMut for FixtureBoard {
 }
 
 impl Fixture {
-    /// The device id its plan is keyed by.
     pub fn id(&self) -> String {
-        self.device.id().raw.clone()
+        self.device.id.as_str().to_string()
+    }
+}
+
+/// The project identity every fixture starts from.
+pub fn meta(chip: &str) -> Meta {
+    Meta {
+        name: "hello world".into(),
+        description: Some("demo".into()),
+        chip: chip.into(),
     }
 }
 
 /// The project settings every fixture starts from.
-pub fn meta(chip: &str) -> Meta {
-    Meta {
+pub fn core(chip: &str) -> CoreSettings {
+    CoreSettings {
         name: "hello world".into(),
         description: Some("demo".into()),
         chip: chip.into(),

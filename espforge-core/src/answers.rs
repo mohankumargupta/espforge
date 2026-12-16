@@ -4,10 +4,11 @@
 //! values win, when a `note:` is owed, and what counts as an unknown chip or a
 //! malformed option. That split is why the library has no `clap` dependency.
 
+use espforge_elements::{Answers, CoreSettings, Origin};
 use espforge_elements::{Schema, apply_flag};
-use espforge_ir::chips;
-use espforge_ir::model::{Console, Meta, Runtime};
-use espforge_ir::options::{Answers, OptValue, Origin};
+use espforge_ir::options::OptValue;
+use espforge_schema::chips;
+use espforge_schema::{Console, Runtime};
 
 /// What a user asked for on the command line. `None` means "whatever the file
 /// says"; an empty `options` list means no `--option` was given.
@@ -52,7 +53,11 @@ fn show_option(name: &str, v: &OptValue) -> String {
 
 impl Overrides {
     /// Override the core settings. Pushes a `note:` per value that changed.
-    pub fn apply_core(&self, meta: &mut Meta, notes: &mut Vec<String>) -> Result<(), String> {
+    pub fn apply_core(
+        &self,
+        meta: &mut CoreSettings,
+        notes: &mut Vec<String>,
+    ) -> Result<(), String> {
         if let Some(n) = &self.name
             && *n != meta.name
         {
@@ -110,15 +115,14 @@ impl Overrides {
             let (name, value) = raw
                 .split_once('=')
                 .ok_or_else(|| format!("--option expects NAME=VALUE, got \"{raw}\""))?;
-            if let Some(prev) = apply_flag(answers, schema, name, value)? {
-                if matches!(prev.origin, Origin::Espf(_))
-                    && prev.value != answers.values[name].value
-                {
-                    notes.push(format!(
-                        "note: --option {name}={value} overrides {}",
-                        show_option(name, &prev.value)
-                    ));
-                }
+            if let Some(prev) = apply_flag(answers, schema, name, value)?
+                && matches!(prev.origin, Origin::Espf(_))
+                && prev.value != answers.values[name].value
+            {
+                notes.push(format!(
+                    "note: --option {name}={value} overrides {}",
+                    show_option(name, &prev.value)
+                ));
             }
         }
         Ok(())
@@ -130,8 +134,8 @@ mod tests {
     use super::*;
     use espforge_schema::schema;
 
-    fn meta() -> Meta {
-        Meta {
+    fn meta() -> CoreSettings {
+        CoreSettings {
             name: "hello".into(),
             description: None,
             chip: "esp32c3".into(),

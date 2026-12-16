@@ -4,7 +4,7 @@
 //! prefixes each category owns is emission knowledge, so the tables and the
 //! two spellings they feed (`LOG_FILTERS` and the `ESP_LOG` string) live here.
 
-use espforge_ir::{LogLevel, LoggerConfig};
+use espforge_schema::{LogLevel, LoggerConfig};
 
 /// The target prefixes the `drivers` category owns.
 ///
@@ -95,7 +95,9 @@ mod tests {
     fn silence_emits_no_rule_at_all() {
         let config = LoggerConfig {
             level: LogLevel::Off,
-            ..LoggerConfig::default()
+            drivers: None,
+            network: None,
+            hal: None,
         };
         assert!(log_filters(config).is_empty());
         assert_eq!(esp_log(config), "off");

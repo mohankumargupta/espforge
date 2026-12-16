@@ -8,7 +8,10 @@
 
 use std::collections::BTreeSet;
 
-use espforge_ir::{Resource, ResourceBinding, ResourceParam};
+use crate::codegen::values;
+use crate::naming;
+use espforge_ir::{Binding, Node, Value};
+use espforge_schema::Schema;
 use proc_macro2::TokenStream;
 
 /// Render `template` against `resource`.
@@ -19,12 +22,15 @@ use proc_macro2::TokenStream;
 /// template is `syn`-checked at load, so the fallback never hides a malformed
 /// catalogue in practice, while emission still never aborts on one.
 pub(crate) fn render(
-    resource: &Resource,
-    binding: Option<&ResourceBinding>,
+    resource: &Node,
+    schema: &Schema,
+    binding: Option<&Binding>,
     template: &str,
     claims: &mut BTreeSet<String>,
 ) -> Option<TokenStream> {
-    let text = fill(template, &mut |hole| value(resource, binding, hole, claims))?;
+    let text = fill(template, &mut |hole| {
+        value(resource, schema, binding, hole, claims)
+    })?;
     text.parse::<TokenStream>().ok()
 }
 
@@ -34,28 +40,32 @@ pub(crate) fn render(
 /// `Devices::new`, so it renders as the bare local name and is recorded in
 /// `claims` for the destructuring line.
 fn value(
-    resource: &Resource,
-    binding: Option<&ResourceBinding>,
+    resource: &Node,
+    schema: &Schema,
+    binding: Option<&Binding>,
     hole: &str,
     claims: &mut BTreeSet<String>,
 ) -> Option<String> {
     match hole.split_once(':') {
         None => match hole {
-            "handle" => Some(format!("{}_bus", resource.id().rust_name())),
+            "handle" => Some(format!("{}_bus", naming::rust_ident(resource.id.as_str()))),
             "storage" => Some(format!(
                 "__{}_STORAGE",
-                resource.id().rust_name().to_uppercase()
+                naming::rust_ident(resource.id.as_str()).to_uppercase()
             )),
-            "name" => Some(resource.id().rust_name()),
-            "peripheral" => resource.peripheral().map(|name| claimed(name, claims)),
+            "name" => Some(naming::rust_ident(resource.id.as_str())),
+            "peripheral" => resource
+                .text("peripheral")
+                .map(|name| claimed(name, claims)),
             _ => None,
         },
         Some(("pin", name)) => resource
             .pin(name)
-            .map(|pin| claimed(&format!("GPIO{}", pin.pin().0), claims)),
-        Some(("param", name)) => resource.params.get(name).and_then(param_value),
+            .and_then(|pin| pin.pin())
+            .map(|pin| claimed(&format!("GPIO{}", pin.0), claims)),
+        Some(("param", name)) => resource.params.get(name).and_then(values::value_text),
         Some(("bind", name)) => {
-            binding.and_then(|binding| binding_value(resource, binding, name, claims))
+            binding.and_then(|binding| binding_value(resource, schema, binding, name, claims))
         }
         Some(_) => None,
     }
@@ -64,37 +74,46 @@ fn value(
 /// A binding value: its pin, its own parameter, or the resource value its
 /// `device` declaration falls back to (`spi_khz` -> `frequency`).
 fn binding_value(
-    resource: &Resource,
-    binding: &ResourceBinding,
+    resource: &Node,
+    schema: &Schema,
+    binding: &Binding,
     name: &str,
     claims: &mut BTreeSet<String>,
 ) -> Option<String> {
     if let Some(pin) = binding.pin(name) {
-        return Some(claimed(&format!("GPIO{}", pin.pin().0), claims));
+        return pin
+            .pin()
+            .map(|pin| claimed(&format!("GPIO{}", pin.0), claims));
     }
     if let Some(slot) = binding.slot(name) {
         return Some(slot.to_string());
     }
-    if let Some(value) = binding.transport.param(name).and_then(param_value) {
-        return Some(value);
+    if let Some(value) = binding.params.get(name)
+        && let Some(token) = value_text(value)
+    {
+        let mapped = match name {
+            "cs_idle" | "idle_level" => values::level_variant(&token).ok().map(str::to_string),
+            "cs_polarity" => values::cs_polarity_variant(&token).ok().map(str::to_string),
+            _ => Some(token),
+        };
+        return mapped;
     }
-    let from = resource
+    let from = schema
+        .element(&resource.tag)?
+        .peripheral
+        .as_ref()?
         .codegen
         .as_ref()?
         .device
         .iter()
         .find(|value| value.name == name)?;
     let from = from.from.as_deref()?;
-    resource.params.get(from).and_then(param_value)
+    resource.params.get(from).and_then(values::value_text)
 }
 
-/// One recorded value as Rust tokens.
-fn param_value(value: &ResourceParam) -> Option<String> {
-    match value {
-        ResourceParam::Number(number) => Some(number.to_string()),
-        ResourceParam::Text(text) => Some((*text).to_string()),
-        ResourceParam::Flag(flag) => Some(flag.to_string()),
-    }
+/// The raw textual token of one recorded value.
+fn value_text(value: &Value) -> Option<String> {
+    values::value_text(value)
 }
 
 /// A `Peripherals` field, recorded as moved into `Devices::new`.

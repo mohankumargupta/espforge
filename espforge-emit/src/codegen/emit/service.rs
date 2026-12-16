@@ -4,8 +4,8 @@
 //! the struct, so a client can borrow its provider (`home.stack()`) without an
 //! intermediate field.
 
-use espforge_ir::services::wifi_station::{Password, WifiStationService};
-use espforge_ir::{Board, Ident, ProtocolService};
+use crate::naming;
+use espforge_ir::{Board, Node, NodeId};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
@@ -13,14 +13,20 @@ use super::EmitCx;
 use crate::instantiate::EmitPlan;
 
 /// Add one `<wifi_station>` field, its storage static and its startup call.
-pub(super) fn emit_wifi(service: &WifiStationService, _board: &Board, cx: &mut EmitCx) {
-    let name = format_ident!("{}", service.id.rust_name());
-    let ssid = &service.ssid;
-    let password = password_tokens(&service.password);
+pub(super) fn emit_wifi(service: &Node, _board: &Board, cx: &mut EmitCx) {
+    let name = format_ident!("{}", naming::rust_ident(service.id.as_str()));
+    let ssid = service.text("ssid").unwrap_or("");
+    let password = service
+        .text("password")
+        .map(|text| quote! { #text })
+        .unwrap_or_else(|| quote! { "" });
 
     // The station's own stack-resource pool, at module scope: two stations
     // must not share one `StaticCell`.
-    let storage = format_ident!("__{}_STORAGE", service.id.rust_name().to_uppercase());
+    let storage = format_ident!(
+        "__{}_STORAGE",
+        naming::rust_ident(service.id.as_str()).to_uppercase()
+    );
     cx.module_item(quote! {
         static #storage: espforge_runtime::WifiStorage = espforge_runtime::WifiStorage::new();
     });
@@ -57,26 +63,14 @@ pub(super) fn emit_wifi(service: &WifiStationService, _board: &Board, cx: &mut E
     });
 }
 
-/// The password as the generated Rust writes it.
-fn password_tokens(password: &Password) -> TokenStream {
-    match password {
-        Password::Open => quote! { "" },
-        Password::Literal(text) => quote! { #text },
-    }
-}
-
 /// Add one `service_recipe` service's field and initialiser to `cx`.
-pub(super) fn emit_protocol(
-    service: &ProtocolService,
-    _board: &Board,
-    plan: &EmitPlan,
-    cx: &mut EmitCx,
-) {
-    let name = format_ident!("{}", service.id.rust_name());
-    let Some(plan) = plan.service(&service.id.raw) else {
+pub(super) fn emit_protocol(service: &Node, _board: &Board, plan: &EmitPlan, cx: &mut EmitCx) {
+    let name = format_ident!("{}", naming::rust_ident(service.id.as_str()));
+    let Some(plan) = plan.service(service.id.as_str()) else {
         cx.bug(format!(
             "`<{}>` has no plan for `{}`",
-            service.tag, service.id.raw
+            service.tag,
+            service.id.as_str()
         ));
         return;
     };
@@ -85,13 +79,23 @@ pub(super) fn emit_protocol(
     // A service with mutable state gets its own generated `static`, passed
     // as the constructor's first argument (and a comma, only when present).
     let storage = plan.storage.as_ref().map(|ty| {
-        let name = format_ident!("__{}_STORAGE", service.id.rust_name().to_uppercase());
+        let name = format_ident!(
+            "__{}_STORAGE",
+            naming::rust_ident(service.id.as_str()).to_uppercase()
+        );
         cx.module_item(quote! {
             static #name: #ty = #ty::new();
         });
         quote! { &#name, }
     });
-    let stack = network_stack(&service.network);
+    let Some(provider) = service.bindings.first().map(|binding| &binding.provider) else {
+        cx.bug(format!(
+            "service `<{}>` has no network provider",
+            service.tag
+        ));
+        return;
+    };
+    let stack = network_stack(provider);
     let extra: Vec<&espforge_schema::RustExpr> = plan.extra_args.iter().collect();
 
     let init = match &plan.config {
@@ -138,7 +142,7 @@ pub(super) fn emit_protocol(
 /// `<network>.stack()` — the embassy-net stack a service's `network=`
 /// reference names. The provider (`<wifi_station>`) built a local with that
 /// name in `Services::new`, so no separate provider field is involved.
-fn network_stack(network: &Ident) -> TokenStream {
-    let name = format_ident!("{}", network.rust_name());
+fn network_stack(network: &NodeId) -> TokenStream {
+    let name = format_ident!("{}", naming::rust_ident(network.as_str()));
     quote! { #name.stack() }
 }

@@ -128,56 +128,73 @@ impl Anchor {
     }
 }
 
-#[cfg(feature = "embassy")]
 mod wall {
     use core::cell::RefCell;
 
+    use critical_section::Mutex;
+    #[cfg(feature = "embassy")]
     use embassy_time::Instant;
 
     use super::{Anchor, ClockError, UnixTime};
+
+    /// Monotonic microseconds for `set`/`now`. Host builds use an explicit
+    /// reading in tests through `set_at`/`now_at`; without `embassy` the
+    /// implicit reading is fixed at zero.
+    fn monotonic_micros() -> u64 {
+        #[cfg(feature = "embassy")]
+        {
+            Instant::now().as_micros()
+        }
+        #[cfg(not(feature = "embassy"))]
+        {
+            0
+        }
+    }
 
     /// The clock a successful SNTP query writes.
     ///
     /// One per [`NtpClient`](crate::NtpClient): two clients that sync to two
     /// servers keep two anchors rather than overwriting each other. The anchor
-    /// sits in a `RefCell` so `now()` takes `&self`, exactly like the rest of
-    /// the shared `Context`.
+    /// sits behind a critical-section mutex so `now()` takes `&self` and the
+    /// handle is `Sync` on the shared `Context`.
     pub struct Clock {
-        anchor: RefCell<Option<Anchor>>,
+        anchor: Mutex<RefCell<Option<Anchor>>>,
     }
 
     impl Clock {
         pub fn new() -> Self {
             Self {
-                anchor: RefCell::new(None),
+                anchor: Mutex::new(RefCell::new(None)),
             }
         }
 
         /// Anchor `time` to the monotonic clock, now.
         pub fn set(&self, time: UnixTime) {
-            self.set_at(time, Instant::now().as_micros());
+            self.set_at(time, monotonic_micros());
         }
 
         /// `set`, with an explicit monotonic reading (used by tests).
         pub fn set_at(&self, time: UnixTime, now_micros: u64) {
-            *self.anchor.borrow_mut() = Some(Anchor::new(time, now_micros));
+            critical_section::with(|cs| {
+                *self.anchor.borrow(cs).borrow_mut() = Some(Anchor::new(time, now_micros));
+            });
         }
 
         /// The anchored time plus elapsed monotonic time, with no I/O.
         pub fn now(&self) -> Result<UnixTime, ClockError> {
-            self.now_at(Instant::now().as_micros())
+            self.now_at(monotonic_micros())
         }
 
         /// `now`, with an explicit monotonic reading (used by tests).
         pub fn now_at(&self, now_micros: u64) -> Result<UnixTime, ClockError> {
-            match self.anchor.borrow().as_ref() {
+            critical_section::with(|cs| match self.anchor.borrow(cs).borrow().as_ref() {
                 Some(anchor) => anchor.advance(now_micros),
                 None => Err(ClockError::NotSynced),
-            }
+            })
         }
 
         pub fn is_synced(&self) -> bool {
-            self.anchor.borrow().is_some()
+            critical_section::with(|cs| self.anchor.borrow(cs).borrow().is_some())
         }
     }
 
@@ -186,9 +203,13 @@ mod wall {
             Self::new()
         }
     }
+
+    const _: fn() = {
+        fn assert_sync<T: Sync>() {}
+        assert_sync::<Clock>
+    };
 }
 
-#[cfg(feature = "embassy")]
 pub use wall::Clock;
 
 #[cfg(test)]
@@ -234,7 +255,12 @@ mod tests {
         assert!(hint <= 2, "a firmware built in era {hint} is out of range");
     }
 
-    #[cfg(feature = "embassy")]
+    #[test]
+    fn the_clock_handle_is_sync() {
+        fn assert_sync<T: Sync>() {}
+        assert_sync::<Clock>();
+    }
+
     #[test]
     fn reading_without_a_sync_is_an_error_then_works() {
         let clock = Clock::new();

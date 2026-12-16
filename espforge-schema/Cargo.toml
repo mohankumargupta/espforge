@@ -10,13 +10,14 @@ repository.workspace = true
 
 [dependencies]
 kdl = { workspace = true }
-# The chip catalogue types, OptValue and the emission templates the loader
-# fills: `espforge-ir` sits below the schema, so a consumer reads the data
-# without this crate's KDL parser.
+# The shared IR primitives the schema re-exports (`OptValue`) and names in
+# documentation: `espforge-ir` stays below the schema.
 espforge-ir = { workspace = true }
 # The `recipe` node validates its `invalid=` against `codes::ALL`, so the
 # schema owns a `DiagCode` instead of handing a string downstream.
 espforge-diagnostics = { workspace = true }
+# Chip queries read `esp-metadata-generated` symbols directly.
+esp-metadata-generated = { workspace = true }
 # v2 codegen templates are parsed, not string-spliced: a malformed Rust
 # type/expression is a schema error, never a `rustc` error in a project.
 syn = { workspace = true }
@@ -28,8 +29,6 @@ semver = { workspace = true }
 
 [dev-dependencies]
 espf = { workspace = true }
-# The chip tests compare the catalogue with `esp-metadata-generated`.
-esp-metadata-generated = { workspace = true }
 # Property tests for `requirement::overlap` and the codegen templates.
 proptest = { workspace = true }
 

@@ -17,8 +17,9 @@ use espforge_diagnostics::codes;
 use linkme::distributed_slice;
 
 use crate::element::{Element, LowerCx, Reported, Section};
+use crate::graph::{Owner, OwnerKind, PinUse, ReserveDecl};
 use crate::registry::ELEMENTS;
-use espforge_ir::model::{Owner, OwnerKind, Pin, PinUse, ReserveDecl};
+use espforge_ir::model::Pin;
 
 /// The `<reserve>` element.
 pub struct Reserve;
@@ -94,12 +95,12 @@ impl Element for Reserve {
                 other => {
                     return Err(cx.report(
                         codes::ATTR_UNKNOWN,
-                        crate::attrs::key_span_of(node, other),
+                        crate::dynamic_attrs::key_span_of(node, other),
                         "unknown attribute",
                         format!(
                             "<reserve id=\"{}\"> {}",
                             id.raw,
-                            crate::attrs::unknown_attr(other, KNOWN)
+                            crate::dynamic_attrs::unknown_attr(other, KNOWN)
                         ),
                     ));
                 }
@@ -119,7 +120,7 @@ impl Element for Reserve {
         // in a two-entry list cannot leave the first entry claimed behind a
         // second report.
         for (peripheral, span) in &peripherals {
-            if !espforge_ir::chips::has_peripheral(cx.chip(), peripheral) {
+            if !espforge_schema::chips::has_peripheral(cx.chip(), peripheral) {
                 return Err(cx.report(
                     codes::PERIPHERAL_NOT_SUPPORTED,
                     span.clone(),

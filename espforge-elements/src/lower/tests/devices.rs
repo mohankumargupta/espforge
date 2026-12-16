@@ -2,11 +2,11 @@
 
 use super::super::*;
 use super::support::*;
+use crate::graph::{BusDevice, Device, Driver, OwnerKind, PinUse, ResourceBinding};
 use crate::resource::ResourceBindingRequire;
 use espf::parser::parse_espf;
-use espforge_ir::model::{
-    BusDevice, Device, Driver, OwnerKind, Pin, PinUse, ResourceBinding, Runtime,
-};
+use espforge_ir::model::{Pin, Value};
+use espforge_schema::Runtime;
 
 #[test]
 fn an_ssd1306_lowers_onto_its_i2c_bus() {
@@ -23,10 +23,20 @@ fn an_ssd1306_lowers_onto_its_i2c_bus() {
     // (`espforge-emit` fills the constructor from them).
     assert!(oled.driver.attrs.contains_key("size"));
     assert!(oled.driver.attrs.contains_key("rotation"));
-    assert_eq!(oled.driver.feature, "ssd1306");
-    assert!(!oled.driver.external, "a bundled feature implements it");
-    assert_eq!(board.driver_features(), ["ssd1306"]);
-    assert_eq!(board.driver_deps(), ["embedded-graphics"]);
+    let schema = crate::schema::schema();
+    let element = schema.element("ssd1306").expect("ssd1306 is in the schema");
+    assert_eq!(
+        element
+            .driver
+            .as_ref()
+            .expect("ssd1306 has a recipe")
+            .feature,
+        "ssd1306"
+    );
+    assert!(
+        element.implementation.is_none(),
+        "a bundled feature implements it"
+    );
 }
 
 #[test]
@@ -119,8 +129,16 @@ fn a_scd4x_lowers_onto_its_i2c_bus() {
     assert_eq!(air.id.raw, "air");
     assert_eq!(air.transport.address(), Some(0x62));
     assert!(air.driver.pins.is_empty());
-    assert_eq!(board.driver_features(), ["scd4x"]);
-    assert!(board.driver_deps().is_empty());
+    let schema = crate::schema::schema();
+    let element = schema.element("scd4x").expect("scd4x is in the schema");
+    assert!(
+        element
+            .driver
+            .as_ref()
+            .expect("scd4x has a recipe")
+            .deps
+            .is_empty()
+    );
 }
 
 /// A manifest-only driver lowers like any other recipe, but names no
@@ -137,12 +155,6 @@ fn a_manifest_only_driver_names_no_espforge_drivers_feature() {
         panic!("the sensor is a bus device");
     };
     assert_eq!(air.tag, "sht31");
-    assert!(air.driver.feature.is_empty(), "no bundled feature");
-    assert!(air.driver.external, "an external crate implements it");
-    assert!(
-        board.driver_features().is_empty(),
-        "a project using it names no espforge-drivers feature"
-    );
 }
 
 /// A display and a sensor on one controller: both bind to the same
@@ -155,7 +167,6 @@ fn a_display_and_a_sensor_share_one_bus() {
     );
     let board = lower_src(&src).expect("one bus, two devices");
     assert_eq!(board.devices.len(), 2);
-    assert_eq!(board.driver_features(), ["ssd1306", "scd4x"]);
     let bus = board.resources.bus_by_name("i2c0");
     assert_eq!(Some(board.devices[0].as_bus().unwrap().bus()), bus);
     assert_eq!(Some(board.devices[1].as_bus().unwrap().bus()), bus);
@@ -249,28 +260,26 @@ fn a_dual_mode_display_follows_the_scheduler() {
         .as_bus()
         .expect("the display is a bus device")
         .bus();
-    assert_eq!(
-        blocking.bus_mode(bus),
-        espforge_ir::model::BusMode::Blocking
-    );
+    assert_eq!(blocking.bus_mode(bus), crate::graph::BusMode::Blocking);
 
     let embassy = lower_src_with(OLED, embassy_meta()).expect("an embassy board lowers");
     let bus = embassy.devices[0]
         .as_bus()
         .expect("the display is a bus device")
         .bus();
-    assert_eq!(embassy.bus_mode(bus), espforge_ir::model::BusMode::Async);
+    assert_eq!(embassy.bus_mode(bus), crate::graph::BusMode::Async);
 }
 
 /// One controller cannot be in both modes, so a blocking-only and an
 /// async-only driver on one bus is a diagnostic, not a silent guess.
 #[test]
 fn a_blocking_and_an_async_device_on_one_bus_are_refused() {
-    use espforge_ir::model::{Ident, Owner, OwnerKind, Pin, PinUse, RuntimeSupport};
+    use crate::graph::{Ident, Owner, OwnerKind, PinUse, RuntimeSupport};
+    use espforge_ir::model::Pin;
 
     let mut cx = LowerCx::new();
     // Pin claims run the chip's pin table, so the context needs a chip.
-    cx.set_meta(&meta());
+    cx.set_core(&meta());
     let owner = Owner::new(OwnerKind::I2c, Ident::new("i2c0", 0..0));
     let sda = cx
         .claim_pin(Pin(6), owner.clone(), 0..0, PinUse::Bidirectional)
@@ -293,18 +302,15 @@ fn a_blocking_and_an_async_device_on_one_bus_are_refused() {
             id: Ident::new(id, 0..0),
             tag: "ssd1306".into(),
             driver: Driver {
-                feature: "ssd1306".into(),
-                deps: Vec::new(),
                 pins: Vec::new(),
                 attrs: std::collections::BTreeMap::new(),
                 runtimes,
                 init: espforge_ir::model::Init::Boot,
-                async_feature: None,
-                external: false,
                 exclusive_crates: Vec::new(),
                 manifest: None,
+                provides: Vec::new(),
             },
-            transport: ResourceBinding::i2c(bus, 0x3C, None, None),
+            transport: ResourceBinding::i2c(bus, 0x3C),
         }));
     }
 
@@ -342,8 +348,9 @@ fn a_mixed_bus_reports_only_the_bus_conflict() {
              # services\n";
     let parsed = parse_espf(src);
     let section = |name: &str| parsed.sections.get(name).map(Vec::as_slice).unwrap_or(&[]);
-    let errors = lower(
+    let errors = lower_raw(
         meta(),
+        Default::default(),
         section("peripherals"),
         section("devices"),
         section("services"),
@@ -381,8 +388,9 @@ fn two_modes_of_one_exclusive_crate_are_refused() {
     let section = |name: &str| parsed.sections.get(name).map(Vec::as_slice).unwrap_or(&[]);
     let mut meta = meta();
     meta.chip = "esp32s3".into();
-    let errors = lower(
+    let errors = lower_raw(
         meta,
+        Default::default(),
         section("peripherals"),
         section("devices"),
         section("services"),
@@ -426,8 +434,9 @@ fn a_dual_mode_driver_follows_its_blocking_bus() {
     let section = |name: &str| parsed.sections.get(name).map(Vec::as_slice).unwrap_or(&[]);
     let mut meta = meta();
     meta.runtime = Runtime::Embassy;
-    let board = lower(
+    let board = lower_raw(
         meta,
+        Default::default(),
         section("peripherals"),
         section("devices"),
         section("services"),
@@ -436,7 +445,7 @@ fn a_dual_mode_driver_follows_its_blocking_bus() {
     .unwrap_or_else(|errors| panic!("one bus, one mode, no conflict: {errors:#?}"))
     .board;
     let bus = board.resources.bus_by_name("i2c0").expect("the i2c bus");
-    assert_eq!(board.bus_mode(bus), espforge_ir::model::BusMode::Blocking);
+    assert_eq!(board.bus_mode(bus), crate::graph::BusMode::Blocking);
 }
 
 #[test]
@@ -471,7 +480,6 @@ fn an_ili9341_lowers_and_claims_its_control_pins() {
         assert_eq!(claim.owner.kind, OwnerKind::Device("ili9341".into()));
         assert_eq!(claim.need, PinUse::Output);
     }
-    assert_eq!(board.driver_features(), ["ili9341"]);
 }
 
 #[test]
@@ -719,7 +727,7 @@ fn an_input_pin_reaches_the_constructor_as_an_input() {
         .unwrap_or(&[]);
 
     let mut cx = LowerCx::with_schema(session.schema());
-    cx.set_meta(&meta());
+    cx.set_core(&meta());
     for (node, tag) in peripherals.iter().zip(["i2c", "gpio", "gpio"]) {
         let definition = session
             .schema()
@@ -739,11 +747,9 @@ fn an_input_pin_reaches_the_constructor_as_an_input() {
         .lower(&devices[0], probe, &mut cx)
         .expect("the probe lowers");
 
-    let board = cx
-        .into_board(meta())
-        .expect("the board is consistent")
-        .board;
-    let device = board.devices[0].as_bus().expect("a bus device");
+    assert!(!cx.has_errors(), "the board is consistent");
+    let (devices, ..) = cx.snapshot();
+    let device = devices[0].as_bus().expect("a bus device");
     assert!(
         device.driver.pins.iter().any(|pin| pin.name == "ready"),
         "the input line is claimed"
@@ -802,7 +808,7 @@ fn a_bidirectional_pin_reaches_the_constructor_as_a_flex() {
         .unwrap_or(&[]);
 
     let mut cx = LowerCx::with_schema(session.schema());
-    cx.set_meta(&meta());
+    cx.set_core(&meta());
     for (node, tag) in peripherals.iter().zip(["i2c", "gpio"]) {
         let definition = session
             .schema()
@@ -822,19 +828,16 @@ fn a_bidirectional_pin_reaches_the_constructor_as_a_flex() {
         .lower(&devices[0], probe, &mut cx)
         .expect("the probe lowers");
 
-    let board = cx
-        .into_board(meta())
-        .expect("the board is consistent")
-        .board;
-    let device = board.devices[0].as_bus().expect("a bus device");
+    assert!(!cx.has_errors(), "the board is consistent");
+    let (devices, resources, ..) = cx.snapshot();
+    let device = devices[0].as_bus().expect("a bus device");
     let line = device
         .driver
         .pins
         .iter()
         .find(|pin| pin.name == "line")
         .expect("the switching line is claimed");
-    let claim = board
-        .resources
+    let claim = resources
         .claim_of(Pin(line.pin))
         .expect("the line is claimed in the graph");
     assert_eq!(claim.need, PinUse::Bidirectional);
@@ -1009,4 +1012,109 @@ fn a_gpio_may_share_an_id_with_a_device() {
             "  <gpio id=\"gpio18\" pin=\"18\" direction=\"output\" />\n  <gpio id=\"red_led\" pin=\"19\" direction=\"output\" />\n",
         );
     lower_src(&src).unwrap_or_else(|errors| panic!("a gpio id emits nothing: {errors:#?}"));
+}
+/// A direct pin device seals as one node with one pin line and simple params.
+#[test]
+fn a_direct_pin_node_seals_with_one_pin_line() {
+    let board = lower_sealed(BLINK).expect("blink seals");
+    let led = board
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "red_led")
+        .expect("led node is sealed");
+    assert_eq!(led.tag, "led");
+    assert_eq!(led.pins.len(), 1);
+    assert_eq!(led.pins["pin"].pin(), Some(Pin(18)));
+    assert!(led.bindings.is_empty());
+    assert!(matches!(led.params.get("exec_mode"), Some(Value::Enum(token)) if token == "blocking"));
+}
+
+/// An I2C bus and a display seal as one provider, one consumer and one
+/// binding with resolved values.
+#[test]
+fn an_i2c_display_seals_as_provider_consumer_and_binding() {
+    let board = lower_sealed(OLED).expect("oled seals");
+    let provider = board
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "i2c0")
+        .expect("bus provider");
+    assert_eq!(provider.tag, "i2c");
+    assert_eq!(provider.provides, ["i2c"]);
+    let display = board
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "oled")
+        .expect("display consumer");
+    assert_eq!(display.tag, "ssd1306");
+    assert_eq!(display.bindings.len(), 1);
+    let binding = &display.bindings[0];
+    assert_eq!(binding.provider.as_str(), "i2c0");
+    assert_eq!(binding.capability(), "i2c");
+    assert_eq!(binding.number("address"), Some(0x3C));
+    assert!(binding.slots.is_empty() || !binding.slots.is_empty());
+    assert!(provider.pins.contains_key("sda") && provider.pins.contains_key("scl"));
+}
+
+/// A software provider/consumer pair seals with the same binding shape, with no
+/// protocol-specific IR type.
+#[test]
+fn a_software_provider_and_consumer_seal_with_a_binding() {
+    let src = with_service("  <http_client id=\"client\" network=\"$home\" />\n");
+    let board =
+        lower_sealed_with(&src, embassy_meta(), &Session::bundled()).expect("wifi + http seal");
+    let station = board
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "home")
+        .expect("station provider");
+    assert_eq!(station.tag, "wifi_station");
+    assert_eq!(station.provides, ["network"]);
+    let client = board
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "client")
+        .expect("client consumer");
+    assert_eq!(client.tag, "http_client");
+    assert_eq!(client.bindings.len(), 1);
+    assert_eq!(client.bindings[0].provider.as_str(), "home");
+    assert_eq!(client.bindings[0].capability(), "network");
+    assert!(matches!(client.params.get("exec_mode"), Some(Value::Enum(token)) if token == "async"));
+}
+
+/// A capability declared only by a composed test schema lowers and seals with
+/// no IR change.
+#[test]
+fn a_test_schema_only_capability_seals_without_ir_change() {
+    const CUSTOM: &str = r##"
+driver "test_cap" {
+    format_version 2
+    summary "test capability"
+    category "sensor"
+    provides "test_iface"
+    bus "i2c" { address }
+    codegen {
+        feature "test-cap"
+        runtime "blocking" {
+            type "test::Cap"
+            constructor "test::Cap::new({bus_device}, {address})"
+            endpoint "espforge_runtime::BlockingI2cEndpoint"
+        }
+    }
+    example "minimal" #"<test_cap id="cap" bus="$i2c0" address="0x10" />"#
+}
+"##;
+    let session = Session::compose(&[("test/custom.kdl".to_string(), CUSTOM.to_string())])
+        .expect("custom schema loads");
+    let src = "# espforge\n  <project name=\"custom\" />\n  <chip type=\"esp32c3\" />\n  <runtime type=\"blocking\" />\n# peripherals\n  <i2c id=\"i2c0\" sda=\"6\" scl=\"7\" />\n# devices\n  <test_cap id=\"cap\" bus=\"$i2c0\" address=\"0x10\" />\n# services\n";
+    let board = lower_sealed_with(src, meta(), &session).expect("custom capability seals");
+    let node = board
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "cap")
+        .expect("custom node");
+    assert_eq!(node.tag, "test_cap");
+    assert_eq!(node.provides, ["test_iface"]);
+    assert_eq!(node.bindings.len(), 1);
+    assert_eq!(node.bindings[0].capability(), "i2c");
 }

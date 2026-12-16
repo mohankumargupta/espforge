@@ -1,3 +1,15 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::print_stdout,
+        clippy::print_stderr,
+        clippy::exit,
+        clippy::disallowed_methods,
+        clippy::disallowed_macros
+    )
+)]
+#![cfg_attr(test, allow(clippy::disallowed_methods, clippy::disallowed_macros))]
+
 //! The schema: one loader over the core file and its fragments.
 //!
 //! `espf.schema.kdl` is the single source of truth for what an ESPF file may
@@ -34,26 +46,36 @@ use kdl::{KdlDocument, KdlEntry, KdlNode};
 use std::ops::Range;
 use std::sync::LazyLock;
 
+pub mod capability;
+pub mod catalogue;
 pub mod chips;
 mod driver;
 pub mod manifests;
 mod peripheral;
 mod requirement;
 pub mod syntax;
+pub mod vocabulary;
 
-pub use espforge_ir::OptValue;
-pub use espforge_ir::catalogue::{
+pub use capability::{AttributeDef, CapabilityDef, ValueError, ValueKind};
+pub use catalogue::{
     BindingContract, BindingStyle, Codegen, CodegenMode, CodegenRuntime, DeviceValue,
     DeviceValueKind, PinDirection, UniqueParam,
 };
+pub use chips::SLOT_TABLES;
+pub use espforge_ir::{Direction, OptValue};
 pub use manifests::DRIVER_MANIFESTS;
 pub use peripheral::{
     IdLimit, IdRule, ParamKind, PeripheralDecl, PeripheralKind, PeripheralName, PeripheralParam,
-    PeripheralPin, PinUsage, SLOT_TABLES,
+    PeripheralPin, PeripheralSlot, PinUsage,
+};
+pub use vocabulary::{
+    Console, CsPolarity, FlashSize, Framing, LogLevel, LoggerConfig, OtaMeta, Parity, RmtDirection,
+    RmtLevel, Runtime, SpiConfig, StopBits,
 };
 
 pub use syntax::{
     MappedValue, RustExpr, RustPath, RustType, STEP_RECEIVER, ServiceExprTemplate, TypeTemplate,
+    generic, generic_path, literal,
 };
 
 /// The core schema text, embedded at compile time.
@@ -85,12 +107,11 @@ pub fn schema() -> &'static Schema {
         match load_all(&[SCHEMA_KDL, SERVICES_SCHEMA_KDL, PERIPHERALS_SCHEMA_KDL]) {
             Ok(schema) => schema,
             Err(errors) => {
-                // Unreachable in a shipped binary: `espforge-elements`' build
-                // script parses this same composed schema, so a broken
-                // catalogue cannot reach a user, and the workspace tests parse
-                // it too. A debug build says so loudly; a release build keeps
-                // going with an empty vocabulary instead of aborting a command
-                // that could still report a plain user error.
+                // Unreachable in a shipped binary: the workspace tests parse
+                // this same composed schema, so a broken catalogue cannot
+                // reach a user. A debug build says so loudly; a release build
+                // keeps going with an empty vocabulary instead of aborting a
+                // command that could still report a plain user error.
                 debug_assert!(
                     false,
                     "espf.schema.kdl does not load: {:?}",
@@ -122,6 +143,8 @@ pub struct Schema {
     /// elements they describe ([`peripheral::attach`]). The list is kept so a
     /// consumer can see the catalogue's order.
     pub peripherals: Vec<PeripheralDecl>,
+    /// The capability contracts derived from the loaded sources.
+    pub capabilities: std::collections::BTreeMap<String, CapabilityDef>,
 }
 
 impl Default for Schema {
@@ -138,6 +161,7 @@ impl Schema {
             elements: Vec::new(),
             options: Vec::new(),
             peripherals: Vec::new(),
+            capabilities: std::collections::BTreeMap::new(),
         }
     }
 
@@ -435,17 +459,6 @@ impl Default for AsyncMode {
     }
 }
 
-/// Which level asserts an SPI device's chip select. A recipe fact, like the
-/// device's mode: no project attribute writes it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum CsPolarity {
-    /// The common case.
-    #[default]
-    Low,
-    /// A part whose select line is active-high.
-    High,
-}
-
 /// Which way a `bus "rmt"` driver moves pulses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RmtBusDirection {
@@ -610,6 +623,9 @@ pub struct DriverRecipe {
     /// recipe's own, and lowering selects one by the `bus=` reference's kind
     /// (or by its absence, for a `bus "none"` variant).
     pub transports: Vec<DriverRecipe>,
+    /// Whether the bus endpoint itself is the device (`<rmt_tx>`, `<rmt_rx>`):
+    /// no wrapper constructor runs and no driver crate is needed.
+    pub passthrough: bool,
     /// Span of the `driver` node in the schema text.
     pub span: Range<usize>,
 }
@@ -846,23 +862,6 @@ pub enum AddressNeed {
 /// (general call, CBUS) and `0x78..=0x7F` (10-bit prefixes, reserved).
 pub const USABLE_I2C_ADDRESSES: std::ops::RangeInclusive<u8> = 0x08..=0x77;
 
-/// Which way a recipe's pin is driven.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Direction {
-    Input,
-    Output,
-}
-
-impl Direction {
-    /// The ESPF spelling, as written in `direction=".."`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Direction::Input => "input",
-            Direction::Output => "output",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Example {
     /// Shown as the title of the example.
@@ -1086,6 +1085,7 @@ pub fn load_all(sources: &[&str]) -> Result<Schema, Vec<SchemaError>> {
         parse_into(&mut schema, src, &mut errors);
     }
     peripheral::attach(&mut schema, &mut errors);
+    schema.capabilities = capability::build(&schema);
 
     check_references(&schema, &mut errors);
     check_compositions(&schema, &mut errors);
@@ -1130,6 +1130,7 @@ pub fn load_composed(sources: &[(String, String)]) -> Result<Schema, Vec<SchemaE
     }
 
     peripheral::attach(&mut schema, &mut errors);
+    schema.capabilities = capability::build(&schema);
     check_references(&schema, &mut errors);
     check_compositions(&schema, &mut errors);
 
@@ -1156,7 +1157,12 @@ impl Schema {
                 self.sections.push(section);
             }
         }
-        self.peripherals.extend(other.peripherals);
+        for mut decl in other.peripherals {
+            if decl.source.is_none() {
+                decl.source = Some(source.to_string());
+            }
+            self.peripherals.push(decl);
+        }
         for option in other.options {
             if self.get(&option.name).is_some() {
                 errors.push(err(
@@ -1696,6 +1702,54 @@ pub(crate) fn child_string(
     }
 }
 
+/// Parse `requires_runtime "<semver>"` and check it against this crate's
+/// version at load.
+///
+/// The schema crate's version is the workspace version, so a manifest written
+/// for another espforge fails before any project lowers against it.
+pub(crate) fn parse_requires_runtime(
+    node: &KdlNode,
+    errors: &mut Vec<SchemaError>,
+) -> Option<String> {
+    let value = positional_strings(node, errors).into_iter().next();
+    let Some((requirement, span)) = value else {
+        errors.push(err(
+            node_range(node),
+            "`requires_runtime` takes a version requirement",
+            "quote it, e.g. `requires_runtime \">=0.9.5\"`",
+        ));
+        return None;
+    };
+    let current = env!("CARGO_PKG_VERSION");
+    match semver::VersionReq::parse(&requirement) {
+        Ok(parsed) => {
+            let satisfied = semver::Version::parse(current)
+                .map(|version| parsed.matches(&version))
+                .unwrap_or(false);
+            if satisfied {
+                Some(requirement)
+            } else {
+                errors.push(err(
+                    span,
+                    format!(
+                        "this espforge is {current}, which does not satisfy `requires_runtime \"{requirement}\"`"
+                    ),
+                    "use an espforge version that satisfies the requirement, or widen it",
+                ));
+                None
+            }
+        }
+        Err(error) => {
+            errors.push(err(
+                span,
+                format!("`{requirement}` is not a SemVer requirement: {error}"),
+                "write a Cargo version range such as `>=0.9.5, <0.10`",
+            ));
+            None
+        }
+    }
+}
+
 /// Parse and validate the `service_recipe` child of a `# services` element.
 ///
 /// A service is software over a network provider, so the recipe names that
@@ -1836,7 +1890,7 @@ fn parse_service_recipe(
                 ));
                 return None;
             }
-            Some(storage)
+            Some((storage, storage_span))
         }
         None => None,
     };
@@ -1851,7 +1905,7 @@ fn parse_service_recipe(
                 ));
                 return None;
             }
-            Some(config)
+            Some((config, config_span))
         }
         None => None,
     };
@@ -1949,13 +2003,88 @@ fn parse_service_recipe(
         }
     }
 
+    // Every template must parse now, so emission cannot fail on schema text.
+    let const_default = consts.first().and_then(|field| {
+        attrs
+            .iter()
+            .find(|attr| attr.name == field.name)
+            .and_then(|attr| attr.default.as_deref())
+    });
+    if let Err(error) = RustType::parse(&generic(&ty, const_default)) {
+        errors.push(err(
+            ty_span,
+            format!("`type` is not a Rust type: {error}"),
+            "write a Rust type such as `espforge_runtime::NtpClient`",
+        ));
+    }
+    if let Err(error) = RustPath::parse(&generic_path(&new, const_default)) {
+        errors.push(err(
+            new_span,
+            format!("`new` is not a Rust path: {error}"),
+            "write a Rust path such as `espforge_runtime::NtpClient::new`",
+        ));
+    }
+    if let Some((text, span)) = &storage
+        && let Err(error) = RustType::parse(&generic(text, const_default))
+    {
+        errors.push(err(
+            span.clone(),
+            format!("`storage` is not a Rust type: {error}"),
+            "write a Rust type such as `espforge_runtime::HttpClientStorage`",
+        ));
+    }
+    if let Some((text, span)) = &config
+        && let Err(error) = RustType::parse(text)
+    {
+        errors.push(err(
+            span.clone(),
+            format!("`config` is not a Rust type: {error}"),
+            "write a Rust type such as `espforge_runtime::NtpConfig`",
+        ));
+    }
+    for field in fields.iter().filter(|field| !field.is_const) {
+        let Some(attr) = attrs.iter().find(|attr| attr.name == field.name) else {
+            continue;
+        };
+        let Some(default) = &attr.default else {
+            continue;
+        };
+        if let Err(message) = literal(default, &attr.kind) {
+            errors.push(err(
+                field.span.clone(),
+                format!(
+                    "the default `{default}` of `<{tag}>` attribute `{}` is not a Rust literal: {message}",
+                    field.name
+                ),
+                "use a default the recipe's literal accepts",
+            ));
+        }
+    }
+    for name in &args {
+        let Some(attr) = attrs.iter().find(|attr| attr.name == *name) else {
+            continue;
+        };
+        let Some(default) = &attr.default else {
+            continue;
+        };
+        if let Err(message) = literal(default, &attr.kind) {
+            errors.push(err(
+                attr.span.clone(),
+                format!(
+                    "the default `{default}` of `<{tag}>` attribute `{name}` is not a Rust literal: {message}"
+                ),
+                "use a default the recipe's literal accepts",
+            ));
+        }
+    }
+
     Some(ServiceRecipe {
         network,
         feature,
         ty,
         new,
-        storage,
-        config,
+        storage: storage.map(|(text, _)| text),
+        config: config.map(|(text, _)| text),
         heap_bytes,
         requires_embassy,
         fields,
@@ -1996,7 +2125,16 @@ fn parse_service_field(
         return;
     };
 
-    let expr = prop(node, "as", errors).map(|(expr, _)| expr);
+    let expr = prop(node, "as", errors).map(|(expr, expr_span)| {
+        if let Err(error) = ServiceExprTemplate::parse(&expr, &name) {
+            errors.push(err(
+                expr_span,
+                format!("`as=\"{expr}\"` is not a Rust expression: {error}"),
+                "write a Rust expression such as `timeout_ms as u64`",
+            ));
+        }
+        expr
+    });
     let min = prop_u32(node, "min", errors);
     let range = match prop(node, "range", errors) {
         Some((text, range_span)) => match parse_range(&text) {
@@ -2829,7 +2967,7 @@ fn literal_fits(attr: &AttrDef, value: &str) -> bool {
         AttrKind::Hex => literal_hex(value).is_some(),
         AttrKind::U32 => value.parse::<u32>().is_ok_and(|number| {
             attr.range
-                .map_or(true, |(low, high)| (low..=high).contains(&number))
+                .is_none_or(|(low, high)| (low..=high).contains(&number))
         }),
         AttrKind::Bool => matches!(value, "true" | "false"),
         AttrKind::Choice(choices) => choices.iter().any(|choice| choice == value),
@@ -2901,6 +3039,22 @@ options {
         );
     }
 
+    /// The core schema, services, catalogue and every bundled driver manifest
+    /// compose into one schema without an error.
+    #[test]
+    fn the_bundled_schema_and_manifests_compose() {
+        let mut sources = vec![SCHEMA_KDL, SERVICES_SCHEMA_KDL, PERIPHERALS_SCHEMA_KDL];
+        sources.extend(DRIVER_MANIFESTS.iter().map(|(_, text)| *text));
+        let schema = load_all(&sources).expect("the bundled schema and manifests compose");
+        assert!(schema.element("gpio").is_some());
+        assert!(schema.element("led").is_some());
+        assert!(
+            schema.element("ssd1306").is_some(),
+            "bundled manifests add devices"
+        );
+        assert!(schema.elements.len() > 24);
+    }
+
     #[test]
     fn the_embedded_schema_loads_and_has_the_phase_one_vocabulary() {
         let schema = schema();
@@ -2909,8 +3063,8 @@ options {
         }
         // The `# devices` elements live beside the drivers that implement
         // them (`espforge-schema/manifests/*.kdl`), so this file is the core
-        // vocabulary only: 26 elements.
-        assert_eq!(schema.elements.len(), 26);
+        // vocabulary only: 24 elements.
+        assert_eq!(schema.elements.len(), 24);
         for tag in [
             "project",
             "chip",
@@ -2930,8 +3084,6 @@ options {
             "wifi",
             "led",
             "button",
-            "rmt_tx",
-            "rmt_rx",
             "wifi_station",
             "http_client",
             "https_client",
@@ -2942,7 +3094,7 @@ options {
             assert!(schema.element(tag).is_some(), "{tag}");
         }
         assert_eq!(schema.elements_in("peripherals").count(), 9);
-        assert_eq!(schema.elements_in("devices").count(), 4);
+        assert_eq!(schema.elements_in("devices").count(), 2);
         assert_eq!(schema.elements_in("services").count(), 6);
 
         // A provider declares the interface; a client names it, not a tag.
@@ -3015,6 +3167,15 @@ options {
                 "embassy",
                 "wifi",
                 "ota",
+                "runtime",
+                "console",
+                "ota_flash_size",
+                "ota_rollback",
+                "logger",
+                "logger_level",
+                "logger_drivers",
+                "logger_network",
+                "logger_hal",
                 "probe-rs",
                 "stack-smashing-protection",
                 "wokwi",
@@ -3323,6 +3484,26 @@ element "client" section="services" {
             recipe.storage.as_deref(),
             Some("espforge_runtime::HttpClientStorage")
         );
+    }
+
+    #[test]
+    fn a_bad_service_expression_is_a_load_error() {
+        let src = SERVICE_RECIPE.replace(
+            "field \"connections\" const=#true range=\"1..=4\"",
+            "field \"connections\" as=\"connections +\"",
+        );
+        let message = only_message(&src);
+        assert!(message.contains("is not a Rust expression"), "{message}");
+    }
+
+    #[test]
+    fn a_service_type_the_schema_cannot_parse_is_a_load_error() {
+        let src = SERVICE_RECIPE.replace(
+            "type \"espforge_runtime::HttpClient\"",
+            "type \"espforge_runtime::fn\"",
+        );
+        let message = only_message(&src);
+        assert!(message.contains("`type` is not a Rust type"), "{message}");
     }
 
     #[test]

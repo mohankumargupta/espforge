@@ -8,8 +8,13 @@
 //! Feature arrays keep the template's order. Cargo does not care, but a golden
 //! diff does, so reproducing the order is what keeps byte identity meaningful.
 
+use super::emit::{is_device, is_resource, is_service};
+use super::values;
+use crate::naming;
 use anyhow::{Context, Result};
-use espforge_ir::{Board, Console, Meta, ResolvedOptions, Runtime};
+use espforge_ir::{Board, Meta, Node, ResolvedOptions};
+use espforge_schema::Schema;
+use espforge_schema::{Console, Runtime};
 use std::path::{Path, PathBuf};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value, value};
 
@@ -32,8 +37,9 @@ pub fn manifest(
     chip: &Chip,
     board: &Board,
     plan: &EmitPlan,
+    schema: &Schema,
 ) -> Result<String> {
-    manifest_at(meta, opts, runtime, chip, board, plan, None)
+    manifest_at(meta, opts, runtime, chip, board, plan, schema, None)
 }
 
 /// [`manifest`], resolving each driver dependency's relative `path` against
@@ -42,6 +48,7 @@ pub fn manifest(
 /// The board keeps the path its manifest wrote; the Cargo emitter is the only
 /// reader that needs a host path, so the resolution happens here and never
 /// changes the board or the lockfile.
+#[allow(clippy::too_many_arguments)]
 pub fn manifest_at(
     meta: &Meta,
     opts: &ResolvedOptions,
@@ -49,13 +56,14 @@ pub fn manifest_at(
     chip: &Chip,
     board: &Board,
     plan: &EmitPlan,
+    schema: &Schema,
     source_dir: Option<&Path>,
 ) -> Result<String> {
-    let name = meta.crate_name();
+    let name = naming::crate_name(&meta.name);
     let mut doc = DocumentMut::new();
     doc["package"] = package(meta, &name);
     doc["bin"] = Item::ArrayOfTables(bin(&name));
-    doc["dependencies"] = dependencies(meta, opts, runtime, chip, board, plan, source_dir)?;
+    doc["dependencies"] = dependencies(meta, opts, runtime, chip, board, plan, schema, source_dir)?;
     doc["profile"] = profiles();
     Ok(with_header(doc))
 }
@@ -226,16 +234,19 @@ fn bin(name: &str) -> ArrayOfTables {
     bins
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dependencies(
-    meta: &Meta,
+    _meta: &Meta,
     opts: &ResolvedOptions,
     runtime: &RuntimeSource,
     chip: &Chip,
     board: &Board,
     plan: &EmitPlan,
+    schema: &Schema,
     source_dir: Option<&Path>,
 ) -> Result<Item> {
-    let embassy = meta.runtime == Runtime::Embassy;
+    let runtime_mode = values::runtime(opts).map_err(anyhow::Error::msg)?;
+    let embassy = runtime_mode == Runtime::Embassy;
     let alloc = opts.is_on("alloc");
     // `<wifi>` in `# peripherals` turns the derived `wifi` option on; the radio
     // stack is what that option means. BLE arrives with its own element.
@@ -247,19 +258,23 @@ fn dependencies(
     // `<logger level="none" />` is a compile-time decision: `log`'s macros
     // become no-ops and every dependency drops its logging feature, so a
     // silent project pays neither flash nor cycles for text it never prints.
-    let silent = meta.logger.is_some_and(|logger| logger.silenced());
+    let silent = values::logger_config(opts)
+        .map_err(anyhow::Error::msg)?
+        .is_some_and(|logger| logger.silenced());
     let chip_name = chip.name.as_str();
 
     let mut deps = Table::new();
-    deps["espforge-runtime"] = Item::Value(runtime_dependency(runtime, embassy, wifi, ota, board));
-    if let Some(drivers) = drivers_dependency(runtime, board) {
+    deps["espforge-runtime"] = Item::Value(runtime_dependency(
+        runtime, embassy, wifi, ota, board, schema,
+    ));
+    if let Some(drivers) = drivers_dependency(runtime, board, schema) {
         deps["espforge-drivers"] = Item::Value(drivers);
     }
     // Every dependency a driver names, deduplicated by package. A v2 manifest
     // carries the full block (source, features, default-features); a v1
     // element is converted to the same shape before it reaches here.
-    let merged = crate::instantiate::dependencies::merge(plan)
-        .map_err(|message| anyhow::Error::new(crate::project::DriverDependencyConflict(message)))?;
+    let merged =
+        crate::instantiate::dependencies::merge(plan).map_err(crate::project::internal_error)?;
     let driver_dependencies = merged.lines;
     let origins = merged.origins;
     for dependency in &driver_dependencies {
@@ -335,7 +350,8 @@ fn dependencies(
     }
     bootloader.push(chip_name);
     deps["esp-bootloader-esp-idf"] = Item::Value(dep("0.6.0", &bootloader));
-    let mut println = vec![chip_name, console(meta)];
+    let console = console(opts);
+    let mut println = vec![chip_name, console.as_str()];
     if !silent {
         println.push("log-04");
     }
@@ -407,7 +423,7 @@ fn dependencies(
     // A display is drawn on with `embedded-graphics` from `app.rs`; the
     // drivers themselves arrive through `espforge-drivers` above. The need is
     // the driver's own, declared in its recipe, so a sensor adds nothing here.
-    if board.driver_deps().contains(&"embedded-graphics") {
+    if driver_deps(schema, board).contains(&"embedded-graphics") {
         // The manifest's own block wins, so a driver that asks for
         // `default-features = false` or extra `features` is not silently
         // downgraded to the bare 0.8.1 line. A v1 manifest names no version:
@@ -568,6 +584,7 @@ fn runtime_dependency(
     wifi: bool,
     ota: bool,
     board: &Board,
+    schema: &Schema,
 ) -> Value {
     let mut table = InlineTable::new();
     if let RuntimeSource::Path(path) = source {
@@ -575,12 +592,12 @@ fn runtime_dependency(
     }
     table.insert("version", Value::from(RUNTIME_VERSION));
 
-    let service_features = board.service_features();
+    let service_features = service_features(schema, board);
     let mut features: Vec<&str> = Vec::new();
     if embassy || wifi || ota || !service_features.is_empty() {
         features.push("embassy");
     }
-    for feature in board.runtime_features() {
+    for feature in runtime_features(schema, board) {
         if !features.contains(&feature) {
             features.push(feature);
         }
@@ -609,8 +626,8 @@ fn runtime_dependency(
 /// The features are the devices' own: adding a driver never edits this file.
 /// A local `espforge-runtime` path implies a local `espforge-drivers` beside
 /// it, which is the workspace layout and what `--runtime-path` builds expect.
-fn drivers_dependency(source: &RuntimeSource, board: &Board) -> Option<Value> {
-    let features = board.driver_features();
+fn drivers_dependency(source: &RuntimeSource, board: &Board, schema: &Schema) -> Option<Value> {
+    let features = driver_features(schema, board);
     if features.is_empty() {
         return None;
     }
@@ -628,6 +645,106 @@ fn drivers_dependency(source: &RuntimeSource, board: &Board) -> Option<Value> {
     table.insert("version", Value::from(RUNTIME_VERSION));
     table.insert("features", Value::Array(array(&features)));
     Some(Value::InlineTable(table))
+}
+
+/// Distinct service features requested by the board, in declaration order.
+fn service_features<'a>(schema: &'a Schema, board: &Board) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    for node in board.nodes.iter().filter(|node| is_service(schema, node)) {
+        let Some(feature) = schema
+            .element(&node.tag)
+            .and_then(|element| element.service_recipe.as_ref())
+            .map(|recipe| recipe.feature.as_str())
+        else {
+            continue;
+        };
+        if !out.contains(&feature) {
+            out.push(feature);
+        }
+    }
+    out
+}
+
+/// The schema element and selected recipe for one driver device.
+fn driver_recipe<'a>(
+    schema: &'a Schema,
+    device: &Node,
+) -> Option<(
+    &'a espforge_schema::Element,
+    &'a espforge_schema::DriverRecipe,
+)> {
+    if !is_device(schema, device) {
+        return None;
+    }
+    let class = device
+        .bindings
+        .first()
+        .map(|binding| binding.capability.as_str());
+    let element = schema.element(&device.tag)?;
+    let recipe = crate::instantiate::recipe_of(element, class)?;
+    Some((element, recipe))
+}
+
+/// The `espforge-drivers` features the project needs, in declaration order.
+fn driver_features<'a>(schema: &'a Schema, board: &Board) -> Vec<&'a str> {
+    let mut features = Vec::new();
+    for device in &board.nodes {
+        let Some((element, recipe)) = driver_recipe(schema, device) else {
+            continue;
+        };
+        if element.implementation.is_some() || recipe.passthrough {
+            continue;
+        }
+        let asynchronous = values::node_exec_mode(schema, &device.tag, &device.params)
+            .is_ok_and(|mode| mode == values::ExecRuntime::Async);
+        let feature = if asynchronous {
+            recipe
+                .async_mode
+                .feature
+                .as_deref()
+                .unwrap_or(recipe.feature.as_str())
+        } else {
+            recipe.feature.as_str()
+        };
+        if !feature.is_empty() && !features.contains(&feature) {
+            features.push(feature);
+        }
+    }
+    features
+}
+
+/// The crates the declared drivers ask the manifest to name.
+fn driver_deps<'a>(schema: &'a Schema, board: &Board) -> Vec<&'a str> {
+    let mut deps = Vec::new();
+    for device in &board.nodes {
+        let Some((_, recipe)) = driver_recipe(schema, device) else {
+            continue;
+        };
+        for dep in &recipe.deps {
+            if !deps.contains(&dep.as_str()) {
+                deps.push(dep.as_str());
+            }
+        }
+    }
+    deps
+}
+
+/// The `espforge-runtime` features the project's buses need, in board order.
+fn runtime_features<'a>(schema: &'a Schema, board: &Board) -> Vec<&'a str> {
+    let mut features = Vec::new();
+    for resource in board.nodes.iter().filter(|node| is_resource(schema, node)) {
+        let from_schema = schema
+            .element(&resource.tag)
+            .and_then(|element| element.peripheral.as_ref())
+            .and_then(|peripheral| peripheral.runtime_feature.as_deref());
+        let feature = from_schema;
+        if let Some(feature) = feature
+            && !features.contains(&feature)
+        {
+            features.push(feature);
+        }
+    }
+    features
 }
 
 /// `{ version = "...", features = [...] }`.
@@ -665,10 +782,12 @@ fn array(items: &[&str]) -> Array {
     array
 }
 
-fn console(meta: &Meta) -> &'static str {
-    match meta.console {
-        Console::Uart => "uart",
-        Console::JtagSerial => "jtag-serial",
+fn console(opts: &ResolvedOptions) -> String {
+    match opts.get("console") {
+        Some(espforge_ir::options::OptValue::Str(text)) => Console::parse(text)
+            .map(|console| console.as_str().to_string())
+            .unwrap_or_else(|| "uart".to_string()),
+        _ => "uart".to_string(),
     }
 }
 
@@ -676,6 +795,7 @@ fn console(meta: &Meta) -> &'static str {
 mod tests {
     use super::*;
     use crate::codegen::test_support::{FixtureBoard, board, case, chip, device, service};
+    use espforge_elements::schema::schema;
 
     /// The version the emitter writes, so a workspace bump never has to touch
     /// these expectations.
@@ -701,6 +821,7 @@ mod tests {
             &chip("esp32c3"),
             board,
             &EmitPlan::default(),
+            schema(),
         )
         .unwrap()
     }
@@ -709,7 +830,8 @@ mod tests {
     /// only reads the runtime feature.
     fn with_service(feature: &'static str) -> Board {
         let mut board = board();
-        board.services = vec![service(feature, feature, None).service];
+        let tag = feature.replace('-', "_");
+        board.nodes = vec![service(&tag, feature, None).service];
         board
     }
 
@@ -799,6 +921,7 @@ mod tests {
                 &chip("esp32c3"),
                 &board(),
                 &EmitPlan::default(),
+                schema(),
             )
             .unwrap(),
         );
@@ -823,6 +946,7 @@ mod tests {
                 &chip("esp32s3"),
                 &board(),
                 &EmitPlan::default(),
+                schema(),
             )
             .unwrap(),
         );
@@ -956,22 +1080,16 @@ mod tests {
     /// `log` macros into no-ops at compile time.
     #[test]
     fn silence_strips_every_logging_feature() {
-        let mut meta = crate::codegen::test_support::meta("esp32c3");
-        meta.runtime = Runtime::Embassy;
-        meta.logger = Some(espforge_ir::model::LoggerConfig {
-            level: espforge_ir::model::LogLevel::Off,
-            ..Default::default()
+        let mut core = crate::codegen::test_support::core("esp32c3");
+        core.runtime = Runtime::Embassy;
+        core.logger = Some(espforge_schema::LoggerConfig {
+            level: espforge_schema::LogLevel::Off,
+            drivers: None,
+            network: None,
+            hal: None,
         });
-        let derived = espforge_ir::options::DerivedInputs {
-            peripherals: vec![("wifi".to_string(), 0..1)],
-            console_span: None,
-        };
-        let opts = espforge_elements::resolve(
-            &meta,
-            &espforge_ir::options::Answers::empty(0..0),
-            &derived,
-        )
-        .unwrap();
+        let opts = crate::codegen::test_support::resolve_with_flags(&core, true, &[], &["wifi"]);
+        let meta = core.meta();
         let doc = parse(
             &manifest(
                 &meta,
@@ -980,6 +1098,7 @@ mod tests {
                 &chip("esp32c3"),
                 &board(),
                 &EmitPlan::default(),
+                schema(),
             )
             .unwrap(),
         );
@@ -1025,17 +1144,13 @@ mod tests {
     /// crates the updater compiles against, with the chip the project targets.
     #[test]
     fn ota_asks_the_runtime_for_the_feature_and_names_the_flash_crates() {
-        let mut meta = crate::codegen::test_support::meta("esp32c3");
-        meta.ota = Some(espforge_ir::model::OtaMeta {
-            flash_size: espforge_ir::model::FlashSize::Mb4,
+        let mut core = crate::codegen::test_support::core("esp32c3");
+        core.ota = Some(espforge_schema::OtaMeta {
+            flash_size: espforge_schema::FlashSize::Mb4,
             rollback: true,
         });
-        let opts = espforge_elements::resolve(
-            &meta,
-            &espforge_ir::options::Answers::empty(0..0),
-            &espforge_ir::options::DerivedInputs::default(),
-        )
-        .unwrap();
+        let opts = crate::codegen::test_support::resolve_with_flags(&core, true, &[], &[]);
+        let meta = core.meta();
         let doc = parse(
             &manifest(
                 &meta,
@@ -1044,6 +1159,7 @@ mod tests {
                 &chip("esp32c3"),
                 &board(),
                 &EmitPlan::default(),
+                schema(),
             )
             .unwrap(),
         );
@@ -1075,7 +1191,7 @@ mod tests {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let with = |features: &[&'static str]| {
             let mut board = board();
-            board.devices = features
+            board.nodes = features
                 .iter()
                 .map(|feature| device(feature, &["embedded-graphics"]).device)
                 .collect();
@@ -1087,6 +1203,7 @@ mod tests {
                     &chip("esp32c3"),
                     &board,
                     &EmitPlan::default(),
+                    schema(),
                 )
                 .unwrap(),
             )
@@ -1162,6 +1279,7 @@ mod tests {
                 &chip("esp32c3"),
                 &board,
                 &plan,
+                schema(),
             )
             .unwrap(),
         );
@@ -1177,7 +1295,7 @@ mod tests {
     fn a_sensor_project_has_no_graphics_crate() {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = board();
-        board.devices = vec![device("scd4x", &[]).device];
+        board.nodes = vec![device("scd4x", &[]).device];
         let doc = parse(
             &manifest(
                 &case.meta,
@@ -1186,6 +1304,7 @@ mod tests {
                 &chip("esp32c3"),
                 &board,
                 &EmitPlan::default(),
+                schema(),
             )
             .unwrap(),
         );
@@ -1202,7 +1321,7 @@ mod tests {
     fn a_local_runtime_path_implies_a_sibling_drivers_path() {
         let case = case("esp32c3", Runtime::Blocking, true, &[], &[]);
         let mut board = board();
-        board.devices = vec![device("ssd1306", &["embedded-graphics"]).device];
+        board.nodes = vec![device("ssd1306", &["embedded-graphics"]).device];
         let doc = parse(
             &manifest(
                 &case.meta,
@@ -1211,6 +1330,7 @@ mod tests {
                 &chip("esp32c3"),
                 &board,
                 &EmitPlan::default(),
+                schema(),
             )
             .unwrap(),
         );

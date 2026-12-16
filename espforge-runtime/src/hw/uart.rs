@@ -347,6 +347,23 @@ impl UartDevice<Async> {
         Ok(total)
     }
 
+    /// [`Self::read_line`], giving up after `timeout_ms` with no complete line.
+    pub async fn read_line_timeout(
+        &self,
+        buf: &mut [u8],
+        timeout_ms: u32,
+    ) -> Result<usize, UartError> {
+        match embassy_time::with_timeout(
+            embassy_time::Duration::from_millis(timeout_ms as u64),
+            self.read_line(buf),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(UartError::Timeout),
+        }
+    }
+
     pub async fn with_line<R>(
         &self,
         buf: &mut [u8],

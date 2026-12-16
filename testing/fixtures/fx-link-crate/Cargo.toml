@@ -1,0 +1,14 @@
+[package]
+name = "espforge-fixture-fx-link"
+version = "0.1.0"
+edition = "2021"
+description = "Fixture companion crate for the external peripheral package test"
+license = "MIT"
+
+[lib]
+name = "fx_link_crate"
+path = "src/lib.rs"
+
+[dependencies]
+espforge-runtime = { path = "../../../espforge-runtime" }
+esp-hal = { version = "~1.2.2", features = ["esp32c3", "unstable"] }

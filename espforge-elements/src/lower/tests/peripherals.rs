@@ -2,9 +2,11 @@
 
 use super::super::*;
 use super::support::*;
+use crate::graph::{Device, OwnerKind, PinDeviceKind, PinUse};
 use crate::resource::{ResourceBindingRequire, ResourceRequire};
 use espf::parser::parse_espf;
-use espforge_ir::model::{Device, OwnerKind, Pin, PinDeviceKind, PinUse, Runtime};
+use espforge_ir::model::Pin;
+use espforge_schema::Runtime;
 
 /// Two `<ledc>` timers and their `pwm_led` channels lower from the
 /// catalogue: the timers are allocated in declaration order, the channel
@@ -139,7 +141,13 @@ fn a_pcnt_block_hands_its_units_to_devices() {
         buses[0].slot_spec("pcnt").expect("the unit pool").slots,
         [0, 1, 2, 3]
     );
-    assert_eq!(board.runtime_features(), vec!["pcnt"]);
+    assert_eq!(
+        crate::schema::schema()
+            .element("pcnt")
+            .and_then(|element| element.peripheral.as_ref())
+            .and_then(|peripheral| peripheral.runtime_feature.as_deref()),
+        Some("pcnt")
+    );
     let flow = board.devices[0].as_bus().expect("a bus device");
     assert_eq!(flow.transport.require_slot("unit"), 0);
     let knob = board.devices[1].as_bus().expect("a bus device");
@@ -220,8 +228,9 @@ fn a_busless_driver_lowers_to_pins() {
             # services\n";
     let parsed = parse_espf(src);
     let section = |name: &str| parsed.sections.get(name).map(Vec::as_slice).unwrap_or(&[]);
-    let board = lower(
+    let board = lower_raw(
         meta(),
+        Default::default(),
         section("peripherals"),
         section("devices"),
         section("services"),
@@ -812,8 +821,8 @@ fn uart_lowers_to_a_port_and_its_framing() {
         .framing()
         .copied()
         .expect("a uart resource records its framing");
-    assert_eq!(framing.parity, espforge_ir::model::Parity::None);
-    assert_eq!(framing.stop_bits, espforge_ir::model::StopBits::One);
+    assert_eq!(framing.parity, espforge_schema::Parity::None);
+    assert_eq!(framing.stop_bits, espforge_schema::StopBits::One);
     assert_eq!(
         board.resources.claim_of(Pin(6)).unwrap().need,
         PinUse::Unspecified
@@ -844,7 +853,82 @@ fn the_default_rmt_clock_follows_the_chip() {
 fn rmt_is_refused_on_a_chip_without_one() {
     let errors = lower_on("esp32c2", RMT).unwrap_err();
     assert_eq!(errors[0].code, codes::RMT_NOT_SUPPORTED);
-    assert!(errors[0].labels[0].text.contains("esp32c2"), "{errors:?}");
+    assert_eq!(
+        errors[0].labels[0].text,
+        "<rmt id=\"rmt0\">: esp32c2 has no RMT peripheral"
+    );
+}
+
+#[test]
+fn rmt_is_refused_on_a_chip_with_no_verified_channel_table() {
+    let errors = lower_on("esp32c5", RMT).unwrap_err();
+    assert_eq!(errors[0].code, codes::RMT_NOT_SUPPORTED);
+    assert_eq!(
+        errors[0].labels[0].text,
+        "<rmt id=\"rmt0\">: espforge has no verified RMT channel table for esp32c5 yet"
+    );
+}
+
+/// Every chip in the catalogue takes exactly one of the two gate paths, with
+/// the text that names that chip.
+#[test]
+fn every_chip_reports_the_right_rmt_gate() {
+    let mut absent = 0;
+    let mut unverified = 0;
+    let mut supported = 0;
+    for chip in espforge_schema::chips::all() {
+        let result = lower_on(&chip.name, RMT);
+        if !espforge_schema::chips::has_rmt(&chip.name) {
+            let errors = result.unwrap_err();
+            assert_eq!(errors[0].code, codes::RMT_NOT_SUPPORTED);
+            assert_eq!(
+                errors[0].labels[0].text,
+                format!("<rmt id=\"rmt0\">: {} has no RMT peripheral", chip.name)
+            );
+            absent += 1;
+        } else if espforge_schema::chips::rmt_caps(&chip.name).is_none() {
+            let errors = result.unwrap_err();
+            assert_eq!(errors[0].code, codes::RMT_NOT_SUPPORTED);
+            assert_eq!(
+                errors[0].labels[0].text,
+                format!(
+                    "<rmt id=\"rmt0\">: espforge has no verified RMT channel table for {} yet",
+                    chip.name
+                )
+            );
+            unverified += 1;
+        } else {
+            result.unwrap_or_else(|errors| panic!("{} should lower RMT: {errors:?}", chip.name));
+            supported += 1;
+        }
+    }
+    assert!(absent > 0, "at least one chip has no RMT");
+    assert!(unverified > 0, "at least one chip has unverified channels");
+    assert!(supported > 0, "at least one chip supports RMT");
+}
+
+#[test]
+fn a_tx_and_an_rx_channel_collide_on_a_shared_number() {
+    let src = rmt_source(
+        "  <rmt_tx id=\"tx\" bus=\"$rmt0\" pin=\"4\" channel=\"0\" />\n  \
+             <rmt_rx id=\"rx\" bus=\"$rmt0\" pin=\"5\" channel=\"0\" />",
+    );
+    let errors = lower_on("esp32", &src).unwrap_err();
+    assert_eq!(errors[0].code, codes::RMT_CHANNEL_CONFLICT);
+    assert!(
+        errors[0].labels[0].text.contains("already in use"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn disjoint_direction_pools_do_not_collide() {
+    let src = rmt_source(
+        "  <rmt_tx id=\"tx\" bus=\"$rmt0\" pin=\"4\" channel=\"0\" />\n  \
+             <rmt_rx id=\"rx\" bus=\"$rmt0\" pin=\"5\" channel=\"2\" />",
+    );
+    let board = lower_on("esp32c3", &src).expect("disjoint pools lower");
+    assert_eq!(board.devices.len(), 2);
 }
 
 #[test]
@@ -868,13 +952,8 @@ fn two_rmt_tx_channels_share_one_block() {
     assert_eq!(board.resources.buses().len(), 1, "one Rmt block");
     let mut channels = Vec::new();
     for device in &board.devices {
-        let Device::Rmt(device) = device else {
-            panic!("a raw channel is Device::Rmt");
-        };
-        assert_eq!(
-            device.transport.direction(),
-            espforge_ir::model::RmtDirection::Tx
-        );
+        let device = device.as_bus().expect("a raw channel is a bus device");
+        assert_eq!(device.transport.direction(), crate::graph::RmtDirection::Tx);
         channels.push(device.transport.channel().unwrap());
         assert_eq!(
             board
@@ -900,9 +979,9 @@ fn rmt_auto_allocation_skips_a_manually_claimed_channel() {
              <rmt_tx id=\"auto\" bus=\"$rmt0\" pin=\"5\" />",
     );
     let board = lower_src(&src).expect("both channels lower");
-    let Device::Rmt(auto) = &board.devices[1] else {
-        panic!("a raw channel is Device::Rmt");
-    };
+    let auto = board.devices[1]
+        .as_bus()
+        .expect("a raw channel is a bus device");
     assert_eq!(auto.transport.channel().unwrap(), 1);
 }
 
@@ -1004,14 +1083,14 @@ fn the_carrier_is_kept_for_emission() {
         "  <rmt_tx id=\"ir_tx\" bus=\"$rmt0\" pin=\"4\" carrier_hz=\"38000\" duty=\"33\" />",
     );
     let board = lower_src(&src).expect("the carrier lowers");
-    let Device::Rmt(device) = &board.devices[0] else {
-        panic!("a raw channel is Device::Rmt");
-    };
+    let device = board.devices[0]
+        .as_bus()
+        .expect("a raw channel is a bus device");
     assert_eq!(
         device.transport.carrier(),
-        Some(espforge_ir::model::Carrier {
-            hz: 38_000,
-            duty: 33
+        Some(crate::graph::Carrier {
+            high: 694,
+            low: 1411
         })
     );
 }
@@ -1027,16 +1106,22 @@ fn the_ws2812_manifest_lowers_to_an_rmt_transport() {
         .expect("the strip is a bus device");
     let transport = &device.transport;
     assert_eq!(transport.class(), "rmt");
-    assert_eq!(transport.direction(), espforge_ir::model::RmtDirection::Tx);
+    assert_eq!(transport.direction(), crate::graph::RmtDirection::Tx);
     assert_eq!(
         transport.channel().unwrap(),
         0,
         "the lowest free TX channel"
     );
     assert_eq!(transport.clk_divider().unwrap(), 1);
-    assert_eq!(transport.idle_level(), espforge_ir::model::RmtLevel::Low);
+    assert_eq!(transport.idle_level(), crate::graph::RmtLevel::Low);
     assert_eq!(transport.carrier(), None);
-    assert_eq!(board.driver_features(), ["ws2812-rmt"]);
+    assert_eq!(
+        crate::schema::schema()
+            .element("ws2812_rmt")
+            .and_then(|element| element.driver.as_ref())
+            .map(|recipe| recipe.feature.as_str()),
+        Some("ws2812-rmt")
+    );
 }
 
 #[test]
@@ -1082,8 +1167,9 @@ fn a_blocking_and_an_async_driver_cannot_share_one_rmt_block() {
     let section = |name: &str| parsed.sections.get(name).map(Vec::as_slice).unwrap_or(&[]);
     let mut meta = meta();
     meta.runtime = Runtime::Embassy;
-    let errors = lower(
+    let errors = lower_raw(
         meta,
+        Default::default(),
         section("peripherals"),
         section("devices"),
         section("services"),
@@ -1200,8 +1286,8 @@ fn the_runtime_holds_what_the_generated_main_binds() {
 #[test]
 fn ota_holds_flash() {
     let mut meta = meta();
-    meta.ota = Some(espforge_ir::model::OtaMeta {
-        flash_size: espforge_ir::model::FlashSize::Mb4,
+    meta.ota = Some(espforge_schema::OtaMeta {
+        flash_size: espforge_schema::FlashSize::Mb4,
         rollback: true,
     });
     let board = lower_src_with(BLINK, meta).expect("an ota blink lowers");

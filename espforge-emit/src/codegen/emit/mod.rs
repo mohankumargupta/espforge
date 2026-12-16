@@ -2,8 +2,8 @@
 //!
 //! This module is the whole of emission: the collector ([`EmitCx`]), the
 //! board walk ([`collect`]) and one small renderer per device family
-//! (`pin`, `rmt`, `device`, `service`) plus the bus builders and template
-//! renderer those renderers share. `espforge-elements` owns the IR only, so it
+//! (`pin`, `device`, `service`) plus the bus builders and template renderer
+//! those renderers share. `espforge-elements` owns the IR only, so it
 //! never spells a HAL path or a `quote!`; a device's emitted field and
 //! initialiser are built here, from the data lowering recorded.
 //!
@@ -12,9 +12,9 @@
 
 use std::collections::BTreeSet;
 
-use espforge_ir::{Board, Device, Service};
-
 use crate::instantiate::EmitPlan;
+use espforge_ir::{Board, Node, ResolvedOptions};
+use espforge_schema::{Runtime, Schema};
 use proc_macro2::TokenStream;
 use quote::format_ident;
 
@@ -23,7 +23,6 @@ mod device;
 mod logger;
 mod pin;
 mod raw;
-mod rmt;
 mod service;
 mod templates;
 
@@ -44,7 +43,7 @@ impl MainCtx {
     /// The `main()` locals this context names, as written.
     ///
     /// The emitter's drift test checks each one against
-    /// [`RESERVED_IDENTS`](espforge_ir::RESERVED_IDENTS): a new
+    /// [`RESERVED_IDENTS`](espforge_elements::RESERVED_IDENTS): a new
     /// local that is not reserved there lets a user id collide with it.
     pub fn names(&self) -> [String; 2] {
         [self.spawner.to_string(), self.services.to_string()]
@@ -61,7 +60,7 @@ impl Default for MainCtx {
 }
 
 /// The emission context: a plain collector with no knowledge of any element.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct EmitCx {
     module_items: Vec<TokenStream>,
     once: std::collections::BTreeSet<String>,
@@ -87,6 +86,7 @@ pub struct EmitCx {
     /// of them; `generate` refuses to print a project with any here.
     errors: Vec<String>,
     main: MainCtx,
+    runtime: Runtime,
 }
 
 /// What an [`EmitCx`] collected, in board order.
@@ -120,6 +120,27 @@ pub struct EmitParts {
     /// Emitter bugs met while walking the board. `generate` turns a non-empty
     /// list into one `E1301` error instead of printing broken Rust.
     pub errors: Vec<String>,
+}
+
+impl Default for EmitCx {
+    fn default() -> Self {
+        Self {
+            module_items: Vec::new(),
+            once: std::collections::BTreeSet::new(),
+            device_fields: Vec::new(),
+            device_inits: Vec::new(),
+            service_fields: Vec::new(),
+            service_inits: Vec::new(),
+            service_prelude: Vec::new(),
+            startup: Vec::new(),
+            device_prelude: Vec::new(),
+            claims: BTreeSet::new(),
+            boot: BTreeSet::new(),
+            errors: Vec::new(),
+            main: MainCtx::default(),
+            runtime: Runtime::Blocking,
+        }
+    }
 }
 
 impl EmitCx {
@@ -157,6 +178,11 @@ impl EmitCx {
     /// The locals a startup statement names.
     pub fn main(&self) -> &MainCtx {
         &self.main
+    }
+
+    /// The project runtime decoded from the resolved options.
+    pub fn runtime(&self) -> Runtime {
+        self.runtime
     }
 
     /// Record one `Peripherals` field `Devices::new` takes by value.
@@ -273,115 +299,115 @@ impl EmitCx {
 /// Fill the `Devices` and `Services` fields and initialisers, and collect the
 /// `main()` startup statements, by walking the board.
 ///
-/// A station's provider local must exist before a client names it, and its
-/// storage static has always preceded the bus statics, so the station pass
-/// stays first. Pin devices and raw buses follow, then raw RMT channels, bus
-/// devices, the busless devices (which need no bus handle) and finally the
-/// protocol services that consume the station. That keeps the generated text
-/// stable whatever order the manifest declared its elements in.
-pub fn collect(board: &Board, plan: &EmitPlan) -> EmitParts {
+/// One topological walk over the sealed board: nodes are already ordered
+/// provider-before-consumer inside each init stage, and each node dispatches
+/// to its renderer. A peripheral no device binds still exposes its raw handle;
+/// a recipe pin, a bus driver, a busless driver and a service all render here.
+pub fn collect(
+    board: &Board,
+    schema: &Schema,
+    opts: &ResolvedOptions,
+    plan: &EmitPlan,
+) -> EmitParts {
     let mut cx = EmitCx::with_main(MainCtx::default());
-    for service in &board.services {
-        if let Service::WifiStation(service) = service {
-            service::emit_wifi(service, board, &mut cx);
-        }
+    match crate::codegen::values::runtime(opts) {
+        Ok(runtime) => cx.runtime = runtime,
+        Err(message) => cx.bug(message),
     }
-    for device in &board.devices {
-        if let Device::Pin(device) = device {
-            pin::emit(device, board, &mut cx);
+    let bound: BTreeSet<&str> = board
+        .nodes
+        .iter()
+        .filter(|node| is_device(schema, node))
+        .filter_map(|node| {
+            node.bindings
+                .first()
+                .map(|binding| binding.provider.as_str())
+        })
+        .collect();
+    for node in &board.nodes {
+        if is_peripheral(schema, node)
+            && node.tag != "gpio"
+            && node.tag != "wifi"
+            && !bound.contains(node.id.as_str())
+        {
+            raw::emit_raw_bus(board, schema, node, &mut cx);
+            continue;
         }
-    }
-    raw::emit_raw_buses(board, &mut cx);
-    // A raw RMT channel moves one channel out of the `<rmt>` block. It has no
-    // bus endpoint to share, so it emits after the raw-bus pass (which skips
-    // `<rmt>`) and before the drivers.
-    for device in &board.devices {
-        if let Device::Rmt(device) = device {
-            rmt::emit(device, board, &mut cx);
+        if is_device(schema, node) {
+            let element = schema.element(&node.tag);
+            if element
+                .and_then(|element| element.recipe.as_ref())
+                .is_some()
+            {
+                pin::emit(node, board, &mut cx);
+            } else if element
+                .and_then(|element| element.driver.as_ref())
+                .is_some()
+                && !node.bindings.is_empty()
+            {
+                device::emit_bus(node, board, schema, plan, &mut cx);
+            } else if element
+                .and_then(|element| element.driver.as_ref())
+                .is_some()
+            {
+                device::emit_pins(node, board, plan, &mut cx);
+            }
+            continue;
         }
-    }
-    for device in &board.devices {
-        if let Device::Bus(device) = device {
-            device::emit_bus(device, board, plan, &mut cx);
-        }
-    }
-    // A busless driver owns no peripheral and builds no handle, so it has
-    // nothing to wait for: it is emitted after the bus devices and before the
-    // services that may consume it.
-    for device in &board.devices {
-        if let Device::Pins(device) = device {
-            device::emit_pins(device, board, plan, &mut cx);
-        }
-    }
-    for service in &board.services {
-        if let Service::Protocol(service) = service {
-            service::emit_protocol(service, board, plan, &mut cx);
+        if is_service(schema, node) {
+            if node.tag == "wifi_station" {
+                service::emit_wifi(node, board, &mut cx);
+            } else if schema
+                .element(&node.tag)
+                .and_then(|element| element.service_recipe.as_ref())
+                .is_some()
+            {
+                service::emit_protocol(node, board, plan, &mut cx);
+            }
         }
     }
     let mut parts = cx.into_parts();
-    parts.reserves = board.resources.reserves().to_vec();
+    parts.reserves = board.reserves.clone();
     parts
+}
+
+/// Whether a node is a hardware peripheral (a catalogue bus, `gpio` or `wifi`).
+pub(crate) fn is_peripheral(schema: &Schema, node: &Node) -> bool {
+    if node.tag == "gpio" || node.tag == "wifi" {
+        return true;
+    }
+    schema
+        .element(&node.tag)
+        .is_some_and(|element| element.section == "peripherals")
+}
+
+/// Whether a node is a device (a pin recipe or a driver).
+pub(crate) fn is_device(schema: &Schema, node: &Node) -> bool {
+    if is_peripheral(schema, node) {
+        return false;
+    }
+    schema
+        .element(&node.tag)
+        .is_some_and(|element| element.driver.is_some() || element.recipe.is_some())
+}
+
+/// Whether a node is a software service (`wifi_station` or a service recipe).
+pub(crate) fn is_service(schema: &Schema, node: &Node) -> bool {
+    node.tag == "wifi_station"
+        || schema
+            .element(&node.tag)
+            .is_some_and(|element| element.service_recipe.is_some())
+}
+
+/// Whether a node is a peripheral that owns codegen templates.
+pub(crate) fn is_resource(schema: &Schema, node: &Node) -> bool {
+    is_peripheral(schema, node) && node.tag != "gpio" && node.tag != "wifi"
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use quote::quote;
-
-    /// Two raw RMT channels build one `Rmt` block, before either channel is
-    /// moved out of it. The block is a local in `Devices::new`, never a field:
-    /// each channel initialiser moves one `channelN` out of it.
-    #[test]
-    fn two_rmt_channels_emit_one_block_before_any_channel_move() {
-        use espf::parser::parse_espf;
-        use espforge_elements::{Session, lower};
-        use espforge_ir::model::{Console, Meta, Runtime};
-
-        let src = "# espforge\n  <project name=\"rmt\" />\n  <chip type=\"esp32c3\" />\n  \
-                   <runtime type=\"blocking\" />\n# peripherals\n  <rmt id=\"rmt0\" />\n\
-                   # devices\n  <rmt_tx id=\"ir_tx\" bus=\"$rmt0\" pin=\"4\" />\n  \
-                   <rmt_tx id=\"led_tx\" bus=\"$rmt0\" pin=\"5\" />\n# services\n";
-        let parsed = parse_espf(src);
-        let section = |name: &str| parsed.sections.get(name).map(Vec::as_slice).unwrap_or(&[]);
-        let meta = Meta {
-            name: "rmt".into(),
-            description: None,
-            chip: "esp32c3".into(),
-            runtime: Runtime::Blocking,
-            console: Console::Uart,
-            ota: None,
-            logger: None,
-        };
-        let session = Session::bundled();
-        let lowered = lower(
-            meta,
-            section("peripherals"),
-            section("devices"),
-            section("services"),
-            &session,
-        )
-        .expect("both channels lower");
-
-        let plan = crate::instantiate::instantiate(&lowered.board, session.schema())
-            .expect("the channels instantiate");
-        let parts = collect(&lowered.board, &plan);
-        let prelude = parts
-            .device_prelude
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(prelude.matches("Rmt :: new").count(), 1, "{prelude}");
-
-        let inits = parts
-            .device_inits
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>();
-        assert_eq!(inits.len(), 2, "one initialiser per channel");
-        assert!(inits[0].contains("channel0"), "{inits:?}");
-        assert!(inits[1].contains("channel1"), "{inits:?}");
-    }
 
     #[test]
     fn once_emits_one_statement_per_key_in_first_use_order() {

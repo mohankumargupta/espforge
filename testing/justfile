@@ -1,7 +1,8 @@
 export JUST_CHOOSER := "fzf --height=40% --tac --layout=reverse --border"
 
-espforge_bin := justfile_directory() / "target/debug/espforge"
-runtime_path := justfile_directory() / "espforge-runtime"
+repo_root     := justfile_directory() / ".."
+espforge_bin := repo_root / "target/debug/espforge"
+runtime_path := repo_root / "espforge-runtime"
 demo_dir     := "/tmp/espforgedemo"
 
 _default:
@@ -19,6 +20,9 @@ blink: (_espforge "01.Basics/blink")
 i2cscanner: (_espforge "04.Communication/i2c_scanner")
 
 [group('espemu')]
+i2cexample: (_espforge "04.Communication/i2c_example")
+
+[group('espemu')]
 spiexample: (_espforge "04.Communication/spi_example")
 
 [group('espemu')]
@@ -27,6 +31,9 @@ uartexample: (_espforge "04.Communication/uart_example")
 [group('espemu')]
 button: (_espforge "02.Digital/button")
 
+[group('espemu')]
+pcntencoder: (_espforge "02.Digital/pcnt_encoder")
+
 # usage: (_emutest "<category>/<example>" "<pytest script>")
 
 [group('espemu-test')]
@@ -34,6 +41,24 @@ helloworld_test: (_emutest "01.Basics/helloworld" "test_esphal.py")
 
 [group('espemu-test')]
 blink_test: (_emutest "01.Basics/blink" "test_blink.py")
+
+[group('espemu-test')]
+button_test: (_emutest "02.Digital/button" "test_button.py")
+
+[group('espemu-test')]
+i2c_example_test: (_emutest "04.Communication/i2c_example" "test_i2c_example.py")
+
+[group('espemu-test')]
+spi_example_test: (_emutest "04.Communication/spi_example" "test_spi_example.py")
+
+[group('espemu-test')]
+uart_example_test: (_emutest "04.Communication/uart_example" "test_uart_example.py")
+
+[group('espemu-test')]
+pcnt_encoder_test: (_emutest "02.Digital/pcnt_encoder" "test_pcnt_encoder.py" "esp32c6")
+
+[group('espemu-test')]
+local_driver_test: (_emutest_local_driver "test_local_driver.py")
 
 # ---- shared recipes (the reusable "functions") ---------------------------
 
@@ -60,6 +85,52 @@ _emutest example script chip="esp32c3": (_espforge example)
   (cd "$build_dir" && cargo espflash save-image --merge firmware.factory.bin --chip {{ chip }})
 
   echo "Shimming an ESP-IDF-style build dir for pytest-embedded's IdfApp..."
+  rm -rf ".esphal/$name"
+  mkdir -p "$shim"
+  cp -f "$build_dir/firmware.factory.bin" "$shim/firmware.factory.bin"
+  cat > "$shim/flasher_args.json" <<EOF
+  {
+    "write_flash_args": ["--flash-mode", "dio"],
+    "flash_files": {
+      "0x0": "firmware.factory.bin"
+    },
+    "flash_settings": {
+      "flash_mode": "dio"
+    },
+    "extra_esptool_args": {
+      "chip": "{{ chip }}"
+    }
+  }
+  EOF
+
+  echo "Running {{ script }} against $name in esp-emu..."
+  uv sync
+  uv run pytest {{ script }} --embedded-services idf,espemu --app-path ".esphal/$name" -s
+
+# Stage, generate, build and test the local-driver fixture. The fixture is
+# copied into a scratch tree so its relative crate path points at the staged
+# driver crate, then the runtime path is made absolute.
+_emutest_local_driver script chip="esp32c3":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  name="local_driver"
+  src="{{ demo_dir }}/local-driver-src"
+  build_dir="{{ demo_dir }}/build"
+  shim=".esphal/$name/build"
+
+  rm -rf "$src" "$build_dir"
+  mkdir -p "$src"
+  cp "{{ repo_root }}/testing/fixtures/local-driver/project.espf" "$src/"
+  cp -r "{{ repo_root }}/testing/fixtures/local-driver/app" "$src/"
+  cp -r "{{ repo_root }}/testing/fixtures/drivers" "$src/drivers"
+  cp -r "{{ repo_root }}/testing/fixtures/fx-accel-driver" "$src/fx-accel-driver"
+  sed -i "s|../../../espforge-runtime|{{ runtime_path }}|" "$src/fx-accel-driver/Cargo.toml"
+
+  cargo build -p espforge
+  {{ espforge_bin }} gen "$src/project.espf" --out "$build_dir" --runtime-path "{{ runtime_path }}"
+  (cd "$build_dir" && cargo build)
+  (cd "$build_dir" && cargo espflash save-image --merge firmware.factory.bin --chip {{ chip }})
+
   rm -rf ".esphal/$name"
   mkdir -p "$shim"
   cp -f "$build_dir/firmware.factory.bin" "$shim/firmware.factory.bin"

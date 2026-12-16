@@ -3,22 +3,17 @@
 
 use std::collections::BTreeMap;
 
-use espforge_ir::catalogue::{BindingContract, Codegen};
-use espforge_ir::model::{ClaimedPin, Ident};
-use espforge_ir::resource::{Resource, ResourceParam};
+use crate::graph::{BusMode, ClaimedPin, Ident};
+use crate::graph::{Resource, ResourceParam};
+use espforge_schema::{BindingContract, Schema};
 
 /// A resource whose shape a catalogue block declared.
 ///
 /// The engine fills `pins`/`params` from the block, so the class has no
-/// constructor here: the tag is the class and the capability is the one
-/// the block provides.
+/// constructor here: the tag is the class.
 pub fn declared(decl: &espforge_schema::PeripheralDecl, id: Ident, peripheral: String) -> Resource {
     let mut resource = base(&decl.tag, id);
-    resource.provides = decl.provides.clone();
     resource.peripheral = Some(peripheral);
-    resource.codegen = decl.codegen.clone();
-    resource.binding = decl.binding.clone();
-    resource.runtime_feature = decl.runtime_feature.clone();
     resource
 }
 
@@ -27,23 +22,41 @@ fn base(class: &str, id: Ident) -> Resource {
     Resource {
         id,
         class: class.to_string(),
-        provides: class.to_string(),
         peripheral: None,
         pins: BTreeMap::new(),
         params: BTreeMap::new(),
         framing: None,
         slots: Vec::new(),
-        codegen: None,
-        binding: BindingContract::default(),
-        runtime_feature: None,
+        provides: vec![class.to_string()],
+        mode: BusMode::Blocking,
+    }
+}
+
+/// The binding contract a device on `tag` must honour.
+///
+/// A catalogued class publishes its contract in the schema. The one
+/// hand-written class (`uart`) keeps its contract here until it moves into
+/// the catalog.
+pub(crate) fn binding_contract(schema: &Schema, tag: &str) -> Option<BindingContract> {
+    if let Some(peripheral) = schema
+        .element(tag)
+        .and_then(|element| element.peripheral.as_ref())
+    {
+        return Some(peripheral.binding.clone());
+    }
+    match tag {
+        "uart" => Some(BindingContract {
+            single_peer: true,
+            match_project_runtime: true,
+            ..Default::default()
+        }),
+        _ => None,
     }
 }
 
 /// `<i2c>`: one controller and the two pins it owns.
 pub fn i2c(id: Ident, peripheral: String, sda: ClaimedPin, scl: ClaimedPin, khz: u32) -> Resource {
     let mut resource = base("i2c", id);
-    resource.codegen = bundled_codegen("i2c");
-    resource.binding = bundled_binding("i2c");
     resource.peripheral = Some(peripheral);
     resource.pins.insert("sda".to_string(), sda);
     resource.pins.insert("scl".to_string(), scl);
@@ -66,8 +79,6 @@ pub fn spi(
     cs: Option<ClaimedPin>,
 ) -> Resource {
     let mut resource = base("spi", id);
-    resource.codegen = bundled_codegen("spi");
-    resource.binding = bundled_binding("spi");
     resource.peripheral = Some(peripheral);
     resource.pins.insert("sclk".to_string(), sclk);
     resource.pins.insert("mosi".to_string(), mosi);
@@ -84,31 +95,6 @@ pub fn spi(
         .params
         .insert("mode".to_string(), ResourceParam::Number(u32::from(mode)));
     resource
-}
-
-/// The bundled catalogue's emission templates for `tag`.
-///
-/// The hand-written constructors exist only so a test (or a legacy in-tree
-/// caller) can build a resource without a schema session. They still emit
-/// through the catalogue, so they carry the same templates the engine attaches
-/// when it lowers `<tag>`.
-fn bundled_codegen(tag: &str) -> Option<Codegen> {
-    crate::schema::schema()
-        .element(tag)?
-        .peripheral
-        .as_ref()?
-        .codegen
-        .clone()
-}
-
-/// The bundled catalogue's binding contract for `tag`, or the default when the
-/// tag is hand-written rather than declared.
-fn bundled_binding(tag: &str) -> BindingContract {
-    crate::schema::schema()
-        .element(tag)
-        .and_then(|element| element.peripheral.as_ref())
-        .map(|peripheral| peripheral.binding.clone())
-        .unwrap_or_default()
 }
 
 /// Test-only accessors: a fixture knows the value is there, and a missing one
@@ -159,7 +145,7 @@ pub(crate) trait ResourceBindingRequire {
 }
 
 #[cfg(test)]
-use espforge_ir::resource::ResourceBinding;
+use crate::graph::ResourceBinding;
 
 #[cfg(test)]
 impl ResourceBindingRequire for ResourceBinding {

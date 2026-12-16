@@ -24,17 +24,26 @@
 pub const MAX_PIXELS: usize = 16;
 
 /// The codes of one frame: 24 per pixel, then the latch and its end marker.
-// Used by the target-only channel wrappers and by the host tests; a host
-// library build has neither.
-#[cfg_attr(
-    not(all(
-        any(target_arch = "riscv32", target_arch = "xtensa"),
-        feature = "ws2812-rmt"
-    )),
-    allow(dead_code)
-)]
 const fn frame_codes(pixels: usize) -> usize {
     pixels * 24 + 2
+}
+
+/// Why a frame could not be encoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameError {
+    /// The strip has more than [`MAX_PIXELS`] pixels.
+    TooManyPixels,
+    /// The frame buffer is smaller than `frame_codes(pixels.len())`.
+    BufferTooSmall,
+}
+
+/// One RMT-style pulse: two levels and their lengths in channel ticks.
+///
+/// The core encoder is generic over this trait so the target maps it to
+/// `esp_hal::rmt::PulseCode` and host tests use a plain recording type.
+pub trait FramePulse: Copy {
+    fn pulse(level1_high: bool, len1: u16, level2_high: bool, len2: u16) -> Self;
+    fn end_marker() -> Self;
 }
 
 /// The four data-bit phases and the latch gap, in channel-clock ticks.
@@ -69,17 +78,44 @@ pub fn timings(clock_hz: u32) -> Timings {
 /// One pixel as a 24-bit GRB word, most-significant bit first.
 ///
 /// The app talks RGB; a WS2812B strip takes the three bytes in GRB order.
-// Same story as `frame_codes`: the encoder is only built for ESP targets.
-#[cfg_attr(
-    not(all(
-        any(target_arch = "riscv32", target_arch = "xtensa"),
-        feature = "ws2812-rmt"
-    )),
-    allow(dead_code)
-)]
 fn grb(pixel: [u8; 3]) -> u32 {
     let [red, green, blue] = pixel;
     (u32::from(green) << 16) | (u32::from(red) << 8) | u32::from(blue)
+}
+
+/// Encode `pixels` into `frame`, returning the frame's length.
+///
+/// The frame ends with the latch (a low pulse of at least `reset` ticks)
+/// followed by a real end marker: `esp-hal` refuses a slice that does not
+/// end on one. A gap between pixels would latch the strip early.
+pub fn encode_frame<P: FramePulse>(
+    pixels: &[[u8; 3]],
+    timings: Timings,
+    frame: &mut [P],
+) -> Result<usize, FrameError> {
+    if pixels.len() > MAX_PIXELS {
+        return Err(FrameError::TooManyPixels);
+    }
+    if frame.len() < frame_codes(pixels.len()) {
+        return Err(FrameError::BufferTooSmall);
+    }
+    let mut codes = 0;
+    for pixel in pixels {
+        let bits = grb(*pixel);
+        for index in 0..24 {
+            let (high, low) = if (bits >> (23 - index)) & 1 == 1 {
+                (timings.t1h, timings.t1l)
+            } else {
+                (timings.t0h, timings.t0l)
+            };
+            frame[codes] = P::pulse(true, high, false, low);
+            codes += 1;
+        }
+    }
+    frame[codes] = P::pulse(false, timings.reset, false, 0);
+    codes += 1;
+    frame[codes] = P::end_marker();
+    Ok(codes + 1)
 }
 
 #[cfg(all(
@@ -87,10 +123,21 @@ fn grb(pixel: [u8; 3]) -> u32 {
     feature = "ws2812-rmt"
 ))]
 mod device {
-    use super::{MAX_PIXELS, frame_codes, grb, timings};
+    use super::{FramePulse, MAX_PIXELS, encode_frame, frame_codes, timings};
     use esp_hal::gpio::Level;
     use esp_hal::rmt::PulseCode;
     use espforge_runtime::{DeviceErrorKind, RmtError};
+
+    impl FramePulse for PulseCode {
+        fn pulse(level1_high: bool, len1: u16, level2_high: bool, len2: u16) -> Self {
+            let level = |high| if high { Level::High } else { Level::Low };
+            PulseCode::new(level(level1_high), len1, level(level2_high), len2)
+        }
+
+        fn end_marker() -> Self {
+            PulseCode::end_marker()
+        }
+    }
 
     /// One RGB strip on a blocking RMT TX channel.
     pub struct Ws2812Rmt {
@@ -110,7 +157,8 @@ mod device {
         pub fn write(&mut self, pixels: &[[u8; 3]]) -> Result<(), RmtError> {
             let timings = timings(self.channel.clock_hz());
             let mut frame = [PulseCode::end_marker(); frame_codes(MAX_PIXELS)];
-            let codes = encode(pixels, timings, &mut frame)?;
+            let codes =
+                encode_frame(pixels, timings, &mut frame).map_err(|_| RmtError::InvalidArgument)?;
             self.channel.transmit(&frame[..codes])
         }
     }
@@ -135,47 +183,10 @@ mod device {
         pub async fn write(&mut self, pixels: &[[u8; 3]]) -> Result<(), RmtError> {
             let timings = timings(self.channel.clock_hz());
             let mut frame = [PulseCode::end_marker(); frame_codes(MAX_PIXELS)];
-            let codes = encode(pixels, timings, &mut frame)?;
+            let codes =
+                encode_frame(pixels, timings, &mut frame).map_err(|_| RmtError::InvalidArgument)?;
             self.channel.transmit(&frame[..codes]).await
         }
-    }
-
-    /// Encode `pixels` into `frame`, returning the frame's length.
-    ///
-    /// The frame ends with the latch (a low pulse of at least `reset` ticks)
-    /// followed by a real end marker: `esp-hal` refuses a slice that does not
-    /// end on one, which is what per-pixel `PulseCode` tables without a marker
-    /// got wrong.
-    fn encode(
-        pixels: &[[u8; 3]],
-        timings: super::Timings,
-        frame: &mut [PulseCode],
-    ) -> Result<usize, RmtError> {
-        if pixels.len() > MAX_PIXELS || frame.len() < frame_codes(pixels.len()) {
-            return Err(RmtError::InvalidArgument);
-        }
-        let mut codes = 0;
-        for pixel in pixels {
-            let bits = grb(*pixel);
-            for index in 0..24 {
-                let (high, low) = if (bits >> (23 - index)) & 1 == 1 {
-                    (timings.t1h, timings.t1l)
-                } else {
-                    (timings.t0h, timings.t0l)
-                };
-                frame[codes] = PulseCode::new(Level::High, high, Level::Low, low);
-                codes += 1;
-            }
-        }
-        frame[codes] = latch(timings);
-        codes += 1;
-        frame[codes] = PulseCode::end_marker();
-        Ok(codes + 1)
-    }
-
-    /// The low period that latches a frame.
-    fn latch(timings: super::Timings) -> PulseCode {
-        PulseCode::new(Level::Low, timings.reset, Level::Low, 0)
     }
 }
 

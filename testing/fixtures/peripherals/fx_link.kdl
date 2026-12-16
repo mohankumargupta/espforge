@@ -1,0 +1,44 @@
+// A user-supplied peripheral package: one self-contained `peripheral` block
+// declares its element fields, dependency, codegen and lowering rules.
+peripheral "fx_link" {
+    format_version 2
+    summary "Fixture link bus controller"
+    description "A user-supplied I2C-shaped bus that proves external peripheral packages compose, lower and emit without core changes."
+    requires_runtime ">=0.9.5, <0.10"
+    provides "fx_link"
+    kind "singleton"
+    exclusive #true
+    ids "fx" fixed="fx0"
+    peripheral fixed="I2C0"
+
+    attr "id" kind="ident" required=#true
+    attr "sda" kind="pin" required=#true
+    attr "scl" kind="pin" required=#true
+    attr "frequency" kind="freq" default="400kHz"
+
+    example "minimal" #"<fx_link id="fx0" sda="6" scl="7" />"#
+
+    dependency "espforge-fixture-fx-link" {
+        path "../fx-link-crate"
+    }
+
+    pin "sda" attr="sda" usage="bidirectional"
+    pin "scl" attr="scl" usage="bidirectional"
+    param "frequency" attr="frequency" kind="khz"
+    diagnostics invalid_id="E0504" invalid_pin="E0505" invalid_frequency="E0506" noun="fixture link"
+
+    binding {
+        style "address"
+        unique_param "address" code="E0708" noun="fixture address"
+    }
+
+    codegen {
+        runtime "blocking" {
+            constructor #"let {handle}: fx_link_crate::I2cBus = fx_link_crate::I2cBus::build_in(&{storage}, {peripheral}, {pin:sda}, {pin:scl}, fx_link_crate::I2cConfig {{ frequency: fx_link_crate::Frequency::from_khz({param:frequency}) }}).expect("fixture link configuration failed");"#
+            storage #"static {storage}: fx_link_crate::I2cBusStorage = fx_link_crate::I2cBusStorage::new();"#
+            endpoint #"espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice::new({handle}.cs_cell())"#
+            raw_type "fx_link_crate::I2cBus"
+            raw "{handle}"
+        }
+    }
+}

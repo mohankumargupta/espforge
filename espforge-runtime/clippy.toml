@@ -1,0 +1,28 @@
+# Firmware boundary: no host heap/IO, no process exit, no panic macros.
+# These lints are enabled with `cfg_attr(not(test), deny(...))` in `lib.rs`;
+# the `cfg(test)` allow in `lib.rs` and the test files permits test-only panics.
+disallowed-types = [
+    { path = "std::boxed::Box", reason = "no_std runtime: no heap boxes" },
+    { path = "std::collections::HashMap", reason = "no_std runtime: no heap maps" },
+    { path = "std::collections::HashSet", reason = "no_std runtime: no heap sets" },
+    { path = "std::string::String", reason = "no_std runtime: use fixed buffers" },
+    { path = "std::vec::Vec", reason = "no_std runtime: use fixed buffers" },
+    { path = "std::fs::File", reason = "firmware has no host filesystem" },
+    { path = "std::net::TcpStream", reason = "firmware uses embassy-net, not std net" },
+    { path = "std::net::UdpSocket", reason = "firmware uses embassy-net, not std net" },
+    { path = "std::path::PathBuf", reason = "firmware has no host paths" },
+    { path = "std::process::Command", reason = "firmware cannot spawn host processes" },
+    { path = "std::thread::Thread", reason = "firmware uses embassy tasks" },
+]
+disallowed-methods = [
+    { path = "std::process::exit", reason = "firmware must not exit" },
+    { path = "std::thread::spawn", reason = "firmware uses embassy tasks" },
+    { path = "std::env::args", reason = "firmware has no host arguments" },
+]
+disallowed-macros = [
+    { path = "std::print", reason = "firmware logs through `log`" },
+    { path = "std::println", reason = "firmware logs through `log`" },
+    { path = "std::eprint", reason = "firmware logs through `log`" },
+    { path = "std::eprintln", reason = "firmware logs through `log`" },
+    { path = "std::dbg", reason = "firmware logs through `log`" },
+]

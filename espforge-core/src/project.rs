@@ -9,13 +9,10 @@
 use std::path::{Path, PathBuf};
 
 use espforge_diagnostics::Diagnostic;
+use espforge_elements::CoreSettings;
 use espforge_emit::OverlayFile;
 use espforge_emit::codegen::overlay::OverlayError;
-use espforge_emit::instantiate::UnfilledHoles;
-use espforge_emit::project::{
-    ChipError, DriverDependencyConflict, OverlayFileError, PackagePathError,
-};
-use espforge_ir::model::Meta;
+use espforge_emit::project::{ChipError, OverlayFileError, PackagePathError};
 
 use crate::answers::Overrides;
 use crate::drivers::{self, UsedDriver};
@@ -68,7 +65,7 @@ pub struct Summary {
 }
 
 impl Summary {
-    fn of(meta: &Meta) -> Self {
+    fn of(meta: &CoreSettings) -> Self {
         Self {
             name: meta.name.clone(),
             chip: meta.chip.clone(),
@@ -160,15 +157,15 @@ pub fn generate_with(
     // The generated project records the manifests it used, so a later run can
     // tell a changed manifest from the one that produced this crate. An
     // embedded example has no project directory and always uses no drivers.
-    if let Some(dir) = lock_dir {
-        if !used.is_empty() {
-            // Merge, never replace: dropping an element for one run must not
-            // prune the entry that makes its cached manifest readable again
-            // when the element comes back.
-            let existing = drivers::read_lock(dir).map_err(ProjectError::User)?;
-            let lock = drivers::record_merged(existing, &used);
-            drivers::write_lock(dir, &lock).map_err(ProjectError::User)?;
-        }
+    if let Some(dir) = lock_dir
+        && !used.is_empty()
+    {
+        // Merge, never replace: dropping an element for one run must not
+        // prune the entry that makes its cached manifest readable again
+        // when the element comes back.
+        let existing = drivers::read_lock(dir).map_err(ProjectError::User)?;
+        let lock = drivers::record_merged(existing, &used);
+        drivers::write_lock(dir, &lock).map_err(ProjectError::User)?;
     }
     Ok(written)
 }
@@ -176,11 +173,6 @@ pub fn generate_with(
 /// Why rendering failed: an overlay file the user wrote that cannot be used is
 /// the user's input, not an internal failure.
 fn overlay_error(e: anyhow::Error) -> ProjectError {
-    // A value the spec wrote that no recipe could fill: located, so the caller
-    // renders it like any other spec error.
-    if let Some(unfilled) = e.downcast_ref::<UnfilledHoles>() {
-        return ProjectError::Spec(unfilled.problems().to_vec());
-    }
     if let Some(overlay) = e.downcast_ref::<OverlayError>() {
         return ProjectError::User(overlay.to_string());
     }
@@ -189,10 +181,6 @@ fn overlay_error(e: anyhow::Error) -> ProjectError {
     }
     if let Some(extra) = e.downcast_ref::<OverlayFileError>() {
         return ProjectError::User(extra.to_string());
-    }
-    // Two manifests name one crate with different sources: the user picks one.
-    if let Some(conflict) = e.downcast_ref::<DriverDependencyConflict>() {
-        return ProjectError::User(conflict.to_string());
     }
     // A dependency's relative `path` cannot be read, or leaves the project.
     if let Some(path) = e.downcast_ref::<PackagePathError>() {
@@ -229,7 +217,11 @@ fn verify_lock(out: &Path, used: &[UsedDriver]) -> Result<(), ProjectError> {
 /// This is the spec pipeline plus the app logic, the overlay files and
 /// [`espforge_emit::generate_from_board`], so a check fails wherever a
 /// generation would: an unsupported overlay placeholder is caught here, not on
-/// the next `gen`. Only the write side is skipped.
+/// the next `gen`. Spec, schema and driver-dependency errors already come from
+/// [`pipeline::validate_source`]; generation remains for overlay files
+/// (`OverlayError`, `OverlayFileError`), seeded-chip checks (`ChipError`) and
+/// dependency path containment (`PackagePathError`). Only the write side is
+/// skipped.
 ///
 /// Pure apart from reading the user's directory.
 pub fn check(source: &Source, overrides: &Overrides) -> Result<CheckReport, ProjectError> {
@@ -254,10 +246,11 @@ pub fn check(source: &Source, overrides: &Overrides) -> Result<CheckReport, Proj
         .map(|(path, contents)| OverlayFile { path, contents })
         .collect();
     let runtime = crate::source::runtime_source(None).map_err(ProjectError::User)?;
+    let meta = checked.meta.meta();
     let generated = espforge_emit::generate_from_board(espforge_emit::GenerateInput {
         board: &checked.board,
         schema: checked.session.schema(),
-        meta: &checked.meta,
+        meta: &meta,
         resolved: &checked.resolved,
         runtime_source: &runtime,
         overlay: &overlay,
@@ -298,10 +291,11 @@ pub fn write_checked(
         .collect();
     let app = crate::source::app_logic(source).map_err(ProjectError::User)?;
 
+    let meta = checked.meta.meta();
     let generated = espforge_emit::generate_from_board(espforge_emit::GenerateInput {
         board: &checked.board,
         schema: checked.session.schema(),
-        meta: &checked.meta,
+        meta: &meta,
         resolved: &checked.resolved,
         runtime_source: &runtime,
         overlay: &overlay,
@@ -345,7 +339,7 @@ pub fn write_checked(
             .map(|warning| format!("warning: {warning}")),
     );
     Ok(Written {
-        crate_name: checked.meta.crate_name(),
+        crate_name: espforge_emit::naming::crate_name(&checked.meta.name),
         summary: Summary::of(&checked.meta),
         notes,
         drivers: Vec::new(),
@@ -451,8 +445,8 @@ mod tests {
         let out = dir.path().join("out");
         let overrides = Overrides {
             chip: Some("esp32s3".into()),
-            runtime: Some(espforge_ir::model::Runtime::Embassy),
-            console: Some(espforge_ir::model::Console::JtagSerial),
+            runtime: Some(espforge_schema::Runtime::Embassy),
+            console: Some(espforge_schema::Console::JtagSerial),
             ..Default::default()
         };
         let written = generate_with(&source, &out, &overrides, None).unwrap();
@@ -522,20 +516,5 @@ mod tests {
             check(&source, &Overrides::default()),
             Err(ProjectError::User(message)) if message.contains("app logic")
         ));
-    }
-
-    /// A dependency source conflict is the user's error: two manifests name
-    /// one crate, and only the user can pick which source wins.
-    #[test]
-    fn a_driver_dependency_conflict_is_a_user_error() {
-        let error = anyhow::Error::new(DriverDependencyConflict(
-            "DRIVER_DEPENDENCY_CONFLICT: `foo` is named twice".to_string(),
-        ));
-        match overlay_error(error) {
-            ProjectError::User(message) => {
-                assert!(message.contains("DRIVER_DEPENDENCY_CONFLICT"), "{message}");
-            }
-            other => panic!("expected a user error, got {other:?}"),
-        }
     }
 }

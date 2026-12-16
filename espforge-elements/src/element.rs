@@ -1,7 +1,7 @@
 //! The element framework: what an element implements, and the contexts it gets.
 //!
-//! An [`Element`] owns one schema tag. It reads that tag's generated
-//! [`Attrs`](crate::generated), reports problems through [`LowerCx`], and
+//! An [`Element`] owns one schema tag. It reads that tag's attributes through
+//! [`crate::dynamic_attrs::coerce`], reports problems through [`LowerCx`], and
 //! pushes a [`Device`] the emitter walks. This crate owns the IR, not the
 //! Rust text: [`Lowered`] only names an element and answers overlay tokens.
 //! Nothing here knows the name of a single element.
@@ -17,18 +17,16 @@ use espforge_diagnostics::codes;
 use espforge_diagnostics::{DiagCode, Diagnostic};
 use espforge_schema::Schema;
 
-use espforge_ir::model::{
-    Board, BusId, ClaimedPin, Conflict, ConflictKind, Device, GpioDecl, Ident, LoweredBoard, Meta,
-    Owner, PeripheralRefusal, Pin, PinUse, ReserveDecl, Resource, ResourceGraph, Service,
+use crate::graph::{
+    BusId, ClaimedPin, Conflict, ConflictKind, Device, GpioDecl, Ident, Owner, PeripheralRefusal,
+    PinUse, ReserveDecl, Resource, ResourceGraph, Service,
 };
+use espforge_ir::model::{Board, Pin};
+use espforge_ir::options::ResolvedOptions;
+use espforge_schema::Runtime;
 
-/// The names the generated code already binds: the list lives in
-/// `espforge-ir`, because emission is its other reader.
-
-/// Which `# section` an element was lowered from.
-///
-/// Only the reserved-id check reads it: each section family has its own code,
-/// so a reader can tell a device id from a service id.
+/// The source section a node was written in. Lowering-only: the sealed board
+/// carries no source organization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Peripherals,
@@ -36,19 +34,41 @@ pub enum Section {
     Services,
 }
 
-impl Section {
-    /// The code a reserved id in this section reports.
+/// The names the generated code already binds, so an id that matches one of
+/// them produces a located diagnostic at lowering instead of a `rustc` error.
+pub const RESERVED_IDENTS: &[&str] = &[
+    "registry",
+    "peripherals",
+    "logger",
+    "delay",
+    "ctx",
+    "devices",
+    "services",
+    "spawner",
+    "ota",
+    "app",
+    "main",
+    "setup",
+    "forever",
+    "Context",
+    "CTX",
+];
+
+/// Section wording used by lowering diagnostics.
+trait SectionExt {
+    fn reserved_id_code(self) -> DiagCode;
+    fn noun(self) -> &'static str;
+}
+
+impl SectionExt for Section {
     fn reserved_id_code(self) -> DiagCode {
         match self {
-            // Peripherals have no reserved-id family of their own: `<gpio>` ids
-            // are never bound as fields, so they reuse the legacy diagnostics code.
             Section::Peripherals => codes::COMPONENT_RESERVED_ID,
             Section::Services => codes::SERVICE_RESERVED_ID,
             Section::Devices => codes::DEVICE_RESERVED_ID,
         }
     }
 
-    /// The word the diagnostic uses for this section.
     fn noun(self) -> &'static str {
         match self {
             Section::Peripherals => "peripheral",
@@ -117,7 +137,7 @@ impl Element for &'static dyn Element {
 /// Emission is not part of this trait: `espforge-emit` walks [`Device`] and
 /// [`Service`] and builds the Rust there, so this crate never holds a token
 /// stream.
-pub trait Lowered {
+pub trait OverlayLowered {
     /// The element's id.
     fn id(&self) -> &Ident;
 
@@ -126,6 +146,13 @@ pub trait Lowered {
     fn overlay_attr(&self, _attr: &str) -> Option<String> {
         None
     }
+}
+
+/// A lowered sealed board and the warnings collected while lowering it.
+#[derive(Debug, Clone)]
+pub struct Lowered {
+    pub board: Board,
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// Proof that an element pushed a diagnostic into its [`LowerCx`].
@@ -187,7 +214,8 @@ pub struct LowerCx<'s> {
     /// The chip and runtime the board is built for. A few element rules need
     /// them (a chip without a radio, a service under the blocking runtime).
     chip: String,
-    runtime: espforge_ir::model::Runtime,
+    runtime: Runtime,
+    options: ResolvedOptions,
 }
 
 /// Everything one element changed, taken immediately before its `lower` call.
@@ -240,14 +268,20 @@ impl<'s> LowerCx<'s> {
             idents: Vec::new(),
             providers: Vec::new(),
             chip: String::new(),
-            runtime: espforge_ir::model::Runtime::Blocking,
+            runtime: Runtime::Blocking,
+            options: ResolvedOptions::default(),
         }
     }
 
     /// Record the chip and runtime the board is built for.
-    pub fn set_meta(&mut self, meta: &Meta) {
-        self.chip = meta.chip.clone();
-        self.runtime = meta.runtime;
+    pub fn set_core(&mut self, core: &crate::core::CoreSettings) {
+        self.chip = core.chip.clone();
+        self.runtime = core.runtime;
+    }
+
+    /// Record the resolved options that travel with the sealed board.
+    pub fn set_options(&mut self, options: ResolvedOptions) {
+        self.options = options;
     }
 
     /// The chip the board is built for.
@@ -256,7 +290,7 @@ impl<'s> LowerCx<'s> {
     }
 
     /// The async model the board is built for.
-    pub fn runtime(&self) -> espforge_ir::model::Runtime {
+    pub fn runtime(&self) -> Runtime {
         self.runtime
     }
 
@@ -460,14 +494,14 @@ impl<'s> LowerCx<'s> {
 
     /// The mode one bus is driven in, by the same rule the finished board uses
     /// ([`Board::bus_mode`]), so a lowering check sees what emission will.
-    pub fn bus_mode(&self, bus: BusId) -> espforge_ir::model::BusMode {
+    pub fn bus_mode(&self, bus: BusId) -> crate::graph::BusMode {
         self.bus_mode_state(bus).resolve(self.runtime)
     }
 
     /// What the drivers bound to one bus say about its mode. The lowering
     /// checks read this instead of walking the device list again.
-    pub fn bus_mode_state(&self, bus: BusId) -> espforge_ir::model::BusModeState {
-        espforge_ir::model::bus_mode_state(&self.devices, bus)
+    pub fn bus_mode_state(&self, bus: BusId) -> crate::graph::BusModeState {
+        crate::graph::bus_mode_state(&self.devices, bus)
     }
 
     /// Snapshot the whole context, taken immediately before one element's
@@ -615,7 +649,7 @@ impl<'s> LowerCx<'s> {
     /// [`Self::ident`], or one diagnostic when the id names something the
     /// generated code already binds.
     ///
-    /// Three spellings are refused: a name from [`espforge_ir::RESERVED_IDENTS`], a leading
+    /// Three spellings are refused: a name from [`RESERVED_IDENTS`], a leading
     /// `__` (the prefix the generated storage statics use), and a Rust 2024
     /// keyword. The diagnostic points at the id value, not the node, so the fix
     /// is a rename of exactly that text. An id that is not an identifier at all
@@ -628,7 +662,7 @@ impl<'s> LowerCx<'s> {
     ) -> Result<Ident, Reported> {
         let id = self.ident(node);
         let name = id.rust_name();
-        let problem = if espforge_ir::RESERVED_IDENTS.contains(&name.as_str()) {
+        let problem = if RESERVED_IDENTS.contains(&name.as_str()) {
             Some(format!(
                 "`{name}` is a name the generated code binds; rename the id"
             ))
@@ -704,19 +738,118 @@ impl<'s> LowerCx<'s> {
         })
     }
 
+    /// Test-only snapshot of the internal graph before sealing.
+    #[cfg(test)]
+    pub fn snapshot(
+        &self,
+    ) -> (
+        Vec<Device>,
+        ResourceGraph,
+        Vec<Service>,
+        Vec<Diagnostic>,
+        ResolvedOptions,
+    ) {
+        (
+            self.devices.clone(),
+            self.resources.clone(),
+            self.services.clone(),
+            self.warnings.clone(),
+            self.options.clone(),
+        )
+    }
+
+    /// Resolve each bus's execution mode from the devices bound to it and
+    /// store it on the resource record before sealing.
+    pub fn resolve_bus_modes(&mut self) {
+        let runtime = self.runtime;
+        let modes: Vec<crate::graph::BusMode> = self
+            .resources
+            .buses()
+            .iter()
+            .enumerate()
+            .map(|(index, _)| crate::graph::bus_mode_of(&self.devices, runtime, BusId(index)))
+            .collect();
+        for (resource, mode) in self.resources.buses_mut().iter_mut().zip(modes) {
+            resource.mode = mode;
+        }
+    }
+
+    /// Source spans of the lowered nodes, keyed by their raw id.
+    fn node_spans(&self) -> std::collections::BTreeMap<String, Range<usize>> {
+        let mut spans = std::collections::BTreeMap::new();
+        for gpio in &self.gpios {
+            spans.insert(gpio.id.raw.clone(), gpio.span.clone());
+        }
+        for resource in self.resources.buses() {
+            spans.insert(resource.id.raw.clone(), resource.id.span.clone());
+        }
+        for device in &self.devices {
+            spans.insert(device.id().raw.clone(), device.id().span.clone());
+        }
+        for service in &self.services {
+            spans.insert(service.id().raw.clone(), service.id().span.clone());
+        }
+        spans
+    }
+
     /// Finish lowering. Every collected problem is returned together; a board
     /// is only built when there are none.
-    pub fn into_board(self, meta: Meta) -> Result<LoweredBoard, Vec<Diagnostic>> {
+    pub fn into_board(
+        mut self,
+        meta: crate::core::CoreSettings,
+    ) -> Result<Lowered, Vec<Diagnostic>> {
         if self.errors.is_empty() {
-            Ok(LoweredBoard {
-                board: Board {
-                    meta,
-                    resources: self.resources.seal(),
-                    devices: self.devices,
-                    services: self.services,
-                },
-                warnings: self.warnings,
-            })
+            let options = std::mem::take(&mut self.options);
+            let board = crate::seal::seal_board(crate::seal::SealInput {
+                meta: &meta.meta(),
+                options,
+                resources: &self.resources,
+                devices: &self.devices,
+                services: &self.services,
+                gpios: &self.gpios,
+                radios: &self.radios,
+            });
+            match board {
+                Ok(board) => {
+                    let problems = crate::validate::validate_board(&board, self.schema);
+                    if !problems.is_empty() {
+                        let spans = self.node_spans();
+                        let errors = problems
+                            .into_iter()
+                            .map(|problem| {
+                                let span = spans
+                                    .get(problem.node.as_deref().unwrap_or(""))
+                                    .cloned()
+                                    .unwrap_or(0..0);
+                                Diagnostic::error(
+                                    codes::INTERNAL,
+                                    span,
+                                    format!("espforge bug: {}", problem.message),
+                                    "this is an espforge bug; please report it with the project that triggered it",
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        return Err(errors);
+                    }
+                    Ok(Lowered {
+                        board,
+                        warnings: self.warnings,
+                    })
+                }
+                Err(cycle) => {
+                    let names = cycle
+                        .iter()
+                        .map(|id| format!("<{}>", id.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    Err(vec![Diagnostic::error(
+                        codes::INTERNAL,
+                        0..0,
+                        "board dependency cycle",
+                        format!("{names} form a provider cycle"),
+                    )])
+                }
+            }
         } else {
             Err(self.errors)
         }
@@ -769,7 +902,7 @@ pub fn conflict_diagnostic(conflict: &Conflict) -> ConflictReport {
             span: incoming.span.clone(),
         },
         ConflictKind::SelfClash => match existing.owner.kind {
-            espforge_ir::model::OwnerKind::I2c => ConflictReport {
+            crate::graph::OwnerKind::I2c => ConflictReport {
                 code: espforge_diagnostics::codes::CONFLICT_I2C_WIRING,
                 message: "i2c wiring",
                 label: format!(
@@ -778,7 +911,7 @@ pub fn conflict_diagnostic(conflict: &Conflict) -> ConflictReport {
                 ),
                 span: incoming.span.clone(),
             },
-            espforge_ir::model::OwnerKind::Spi => ConflictReport {
+            crate::graph::OwnerKind::Spi => ConflictReport {
                 code: espforge_diagnostics::codes::CONFLICT_SPI_WIRING,
                 message: "spi wiring",
                 label: format!(
@@ -787,7 +920,7 @@ pub fn conflict_diagnostic(conflict: &Conflict) -> ConflictReport {
                 ),
                 span: incoming.span.clone(),
             },
-            espforge_ir::model::OwnerKind::Uart => ConflictReport {
+            crate::graph::OwnerKind::Uart => ConflictReport {
                 code: espforge_diagnostics::codes::CONFLICT_UART_WIRING,
                 message: "uart wiring",
                 label: format!(
@@ -811,7 +944,7 @@ pub fn conflict_diagnostic(conflict: &Conflict) -> ConflictReport {
 }
 
 fn pin_conflict(conflict: &Conflict) -> ConflictReport {
-    use espforge_ir::model::OwnerKind::*;
+    use crate::graph::OwnerKind::*;
 
     let pin = conflict.pin.0;
     let existing = &conflict.existing;
@@ -893,10 +1026,12 @@ pub fn is_rust_ident(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use espforge_ir::model::{Console, Direction, OwnerKind, Runtime};
+    use crate::graph::OwnerKind;
+    use espforge_ir::model::Direction;
+    use espforge_schema::Console;
 
-    fn meta() -> Meta {
-        Meta {
+    fn core() -> crate::core::CoreSettings {
+        crate::core::CoreSettings {
             name: "rollback".into(),
             description: None,
             chip: "esp32c3".into(),
@@ -918,7 +1053,7 @@ mod tests {
     #[test]
     fn a_refused_element_leaves_nothing_behind() {
         let mut cx = LowerCx::new();
-        cx.set_meta(&meta());
+        cx.set_core(&core());
         cx.add_radio("wifi0");
         let before = cx.checkpoint();
 

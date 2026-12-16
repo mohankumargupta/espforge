@@ -2,8 +2,10 @@
 //! rewrite and the wrappers that run them against the bundled catalogue.
 
 use super::super::*;
+use crate::graph::ProtocolService;
+use crate::lower::{RawLowered, TestBoard};
 use espf::parser::parse_espf;
-use espforge_ir::model::{Board, LoweredBoard, ProtocolService, Runtime};
+use espforge_schema::Runtime;
 
 /// The catalogue in an unknown-element message, checked against the schema
 /// rather than a hand-kept string.
@@ -52,8 +54,8 @@ pub(super) const BUTTON: &str = "# espforge\n\
         \x20 <button id=\"button\" gpio=\"$gpio9\" pull_up=\"true\" />\n\
         # services\n";
 
-pub(super) fn meta() -> Meta {
-    Meta {
+pub(super) fn meta() -> crate::core::CoreSettings {
+    crate::core::CoreSettings {
         name: "blink".into(),
         description: None,
         chip: "esp32c3".into(),
@@ -64,15 +66,19 @@ pub(super) fn meta() -> Meta {
     }
 }
 
-pub(super) fn lower_src(src: &str) -> Result<Board, Vec<Diagnostic>> {
+pub(super) fn lower_src(src: &str) -> Result<TestBoard, Vec<Diagnostic>> {
     lower_src_with(src, meta())
 }
 
-pub(super) fn lower_src_lowered(src: &str, meta: Meta) -> Result<LoweredBoard, Vec<Diagnostic>> {
+pub(super) fn lower_src_lowered(
+    src: &str,
+    meta: crate::core::CoreSettings,
+) -> Result<RawLowered, Vec<Diagnostic>> {
     let parsed = parse_espf(src);
     let section = |name: &str| parsed.sections.get(name).map(Vec::as_slice).unwrap_or(&[]);
-    lower(
+    lower_raw(
         meta,
+        Default::default(),
         section("peripherals"),
         section("devices"),
         section("services"),
@@ -80,13 +86,45 @@ pub(super) fn lower_src_lowered(src: &str, meta: Meta) -> Result<LoweredBoard, V
     )
 }
 
-pub(super) fn lower_src_with(src: &str, meta: Meta) -> Result<Board, Vec<Diagnostic>> {
+pub(super) fn lower_src_with(
+    src: &str,
+    meta: crate::core::CoreSettings,
+) -> Result<TestBoard, Vec<Diagnostic>> {
     lower_src_lowered(src, meta).map(|lowered| lowered.board)
+}
+/// The public lowering entry point: resolves options and returns the sealed
+/// neutral board.
+pub(super) fn lower_sealed_with(
+    src: &str,
+    meta: crate::core::CoreSettings,
+    session: &Session,
+) -> Result<espforge_ir::Board, Vec<Diagnostic>> {
+    let parsed = parse_espf(src);
+    let section = |name: &str| parsed.sections.get(name).map(Vec::as_slice).unwrap_or(&[]);
+    let resolved = crate::resolve(
+        &meta,
+        &crate::Answers::empty(0..0),
+        &crate::DerivedInputs::default(),
+    )
+    .unwrap_or_else(|problems| panic!("options resolve: {problems:#?}"));
+    lower(
+        meta,
+        resolved,
+        section("peripherals"),
+        section("devices"),
+        section("services"),
+        session,
+    )
+    .map(|lowered| lowered.board)
+}
+
+pub(super) fn lower_sealed(src: &str) -> Result<espforge_ir::Board, Vec<Diagnostic>> {
+    lower_sealed_with(src, meta(), &Session::bundled())
 }
 
 /// The same, against a named chip: the caller's `Meta` chooses the pin
 /// table, not the `<chip>` text inside the spec.
-pub(super) fn lower_on(chip: &str, src: &str) -> Result<Board, Vec<Diagnostic>> {
+pub(super) fn lower_on(chip: &str, src: &str) -> Result<TestBoard, Vec<Diagnostic>> {
     let mut meta = meta();
     meta.chip = chip.into();
     lower_src_with(src, meta)
@@ -185,8 +223,8 @@ pub(super) const WIFI_STATION: &str = "# espforge\n\
         # services\n\
         \x20 <wifi_station id=\"home\" wifi=\"$radio\" ssid=\"Wokwi-GUEST\" auth=\"open\" />\n";
 
-pub(super) fn embassy_meta() -> Meta {
-    Meta {
+pub(super) fn embassy_meta() -> crate::core::CoreSettings {
+    crate::core::CoreSettings {
         runtime: Runtime::Embassy,
         ..meta()
     }
@@ -206,9 +244,9 @@ pub(super) fn with_service(service: &str) -> String {
 /// The text of the value `service` holds for `name`.
 pub(super) fn spelling_of(service: &ProtocolService, name: &str) -> String {
     match service.attrs.get(name).map(|value| &value.value) {
-        Some(espforge_ir::model::AttrKind::Text(text)) => text.clone(),
-        Some(espforge_ir::model::AttrKind::Number(number)) => number.to_string(),
-        Some(espforge_ir::model::AttrKind::Flag(flag)) => flag.to_string(),
+        Some(crate::graph::AttrKind::Text(text)) => text.clone(),
+        Some(crate::graph::AttrKind::Number(number)) => number.to_string(),
+        Some(crate::graph::AttrKind::Flag(flag)) => flag.to_string(),
         None => panic!("`{name}` is not recorded on <{}>", service.tag),
     }
 }
@@ -222,11 +260,6 @@ pub(super) const OLED: &str = "# espforge\n\
         # devices\n\
         \x20 <ssd1306 id=\"oled\" bus=\"$i2c0\" address=\"0x3C\" size=\"128x32\" rotation=\"180\" />\n\
         # services\n";
-
-/// A crate that takes its own address type: the map turns the element's
-/// 7-bit address into the expression its constructor wants.
-
-/// A crate that takes the bus after another argument (`sen6x` shape).
 
 /// A composite and its companion: one spec element, two devices.
 pub(super) const COMPOSED_DRIVERS: &str = r##"
@@ -290,7 +323,7 @@ pub(super) const COMPOSED: &str = "# espforge\n\
         \x20 <panel id=\"tft\" bus=\"$spi2\" cs=\"9\" dc=\"$gpio4\" touch_cs=\"$gpio5\" touch_irq=\"$gpio10\" />\n\
         # services\n";
 
-pub(super) fn lower_composed() -> Result<Board, Vec<Diagnostic>> {
+pub(super) fn lower_composed() -> Result<TestBoard, Vec<Diagnostic>> {
     let session = Session::compose(&[(
         "test/composed.kdl".to_string(),
         COMPOSED_DRIVERS.to_string(),
@@ -298,8 +331,9 @@ pub(super) fn lower_composed() -> Result<Board, Vec<Diagnostic>> {
     .expect("the fixture drivers load");
     let parsed = parse_espf(COMPOSED);
     let section = |name: &str| parsed.sections.get(name).map(Vec::as_slice).unwrap_or(&[]);
-    lower(
+    lower_raw(
         meta(),
+        Default::default(),
         section("peripherals"),
         section("devices"),
         section("services"),
@@ -458,7 +492,10 @@ pub(super) const UART_PROBE_ASYNC: &str = r##"
     "##;
 
 /// Lower one UART probe project against a probe manifest.
-pub(super) fn lower_uart_probe(manifest: &str, devices: &str) -> Result<Board, Vec<Diagnostic>> {
+pub(super) fn lower_uart_probe(
+    manifest: &str,
+    devices: &str,
+) -> Result<TestBoard, Vec<Diagnostic>> {
     let session = Session::compose(&[("uart-probe.schema.kdl".to_string(), manifest.to_string())])
         .expect("the probe schema loads");
     let src = format!(
@@ -474,8 +511,9 @@ pub(super) fn lower_uart_probe(manifest: &str, devices: &str) -> Result<Board, V
     );
     let parsed = parse_espf(&src);
     let section = |name: &str| parsed.sections.get(name).map(Vec::as_slice).unwrap_or(&[]);
-    lower(
+    lower_raw(
         meta(),
+        Default::default(),
         section("peripherals"),
         section("devices"),
         section("services"),
@@ -522,7 +560,10 @@ driver "dual_probe" {
 }
 "##;
 
-pub(super) fn lower_dual_probe(peripherals: &str, device: &str) -> Result<Board, Vec<Diagnostic>> {
+pub(super) fn lower_dual_probe(
+    peripherals: &str,
+    device: &str,
+) -> Result<TestBoard, Vec<Diagnostic>> {
     let session =
         Session::compose(&[("dual-probe.schema.kdl".to_string(), DUAL_PROBE.to_string())])
             .expect("the probe schema loads");
@@ -539,8 +580,9 @@ pub(super) fn lower_dual_probe(peripherals: &str, device: &str) -> Result<Board,
     );
     let parsed = parse_espf(&src);
     let section = |name: &str| parsed.sections.get(name).map(Vec::as_slice).unwrap_or(&[]);
-    lower(
+    lower_raw(
         meta(),
+        Default::default(),
         section("peripherals"),
         section("devices"),
         section("services"),
