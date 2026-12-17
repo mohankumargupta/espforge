@@ -20,7 +20,7 @@ But some facts are stale, one phase gives little for its cost, and it misses the
 | `parse_range` is duplicated | True: `u32` in `lib.rs`, `u8` in `peripheral.rs` |
 | `provides` checks differ between `lib.rs` and `driver.rs` | True: `driver.rs` accepts a leading digit |
 | `load_composed` clones and drains `peripherals` | True |
-| `syntax.rs` proptests cover both scanner modes | False: `syntax.rs` has one test and no proptest. The proptests are in `driver.rs`, `peripheral.rs` and `tests/properties.rs`. |
+| `syntax.rs` proptests cover both scanner modes | False: `syntax.rs` has one test, which is a proptest (`a_template_is_never_a_panic`). It has no plain unit tests. The proptests are in `syntax.rs`, `driver.rs`, `peripheral.rs` and `tests/properties.rs`. |
 
 ### File sizes today
 
@@ -53,18 +53,21 @@ Split `driver/` by the blocks it reads:
 src/driver/
 ├── mod.rs        # public model types moved from lib.rs, mod tree, re-exports (~450)
 ├── parse.rs      # parse_driver, dispatch, binding_for, pool_of (~560)
-├── dependency.rs # parse_dependency, absorb_dependency, implementation_dependency (~350)
 ├── bus.rs        # parse_bus, parse_transport, add_bus_attrs, add_union_bus_attrs (~760)
-├── blocks.rs     # parse_pin, parse_compose, parse_codegen, parse_runtime,
-│                 # parse_step, parse_steps, parse_map (~930)
-├── compile.rs    # build_recipe (~580)
+├── blocks.rs     # parse_pin, parse_compose (~280)
+├── codegen.rs    # parse_codegen, parse_runtime, parse_step, parse_steps, parse_map (~550)
+├── compile.rs    # build_recipe, absorb_dependency, implementation_dependency (~630)
 ├── template.rs   # parse_constructor, wrapped_argument, sentinels, template_text,
 │                 # substitute, validate_*, pin_template, pin_alias (~480)
 └── tests/        # the 60 existing tests, one file per area (tests stay large)
 ```
 
 Use a realistic size limit for this crate: **no source file over 950 lines, tests excluded**.
-`blocks.rs` can go lower if you move codegen parsing to its own `codegen.rs`.
+Move codegen parsing to `codegen.rs`: without it, `blocks.rs` sits at ~930 lines.
+
+`parse_dependency` leaves `driver/` in Phase 2 and moves to `deps/`, together with
+`Dependency` and `requirement.rs`. This removes the `peripheral -> driver` dependency.
+`peripheral.rs` is the only code outside `driver` that calls `parse_dependency`.
 
 ### 2.2 Drop `SchemaCtxt`
 
@@ -103,7 +106,7 @@ Check that with tests for:
 
 ### 2.4 Fix Phase 2 test locations
 
-`syntax.rs` has no proptest. Do these steps instead:
+`syntax.rs` has one test and it is a proptest. Do these steps:
 
 - Add the shared scanner options (`allow_escaped_braces`, `allow_colon`) in `syntax.rs`.
 - Extend `tests/properties.rs` with proptests for both options and for `\"` inside strings.
@@ -121,6 +124,21 @@ Replace "no file exceeds 550–650 lines" with these:
 - `cargo clippy --workspace --all-targets -- -D warnings` passes.
 - `cargo doc -p espforge-schema --no-deps` has no broken links.
 
+### 2.6 Test locations per phase
+
+Tests stay next to the code they cover. Decide the test file at the start of each phase, so no test is lost or duplicated.
+
+| Phase | Tests go to |
+| :--- | :--- |
+| 1 | No test moves. |
+| 2 | `Dependency` tests to `deps/mod.rs` (or `deps/tests.rs`); `service_recipe` tests to `service.rs`; `options` tests to `options.rs`. |
+| 3 | Scanner proptests stay in `syntax.rs`, `driver.rs` and `peripheral.rs`; new scanner proptests go in `tests/properties.rs`. |
+| 4 | The 60 driver tests move to `driver/tests/`, split by area (parse, bus, blocks/codegen, compile/template). |
+| 5 | The peripheral tests move to `peripheral/tests/`, split by area (parse, codegen, attach). |
+| 6 | The `lib.rs` tests move to `schema.rs` (elements, attrs, recipes, options) and `check.rs` (composition, bundled schema). |
+
+`schema.rs` should land at about 750–850 lines of code after Phase 6. It stays one file (under the 950-line limit). Split it into `schema/` only if it grows over the limit.
+
 ## 3. Order of work
 
 Run the pure moves first. They are easy to check and they shrink the big files before the hard split.
@@ -129,10 +147,10 @@ Run the pure moves first. They are easy to check and they shrink the big files b
 | :--- | :--- | :--- | :--- |
 | 0 | Confirm the baseline: `cargo test -p espforge-schema`, clippy | None | No |
 | 1 | `error.rs` (move `SchemaError`) and `kdl_read.rs` (shared readers) | Low | No |
-| 2 | Move `Dependency` and `requirement.rs` to `deps/`, extract `options.rs` and `service.rs` from `lib.rs` | Low | No |
+| 2 | Move `Dependency`, `requirement.rs` and `parse_dependency` to `deps/`, extract `options.rs` and `service.rs` from `lib.rs` | Low | No |
 | 3 | Unify the `{placeholder}` scanner in `syntax.rs` | Low | Yes: `first_placeholder` escaping |
 | 4 | Split `driver/` as in section 2.1 | Medium | Yes: `provides` leading digit |
-| 5 | Convert `peripheral.rs` to `peripheral/{mod,parse,attach}.rs` | Medium | No |
+| 5 | Convert `peripheral.rs` to `peripheral/{mod,parse,codegen,attach}.rs` | Medium | No |
 | 6 | Extract `schema.rs` (model + parsers) and `check.rs` (load, load_all, load_composed, extend, check_references, check_compositions, literal_fits) | Medium | No |
 | 7 | Slim `lib.rs` to a facade, final checks | Low | No |
 
@@ -166,9 +184,9 @@ The rest of `25-espforge-schema-ideas.md` (`schemars`, `syn`, `rust-analyzer` de
 | :--- | :--- | :--- |
 | 0 | none | No |
 | 1 | `error.rs`, `kdl_read.rs` | No |
-| 2 | `deps/{mod,requirement}.rs`, `options.rs`, `service.rs` | No |
+| 2 | `deps/{mod,requirement,parse}.rs`, `options.rs`, `service.rs` | No |
 | 3 | `syntax.rs`, `driver.rs`, `peripheral.rs`, `tests/properties.rs` | Yes: `\"` escaping |
-| 4 | `driver/{mod,parse,dependency,bus,blocks,compile,template}.rs`, `driver/tests/` | Yes: `"1net"` rejected |
-| 5 | `peripheral/{mod,parse,attach}.rs` | No |
+| 4 | `driver/{mod,parse,bus,blocks,codegen,compile,template}.rs`, `driver/tests/` | Yes: `"1net"` rejected |
+| 5 | `peripheral/{mod,parse,codegen,attach}.rs` | No |
 | 6 | `schema.rs`, `check.rs` | No |
 | 7 | `lib.rs` | No |

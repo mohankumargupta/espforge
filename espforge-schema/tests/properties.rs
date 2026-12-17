@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 
 use espforge_schema::chips;
+use espforge_schema::syntax::{RustExpr, TypeTemplate, uses_placeholder};
 use proptest::prelude::*;
 
 proptest! {
@@ -26,5 +27,23 @@ proptest! {
                 prop_assert!(errors.iter().all(|error| !error.is_empty()));
             }
         }
+    }
+
+    #[test]
+    fn arbitrary_template_text_never_panics(text in any::<String>()) {
+        if let Ok(template) = TypeTemplate::parse(&text) {
+            prop_assert!(template.slots.iter().all(|slot| !slot.is_empty()));
+        }
+        let _ = RustExpr::parse_template(&text);
+        let _ = uses_placeholder(&text, "slot");
+    }
+
+    #[test]
+    fn an_escaped_quote_hides_a_placeholder_in_a_string(body in any::<String>()) {
+        // A hole after an escaped quote inside a string is text, not a hole.
+        let escaped = body.replace('\\', "\\\\").replace('"', "\\\"");
+        let text = format!("\"{escaped}{{slot}}\"");
+        prop_assert!(!uses_placeholder(&text, "slot"));
+        prop_assert!(RustExpr::parse_template(&text).is_ok());
     }
 }

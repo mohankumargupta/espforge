@@ -476,8 +476,8 @@ const CLASS_LITERAL_FILES: [&str; 6] = [
     "espforge-elements/src/lower.rs",
     "espforge-elements/src/peripherals/recipe.rs",
     "espforge-elements/src/devices/recipe.rs",
-    "espforge-schema/src/driver.rs",
-    "espforge-schema/src/peripheral.rs",
+    "espforge-schema/src/driver/parse.rs",
+    "espforge-schema/src/peripheral/parse.rs",
     "espforge-emit/src/codegen/cargo.rs",
 ];
 
