@@ -17,7 +17,7 @@ members = [
 exclude = ["legacy"]
 
 [workspace.package]
-version = "0.9.6"
+version = "0.9.7"
 edition = "2024"
 license = "MIT"
 description = "a scaffolding++ tool for creating esp32 no_std esphal without the hassle"
@@ -75,18 +75,18 @@ semver = "1"
 
 # Workspace crates, so members declare them with `{ workspace = true }`
 # instead of repeating a relative path.
-espf = { path = "espf", version = "0.9.6" }
-espforge-core = { path = "espforge-core", version = "0.9.6" }
-espforge-diagnostics = { path = "espforge-diagnostics", version = "0.9.6" }
-espforge-drivers = { path = "espforge-drivers", version = "0.9.6" }
-espforge-elements = { path = "espforge-elements", version = "0.9.6" }
-espforge-emit = { path = "espforge-emit", version = "0.9.6" }
-espforge-ir = { path = "espforge-ir", version = "0.9.6" }
-espforge-pkg = { path = "espforge-pkg", version = "0.9.6" }
+espf = { path = "espf", version = "0.9.7" }
+espforge-core = { path = "espforge-core", version = "0.9.7" }
+espforge-diagnostics = { path = "espforge-diagnostics", version = "0.9.7" }
+espforge-drivers = { path = "espforge-drivers", version = "0.9.7" }
+espforge-elements = { path = "espforge-elements", version = "0.9.7" }
+espforge-emit = { path = "espforge-emit", version = "0.9.7" }
+espforge-ir = { path = "espforge-ir", version = "0.9.7" }
+espforge-pkg = { path = "espforge-pkg", version = "0.9.7" }
 # The package keeps its underscore name, so the dependency key matches it.
-espforge_examples = { path = "espforge-examples", version = "0.9.6" }
-espforge-runtime = { path = "espforge-runtime", version = "0.9.6" }
-espforge-schema = { path = "espforge-schema", version = "0.9.6" }
+espforge_examples = { path = "espforge-examples", version = "0.9.7" }
+espforge-runtime = { path = "espforge-runtime", version = "0.9.7" }
+espforge-schema = { path = "espforge-schema", version = "0.9.7" }
 
 # The profile that 'dist' will build with
 [profile.dist]

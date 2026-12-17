@@ -1476,7 +1476,7 @@ dependencies = [
 
 [[package]]
 name = "espf"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "espforge-diagnostics",
  "proptest",
@@ -1485,7 +1485,7 @@ dependencies = [
 
 [[package]]
 name = "espforge"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "clap",
  "cliclack",
@@ -1507,7 +1507,7 @@ dependencies = [
 
 [[package]]
 name = "espforge-core"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "anyhow",
  "espf",
@@ -1526,14 +1526,14 @@ dependencies = [
 
 [[package]]
 name = "espforge-diagnostics"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "annotate-snippets",
 ]
 
 [[package]]
 name = "espforge-drivers"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "embedded-graphics",
  "embedded-hal 1.0.0",
@@ -1547,7 +1547,7 @@ dependencies = [
 
 [[package]]
 name = "espforge-elements"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "espf",
  "espforge-diagnostics",
@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "espforge-emit"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "anyhow",
  "esp-metadata-generated",
@@ -1578,11 +1578,11 @@ dependencies = [
 
 [[package]]
 name = "espforge-ir"
-version = "0.9.6"
+version = "0.9.7"
 
 [[package]]
 name = "espforge-pkg"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "espforge-core",
  "espforge-schema",
@@ -1598,7 +1598,7 @@ dependencies = [
 
 [[package]]
 name = "espforge-runtime"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "critical-section",
  "edge-http",
@@ -1628,7 +1628,7 @@ dependencies = [
 
 [[package]]
 name = "espforge-schema"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "esp-metadata-generated",
  "espf",
@@ -1644,7 +1644,7 @@ dependencies = [
 
 [[package]]
 name = "espforge_examples"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "include_dir",
  "serde",
