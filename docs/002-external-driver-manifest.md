@@ -680,8 +680,8 @@ Loading a manifest checks, before any project is generated:
 - the constructor slots against the declared pins and attributes.
 
 The regression corpus is in `crates/espforge-core/src/l1/driver_parse.rs` and
-its tests plus the compatibility corpus (`cargo xtask compat`); generated code is
-checked by `crates/espforge/tests/golden_projects.rs` and
+its tests; generated code is checked by
+`crates/espforge/tests/compile_examples.rs` and
 `crates/espforge/tests/offline_generation.rs`. A new manifest needs an example
 and a regression test for every new rejection.
 

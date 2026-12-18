@@ -1,7 +1,0 @@
-case: fixtures/manifests/bh1750.kdl/validate
-exit: 0
---- stdout
-validated `<bh1750>` from '{WORK}/fixtures/manifests/bh1750.kdl' (1 dependencies); nothing written
-
---- stderr
-

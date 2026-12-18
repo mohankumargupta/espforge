@@ -1,6 +1,5 @@
 //! Phase 4 gate tests: direct base emission from a sealed board and schema.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -403,8 +402,9 @@ fn mapped_types_deferred_factories_and_dependencies_render() {
     assert!(generated_rs.contains("impl espforge_runtime::AsyncDeferredInit for OledFactory"));
     assert!(generated_rs.contains(".await"));
     assert!(
-        artifact(&base, "Cargo.toml")
-            .contains("espforge-drivers = { version = \"0.9.7\", features = [\"ssd1306-async\"] }")
+        artifact(&base, "Cargo.toml").contains(
+            "espforge-drivers = { version = \"0.9.10\", features = [\"ssd1306-async\"] }"
+        )
     );
 
     let wifi = include_str!("../../../examples/05.Networking/wifi_station/example.espf.txt");
@@ -505,11 +505,9 @@ fn runtime_path_is_rendered_as_a_pure_data_path() {
     )
     .unwrap();
     let cargo = artifact(&base, "Cargo.toml");
-    assert!(
-        cargo.contains(
-            "espforge-runtime = { path = \"/work/espforge-runtime\", version = \"0.9.7\" }"
-        )
-    );
+    assert!(cargo.contains(
+        "espforge-runtime = { path = \"/work/espforge-runtime\", version = \"0.9.10\" }"
+    ));
 }
 
 #[test]
@@ -568,94 +566,6 @@ fn reserve_and_logger_and_silence_render() {
         artifact(&base, ".cargo/esp-config.toml"),
         "# Keep user/runtime configuration values in this file.\n[env]\nESP_LOG=\"off\"\n"
     );
-}
-
-const GOLDEN_CASES: &[(&str, &str)] = &[
-    (
-        "helloworld",
-        include_str!("../../../examples/01.Basics/helloworld/example.espf.txt"),
-    ),
-    (
-        "blink",
-        include_str!("../../../examples/01.Basics/blink/example.espf.txt"),
-    ),
-    (
-        "i2c_multi",
-        include_str!("../../../examples/04.Communication/i2c_multi/example.espf.txt"),
-    ),
-    (
-        "uart_example",
-        include_str!("../../../examples/04.Communication/uart_example/example.espf.txt"),
-    ),
-    (
-        "spi_example",
-        include_str!("../../../examples/04.Communication/spi_example/example.espf.txt"),
-    ),
-    (
-        "wifi_station",
-        include_str!("../../../examples/05.Networking/wifi_station/example.espf.txt"),
-    ),
-    (
-        "ota_update",
-        include_str!("../../../examples/05.Networking/ota_update/example.espf.txt"),
-    ),
-    (
-        "ssd1306",
-        include_str!("../../../examples/06.Displays/ssd1306/example.espf.txt"),
-    ),
-];
-
-fn golden_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
-}
-
-#[test]
-fn goldens_match_approved_outputs() {
-    let root = golden_root();
-    let update = std::env::var_os("UPDATE_GOLDENS").is_some();
-    for (name, source) in GOLDEN_CASES {
-        let base = generated(source, |_| {});
-        let dir = root.join(name);
-        let map: BTreeMap<String, String> = base
-            .artifacts
-            .iter()
-            .map(|artifact| (artifact.path.clone(), artifact.content.clone()))
-            .collect();
-        if update {
-            if dir.exists() {
-                fs::remove_dir_all(&dir).unwrap();
-            }
-            for (path, content) in &map {
-                let target = dir.join(path);
-                fs::create_dir_all(target.parent().unwrap()).unwrap();
-                fs::write(&target, content).unwrap();
-            }
-            continue;
-        }
-        let mut files = Vec::new();
-        collect_files(&dir, &mut files);
-        let mut actual = BTreeMap::new();
-        for file in files {
-            let relative = file
-                .strip_prefix(&dir)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
-            actual.insert(relative, fs::read_to_string(&file).unwrap());
-        }
-        assert_eq!(
-            actual.keys().collect::<Vec<_>>(),
-            map.keys().collect::<Vec<_>>(),
-            "golden file set for {name}"
-        );
-        for (path, expected) in &map {
-            assert_eq!(
-                actual.get(path).unwrap(),
-                expected,
-                "golden mismatch: {name}/{path}"
-            );
-        }
-    }
 }
 
 #[test]

@@ -1,8 +1,7 @@
 //! Developer gates for the espforge workspace. Zero runtime dependencies.
 //!
-//! Commands: `layers`, `ci`, `compat capture`, `compat verify`.
+//! Commands: `layers`, `ci`.
 
-mod compat;
 mod layers;
 
 fn main() {
@@ -11,10 +10,9 @@ fn main() {
     let code = match command {
         "layers" => layers::run(),
         "ci" => ci(),
-        "compat" => compat::run(&args[1..]),
         "--help" | "-h" | "help" | "" => {
             println!(
-                "usage: cargo xtask <command>\n\ncommands:\n  layers   check layer imports and dependency budget\n  ci       fmt + clippy + workspace tests + layers\n  compat   capture/verify the old-vs-new compatibility corpus"
+                "usage: cargo xtask <command>\n\ncommands:\n  layers   check layer imports and dependency budget\n  ci       fmt + clippy + workspace tests + layers"
             );
             0
         }

@@ -34,6 +34,13 @@ const MANIFESTS: &[(&str, &str)] = &[
         "rotary_encoder",
         include_str!("../data/manifests/rotary_encoder.kdl"),
     ),
+    ("bh1750", include_str!("../data/manifests/bh1750.kdl")),
+    ("ds3231", include_str!("../data/manifests/ds3231.kdl")),
+    (
+        "nxp74hc595",
+        include_str!("../data/manifests/nxp74hc595.kdl"),
+    ),
+    ("sgp30", include_str!("../data/manifests/sgp30.kdl")),
 ];
 
 #[test]
@@ -92,12 +99,112 @@ fn core_schema_has_the_phase_one_vocabulary() {
     assert_eq!(wifi.requires.options, ["alloc", "unstable-hal", "embassy"]);
 }
 
+const ACCEL: &str = r##"driver "fx_accel" {
+    format_version 2
+    summary "Fixture accelerometer from a project driver package"
+    description "A two-byte identity sensor used to prove the package path end to end."
+    category "sensor"
+
+    dependency "espforge-driver-fx-accel" {
+        path "../fx-accel-driver"
+    }
+    dependency "embedded-graphics" {
+        version "0.8.1"
+    }
+
+    bus "i2c" {
+        address fixed="0x10"
+    }
+
+    codegen {
+        runtime "blocking" {
+            type "espforge_driver_fx_accel::FxAccel"
+            constructor "espforge_driver_fx_accel::FxAccel::new({bus_device}, {address})"
+        }
+    }
+
+    attr "init" kind="choice" default="boot" {
+        choices "boot" "deferred"
+        help "boot builds the sensor before setup; deferred builds it when the app calls init()."
+    }
+
+    example "minimal" #"<fx_accel id="accel" bus="$i2c0" address="0x10" />"#
+    see_also "peripherals/i2c"
+}
+"##;
+
+const FX_LINK: &str = r##"peripheral "fx_link" {
+    format_version 2
+    summary "Fixture link bus controller"
+    description "A user-supplied I2C-shaped bus that proves external peripheral packages compose, lower and emit without core changes."
+    requires_runtime ">=0.9.5, <0.10"
+    provides "fx_link"
+    kind "singleton"
+    exclusive #true
+    ids "fx" fixed="fx0"
+    peripheral fixed="I2C0"
+
+    attr "id" kind="ident" required=#true
+    attr "sda" kind="pin" required=#true
+    attr "scl" kind="pin" required=#true
+    attr "frequency" kind="freq" default="400kHz"
+
+    example "minimal" #"<fx_link id="fx0" sda="6" scl="7" />"#
+
+    dependency "espforge-fixture-fx-link" {
+        path "../fx-link-crate"
+    }
+
+    pin "sda" attr="sda" usage="bidirectional"
+    pin "scl" attr="scl" usage="bidirectional"
+    param "frequency" attr="frequency" kind="khz"
+    diagnostics invalid_id="E0504" invalid_pin="E0505" invalid_frequency="E0506" noun="fixture link"
+
+    binding {
+        style "address"
+        unique_param "address" code="E0708" noun="fixture address"
+    }
+
+    codegen {
+        runtime "blocking" {
+            constructor #"let {handle}: fx_link_crate::I2cBus = fx_link_crate::I2cBus::build_in(&{storage}, {peripheral}, {pin:sda}, {pin:scl}, fx_link_crate::I2cConfig {{ frequency: fx_link_crate::Frequency::from_khz({param:frequency}) }}).expect("fixture link configuration failed");"#
+            storage #"static {storage}: fx_link_crate::I2cBusStorage = fx_link_crate::I2cBusStorage::new();"#
+            endpoint #"espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice::new({handle}.cs_cell())"#
+            raw_type "fx_link_crate::I2cBus"
+            raw "{handle}"
+        }
+    }
+}
+"##;
+
+const FX_LINK_SENSOR: &str = r##"driver "fx_link_sensor" {
+    format_version 2
+    summary "Fixture sensor on the external fx_link bus"
+    description "Binds to the external peripheral package by its bus tag."
+    category "sensor"
+
+    dependency "espforge-fixture-fx-link" {
+        path "../fx-link-crate"
+    }
+
+    bus "fx_link" {
+        address fixed="0x20"
+    }
+
+    codegen {
+        runtime "blocking" {
+            type "fx_link_crate::FxLinkSensor"
+            constructor "fx_link_crate::FxLinkSensor::new({bus_device}, {address})"
+        }
+    }
+
+    example "minimal" #"<fx_link_sensor id="sensor" bus="$fx0" address="0x20" />"#
+}
+"##;
+
 #[test]
 fn external_fixture_packages_compose() {
-    let accel = include_str!("../data/accel.kdl");
-    let fx_link = include_str!("../data/fx_link.kdl");
-    let fx_link_sensor = include_str!("../data/fx_link_sensor.kdl");
-    let loaded = schema::load_all(&[CORE, SERVICES, PERIPHERALS, fx_link, accel, fx_link_sensor])
+    let loaded = schema::load_all(&[CORE, SERVICES, PERIPHERALS, FX_LINK, ACCEL, FX_LINK_SENSOR])
         .expect("fixture packages compose");
     assert!(loaded.element("fx_accel").is_some());
     assert!(loaded.element("fx_link").is_some());

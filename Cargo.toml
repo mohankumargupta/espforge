@@ -8,7 +8,6 @@ members = [
     "crates/espforge-drivers",
     "xtask",
 ]
-exclude = ["old"]
 
 [workspace.package]
 version = "0.9.10"

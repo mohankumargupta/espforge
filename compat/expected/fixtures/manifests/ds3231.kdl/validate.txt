@@ -1,7 +1,0 @@
-case: fixtures/manifests/ds3231.kdl/validate
-exit: 0
---- stdout
-validated `<ds3231>` from '{WORK}/fixtures/manifests/ds3231.kdl' (1 dependencies); nothing written
-
---- stderr
-

@@ -12,7 +12,7 @@ use espforge_core::l1::examples;
 fn baked_schema_matches_the_source_load() {
     let schema = catalogue::schema();
     assert_eq!(schema.elements_in("peripherals").count(), 9);
-    assert_eq!(schema.elements_in("devices").count(), 20);
+    assert_eq!(schema.elements_in("devices").count(), 24);
     assert_eq!(schema.elements_in("services").count(), 6);
     assert_eq!(schema.elements_in("espforge").count(), 7);
     assert!(schema.element("ssd1306").is_some());

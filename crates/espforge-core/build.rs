@@ -78,7 +78,7 @@ fn main() {
         .map(|e| e.path())
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("kdl"))
         .collect();
-    const ORDER: [&str; 18] = [
+    const ORDER: [&str; 22] = [
         "ssd1306",
         "pwm_led",
         "ili9341",
@@ -97,13 +97,24 @@ fn main() {
         "ws2812_rmt",
         "pulse_counter",
         "rotary_encoder",
+        "bh1750",
+        "ds3231",
+        "nxp74hc595",
+        "sgp30",
     ];
     entries.sort_by_key(|path| {
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        ORDER
-            .iter()
-            .position(|name| *name == stem)
-            .unwrap_or(ORDER.len())
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        (
+            ORDER
+                .iter()
+                .position(|name| *name == stem)
+                .unwrap_or(ORDER.len()),
+            stem,
+        )
     });
     for path in entries {
         let name = path

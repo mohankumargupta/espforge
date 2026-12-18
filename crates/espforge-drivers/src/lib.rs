@@ -43,13 +43,13 @@
 
 /// Every bundled tag, in manifest order.
 ///
-/// `sht31`, `sht4x`, `ads111x`, `bme680`, `mhz19b`, `hx711`, `dht22` and
-/// `tm1637` are manifest only: they name `embedded-sht3x`, `sht4x`,
-/// `embedded-ads111x`, `bosch-bme680`, `edrv-mhz19`, `loadcell`,
-/// `dht-embedded` and `tm1637-embedded-hal` directly, so they have no feature
-/// and no module below.
+/// `sht31`, `sht4x`, `ads111x`, `bme680`, `mhz19b`, `hx711`, `dht22`,
+/// `tm1637`, `rmt_tx`, `rmt_rx`, `bh1750`, `ds3231`, `nxp74hc595` and
+/// `sgp30` are manifest only: they name their published crates directly, so
+/// they have no feature and no module below.
 pub const TAGS: &[&str] = &[
     "ssd1306",
+    "pwm_led",
     "ili9341",
     "scd4x",
     "adxl345",
@@ -61,10 +61,15 @@ pub const TAGS: &[&str] = &[
     "hx711",
     "dht22",
     "tm1637",
+    "rmt_tx",
+    "rmt_rx",
     "ws2812_rmt",
-    "pwm_led",
     "pulse_counter",
     "rotary_encoder",
+    "bh1750",
+    "ds3231",
+    "nxp74hc595",
+    "sgp30",
 ];
 
 #[cfg(all(
