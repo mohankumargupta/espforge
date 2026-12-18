@@ -1,0 +1,7 @@
+case: cli/check-blink-human
+exit: 0
+--- stdout
+check: 'blink' is valid; `espforge build` verifies the generated project
+
+--- stderr
+

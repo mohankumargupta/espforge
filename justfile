@@ -4,7 +4,7 @@ set shell := ["bash", "-uc"]
 # Default settings
 default_out := env("ESPFORGE_OUT", "/tmp/espforge-demo")
 default_example := "01.Basics/helloworld"
-runtime_dir := justfile_directory() / "espforge-runtime"
+runtime_dir := justfile_directory() / "crates/espforge-runtime"
 
 # Default recipe: generates the default example and compiles it
 default: (demo default_example default_out)
@@ -37,13 +37,11 @@ clean out=default_out:
 # List all embedded examples available in the workspace
 list-examples:
     @echo "Available embedded examples:"
-    @find espforge-examples/src/examples -maxdepth 3 -name "example.espf.txt" 2>/dev/null \
-        | sed -E 's|espforge-examples/src/examples/(.*)/example\.espf\.txt|  - \1|' \
-        | sort
+    @cargo run -q -p espforge -- examples --list | sed 's/^/  - /'
 
 # Bump the workspace version: rewrites the root Cargo.toml (the
-# #[workspace.package] version and the ten `[workspace.dependencies]` pins) and
-# refreshes Cargo.lock. No member manifest carries a version of its own.
+# #[workspace.package] version and the workspace crate pins) and refreshes
+# Cargo.lock. No member manifest carries a version of its own.
 bump version:
     @echo "==> [bump] {{ version }}"
     @sed -E \
@@ -54,6 +52,7 @@ bump version:
     @cargo update --workspace --quiet
     @echo "==> [bump] Cargo.toml and Cargo.lock updated."
     echo "Now do cargo build, push to github, before you tag"
+
 tag version:
     #!/usr/bin/env bash
     TAG="v{{ version }}"
@@ -61,21 +60,16 @@ tag version:
     git push origin "$TAG"
 
 cratesio:
-    cargo ws publish --from-git  --no-verify --allow-dirty --publish-interval 120
+    cargo ws publish --from-git --no-verify --allow-dirty --publish-interval 120
 
-
-# Compile the ignored compile-fail harness (riscv; runs in the release gate)
-test-compile-fail:
-    @echo "==> [compile-fail] Mutating and compiling the two guard cases..."
-    cargo test -p espforge --test compile_fail -- --ignored
-
-# Fast local gate: formatting plus clippy on the whole workspace, all targets.
+# Fast local gate: formatting, workspace clippy, layer check.
 # Per-crate `clippy.toml` files carry the host-runtime and library boundaries;
 # test-only panics/prints are allowed inside `#[cfg(test)]` (see lib.rs attrs).
 check-fast:
-    @echo "==> [check-fast] fmt + workspace clippy (warnings are errors)"
+    @echo "==> [check-fast] fmt + workspace clippy (warnings are errors) + layers"
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
+    cargo xtask layers
 
 # The two cores the examples target: catches a `cfg` that only exists on riscv.
 check-target:
@@ -88,8 +82,8 @@ check-target:
 # Mutation testing (weekly, opt-in: needs `cargo install cargo-mutants`).
 mutants:
     @command -v cargo-mutants >/dev/null || { echo "==> [mutants] cargo-mutants is not installed: cargo install cargo-mutants"; exit 1; }
-    @echo "==> [mutants] espf, espforge-schema, espforge-elements, espforge-core"
-    cargo mutants -p espf -p espforge-schema -p espforge-elements -p espforge-core
+    @echo "==> [mutants] espforge-core, espforge-pkg, espforge"
+    cargo mutants -p espforge-core -p espforge-pkg -p espforge
 
 # The manual CI workflow's steps, run locally. Safe by construction: AGENTS.md
 # forbids editing .github/workflows, so this recipe is the per-change gate and
@@ -99,23 +93,11 @@ check-full: check-fast check-target
     cargo test --workspace
     cargo test -p espforge --test golden_projects -- --ignored
 
-# Every gate CI can run, in the order CI runs them. `cargo test --workspace`
-# already covers `boundaries` and the in-memory generated-project checks; the
-# dedicated invocations below are the ratchets and the generated-project build.
+# Every gate CI can run, in the order CI runs them.
 gates: check-fast check-target
     @echo "==> [gates] host suite"
     cargo test --workspace
-    cargo test -p espforge --test panic_budget
-    cargo test -p espforge --test emit_invariants
     cargo test -p espforge --test golden_projects -- --ignored
-
-# Gates CI cannot run: negative/archetype compiles plus the manual Xtensa check
-# (`.github/workflows` targets riscv32 only). Run at every phase close.
-gates-slow: gates
-    @echo "==> [gates-slow] negative and archetype compiles"
-    cargo test -p espforge --test compile_fail -- --ignored
-    cargo test -p espforge --test generated_projects_compile -- --ignored
-    @echo "then: check one esp32s3 generated project by hand (gate 9)"
 
 # Install the pre-push hook that runs `check-full`.
 install-hooks:

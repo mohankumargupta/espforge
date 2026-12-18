@@ -1,0 +1,20 @@
+case: examples/05.Networking/https_client/check-json
+exit: 0
+--- stdout
+{
+  "command": "check",
+  "diagnostics": [],
+  "ok": true,
+  "project": {
+    "chip": "esp32c3",
+    "name": "https_client",
+    "runtime": "embassy"
+  },
+  "schema": 1,
+  "warnings": [
+    "⚠️  warning: insecure TLS verification enabled [W0804]"
+  ]
+}
+
+--- stderr
+

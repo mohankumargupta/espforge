@@ -1,0 +1,29 @@
+case: negative/undefined_substitution
+exit: 1
+--- stdout
+{
+  "command": "check",
+  "diagnostics": [
+    {
+      "code": "E1202",
+      "help": null,
+      "labels": [
+        {
+          "message": "not defined in `substitutions.env` or the environment",
+          "span": {
+            "end": 57,
+            "start": 28
+          }
+        }
+      ],
+      "message": "`env:ESPFORGE_COMPAT_UNDEFINED` is not defined",
+      "severity": "error",
+      "suggestions": []
+    }
+  ],
+  "ok": false,
+  "schema": 1
+}
+
+--- stderr
+

@@ -1,0 +1,249 @@
+//! Phase 2 gate tests for the L1 schema loaders and scanners.
+
+use espforge_core::l1::schema;
+
+const CORE: &str = include_str!("../data/espf.schema.kdl");
+const SERVICES: &str = include_str!("../data/services.schema.kdl");
+const PERIPHERALS: &str = include_str!("../data/peripherals.kdl");
+
+const MANIFESTS: &[(&str, &str)] = &[
+    ("ssd1306", include_str!("../data/manifests/ssd1306.kdl")),
+    ("pwm_led", include_str!("../data/manifests/pwm_led.kdl")),
+    ("ili9341", include_str!("../data/manifests/ili9341.kdl")),
+    ("scd4x", include_str!("../data/manifests/scd4x.kdl")),
+    ("adxl345", include_str!("../data/manifests/adxl345.kdl")),
+    ("sht31", include_str!("../data/manifests/sht31.kdl")),
+    ("sht4x", include_str!("../data/manifests/sht4x.kdl")),
+    ("ads111x", include_str!("../data/manifests/ads111x.kdl")),
+    ("bme680", include_str!("../data/manifests/bme680.kdl")),
+    ("mhz19b", include_str!("../data/manifests/mhz19b.kdl")),
+    ("hx711", include_str!("../data/manifests/hx711.kdl")),
+    ("dht22", include_str!("../data/manifests/dht22.kdl")),
+    ("tm1637", include_str!("../data/manifests/tm1637.kdl")),
+    ("rmt_tx", include_str!("../data/manifests/rmt_tx.kdl")),
+    ("rmt_rx", include_str!("../data/manifests/rmt_rx.kdl")),
+    (
+        "ws2812_rmt",
+        include_str!("../data/manifests/ws2812_rmt.kdl"),
+    ),
+    (
+        "pulse_counter",
+        include_str!("../data/manifests/pulse_counter.kdl"),
+    ),
+    (
+        "rotary_encoder",
+        include_str!("../data/manifests/rotary_encoder.kdl"),
+    ),
+];
+
+#[test]
+fn bundled_schema_and_manifests_compose() {
+    let mut sources = vec![CORE, SERVICES, PERIPHERALS];
+    sources.extend(MANIFESTS.iter().map(|(_, text)| *text));
+    let loaded = schema::load_all(&sources).expect("the bundled schema and manifests compose");
+    assert_eq!(loaded.elements_in("peripherals").count(), 9);
+    assert_eq!(loaded.elements_in("devices").count(), 2 + MANIFESTS.len());
+    assert_eq!(loaded.elements_in("services").count(), 6);
+    assert!(loaded.element("ssd1306").is_some());
+    assert!(loaded.element("led").is_some());
+    let names: Vec<&str> = loaded.options.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "unstable-hal",
+            "alloc",
+            "embassy",
+            "wifi",
+            "ota",
+            "runtime",
+            "console",
+            "ota_flash_size",
+            "ota_rollback",
+            "logger",
+            "logger_level",
+            "logger_drivers",
+            "logger_network",
+            "logger_hal",
+            "probe-rs",
+            "stack-smashing-protection",
+            "wokwi",
+            "keep-zig-source",
+        ]
+    );
+}
+
+#[test]
+fn core_schema_has_the_phase_one_vocabulary() {
+    let loaded = schema::load_all(&[CORE, SERVICES, PERIPHERALS]).expect("core loads");
+    assert_eq!(loaded.elements.len(), 24);
+    assert_eq!(loaded.elements_in("peripherals").count(), 9);
+    assert_eq!(loaded.elements_in("devices").count(), 2);
+    assert_eq!(loaded.elements_in("services").count(), 6);
+    assert_eq!(loaded.elements_in("espforge").count(), 7);
+    let gpio = loaded.element("gpio").unwrap();
+    let names: Vec<&str> = gpio.attrs.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["id", "pin", "direction"]);
+    let led = loaded.element("led").unwrap();
+    assert_eq!(led.see_also, ["peripherals/gpio"]);
+    let station = loaded.element("wifi_station").unwrap();
+    assert_eq!(station.provides.as_deref(), Some("network"));
+    let wifi = loaded.get("wifi").unwrap();
+    assert!(wifi.derived);
+    assert_eq!(wifi.requires.options, ["alloc", "unstable-hal", "embassy"]);
+}
+
+#[test]
+fn external_fixture_packages_compose() {
+    let accel = include_str!("../data/accel.kdl");
+    let fx_link = include_str!("../data/fx_link.kdl");
+    let fx_link_sensor = include_str!("../data/fx_link_sensor.kdl");
+    let loaded = schema::load_all(&[CORE, SERVICES, PERIPHERALS, fx_link, accel, fx_link_sensor])
+        .expect("fixture packages compose");
+    assert!(loaded.element("fx_accel").is_some());
+    assert!(loaded.element("fx_link").is_some());
+    assert!(loaded.element("fx_link_sensor").is_some());
+    let link = loaded.element("fx_link").unwrap();
+    assert_eq!(link.section, "peripherals");
+    assert!(link.peripheral.is_some());
+}
+
+#[test]
+fn schema_negative_cases_match_the_old_messages() {
+    let src = r##"
+section "peripherals" { summary "s"; description "d" }
+element "gpio" section="peripherals" {
+    summary "A pin"
+    attr "pin" kind="pin" required=#true default="999"
+    attr "speed" kind="u32" range="0..=3" default="9"
+    attr "mode" kind="choice" default="sideways" { choices "fast" "slow" }
+    example "one" #"<gpio pin="4" />"#
+}
+"##;
+    let errors = schema::load(src).unwrap_err();
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .all(|e| e.message.contains("default is not a value of this kind"))
+    );
+    let src = format!(
+        "{}\nsection \"peripherals\" {{ summary \"s\"; description \"d\" }}\nelement \"spi\" section=\"peripherals\" {{\n summary \"SPI\"\n attr \"mode\" kind=\"u32\" range=\"3..=0\"\n example \"e\" #\"<spi />\"#\n}}\n",
+        r#"section "peripherals" { summary "s"; description "d" }"#
+    );
+    assert!(
+        schema::load(&src)
+            .unwrap_err()
+            .iter()
+            .any(|e| e.message.contains("reversed"))
+    );
+    let src = r##"
+section "devices" { summary "s"; description "d" }
+element "sensor" section="devices" {
+    summary "A sensor"
+    device_recipe { bus "i2c" }
+    example "minimal" #"<sensor id="air" />"#
+}
+"##;
+    assert!(
+        schema::load(src)
+            .unwrap_err()
+            .iter()
+            .any(|e| e.message.contains("removed v1 driver format"))
+    );
+}
+
+#[test]
+fn driver_negative_cases_match_the_old_messages() {
+    let base = r##"
+driver "demo" {
+    format_version 2
+    summary "Demo"
+    category "sensor"
+    dependency "embedded-graphics" { version "0.8.1" }
+    bus "i2c" { address default="0x10" allowed="0x08..=0x77" }
+    codegen {
+        feature "demo"
+        runtime "blocking" {
+            type "demo::Demo"
+            constructor "demo::Demo::new({bus_device}, {address})"
+            endpoint "demo::Endpoint"
+        }
+    }
+    attr "init" kind="choice" default="boot" { choices "boot" "deferred" }
+    example "minimal" #"<demo id="d" bus="$i2c0" />"#
+}
+"##;
+    let load = |driver: &str| {
+        schema::load_all(&[CORE, SERVICES, PERIPHERALS, driver]).expect_err("must fail")
+    };
+    let errors = load(&base.replace(
+        "constructor \"demo::Demo::new({bus_device}, {address})\"",
+        "constructor \"demo::Demo::new({bus_device}, {address}, 2 +)\"",
+    ));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message == "the constructor is not a Rust expression"),
+        "{errors:?}"
+    );
+    let errors = load(&base.replace(
+        "constructor \"demo::Demo::new({bus_device}, {address})\"",
+        "constructor \"demo::Demo::new({bus_device}, wrap({init}))\"",
+    ));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message == "`{init}` must be an argument of its own"),
+        "{errors:?}"
+    );
+    let errors = load(&base.replace(
+        "feature \"demo\"",
+        "feature \"demo\"\n        fallible #false",
+    ));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("`fallible #false` needs a crate"))
+    );
+    let errors = load(&base.replace(
+        "constructor \"demo::Demo::new({bus_device}, {address})\"",
+        "constructor \"demo::Demo::new({bus_device}, {address})\"\n            constructor \"demo::Demo::new({bus_device})\"",
+    ));
+    // Duplicate constructor is accepted only once; the second one is refused.
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message == "`constructor` given twice"),
+        "{errors:?}"
+    );
+    let errors = load(&base.replace(
+        "endpoint \"demo::Endpoint\"",
+        "endpoint \"demo::Endpoint<{x}>\"",
+    ));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message == "`endpoint` takes no `{placeholder}`")
+    );
+}
+
+#[test]
+fn template_hostile_inputs_never_panic() {
+    use espforge_core::l1::template::{HoleStyle, hole_names, pieces, substitute_with};
+    for text in [
+        "",
+        "{",
+        "}",
+        "{{",
+        "}}",
+        "\"unterminated {x}",
+        "{\u{1F600}}",
+        "a {pin:sda} b",
+    ] {
+        for style in [HoleStyle::DRIVER, HoleStyle::PERIPHERAL] {
+            let _ = pieces(text, style);
+            let _ = hole_names(text, style);
+            let _ = substitute_with(text, style);
+        }
+    }
+}

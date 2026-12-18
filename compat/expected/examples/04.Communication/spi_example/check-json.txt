@@ -1,0 +1,21 @@
+case: examples/04.Communication/spi_example/check-json
+exit: 0
+--- stdout
+{
+  "command": "check",
+  "diagnostics": [],
+  "ok": true,
+  "project": {
+    "chip": "esp32c3",
+    "name": "spi_example",
+    "runtime": "blocking"
+  },
+  "schema": 1,
+  "warnings": [
+    "⚠️  warning: GPIO8 is a strapping pin on esp32c3 [W0520]",
+    "⚠️  warning: GPIO9 is a strapping pin on esp32c3 [W0520]"
+  ]
+}
+
+--- stderr
+

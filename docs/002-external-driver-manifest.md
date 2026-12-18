@@ -2,8 +2,8 @@
 
 A driver manifest describes one `<tag />`: the arguments a user may write, the
 bus it binds to, and the Rust type and constructor `espforge` emits into
-`src/generated.rs`. Bundled manifests live in `espforge-drivers/manifests/`; a
-project may also supply its own. Every manifest is `format_version 2`: an
+`src/generated.rs`. Bundled manifests live in `crates/espforge-core/data/manifests/`
+and are baked into the compiler at build time; a project may also supply its own. Every manifest is `format_version 2`: an
 `element` file that still carries `device_recipe`, `crate` or `expose` is
 rejected with a "removed v1 driver format" error naming that node, and §1 is
 the shape to write instead.
@@ -447,7 +447,7 @@ Entries are expressions; `type` is refused, because an address fills a value. Th
 
 ### 5.4 `{placeholders}` vs fixed values
 
-Inside `constructor "..."`, `espforge` replaces `{holes}` from a closed set checked at load time with `syn`:
+Inside `constructor "..."`, `espforge` replaces `{holes}` from a closed set checked by the template scanner at load time:
 
 * `{bus_device}` (or `{spi_device}`): the bus endpoint. It is an argument of its own wherever the manifest writes it (`Sen6x::new(&mut timer, i2c)` puts it second), or sits inside a wrapper call (`Type::new(Wrapper::new({bus_device}), ..)`). It must appear exactly once. A busless driver refuses it.
 * `{address}`: the I²C 7-bit address as a number (`68` for `0x44`), or the expression a `map "address"` entry names. It may stand as its own argument, inside the bus wrapper, or inside an argument of its own (`hdc302x::I2cAddr::try_from({address}).unwrap()`). It is refused when the bus declares no address, and on a non-I²C bus.
@@ -475,7 +475,7 @@ This flag belongs to `codegen`, so it applies to both runtimes:
 
 ### 5.7 Why is `codegen` checked so strictly?
 
-Because a KDL manifest is generating Rust code! `espforge-schema/src/driver.rs` parses `type`, `constructor`, `endpoint`, and every `map` entry through `syn` when loading the `.kdl` file—so if you make a typo in a Rust type or write an unknown `{placeholder}`, `espforge` catches it immediately when reading the manifest rather than spitting out broken Rust in `src/generated.rs`.
+Because a KDL manifest is generating Rust code! `crates/espforge-core/src/l1/driver_parse.rs` and `crates/espforge-core/src/l1/template.rs` scan `type`, `constructor`, `endpoint`, every `map` entry and every `{placeholder}` when loading the `.kdl` file—so an unknown hole, malformed call or typo in the template is caught immediately when reading the manifest. `rustc` remains the final check of generated Rust.
 
 The same pass refuses a constructor that is not a call, a path with generic
 arguments, a hole that appears twice, a `{bus_device}` that is not first, and
@@ -671,7 +671,7 @@ Loading a manifest checks, before any project is generated:
 - `format_version 2`, a summary, at least one example, and a `bus` (or two
   transports) with `codegen`;
 - every node and property name, and every duplicate;
-- every `type`, `constructor` and `endpoint` through `syn`, every `map` entry,
+- every `type`, `constructor` and `endpoint` through the template scanner, every `map` entry,
   and every `{placeholder}` against the closed set;
 - the constructor's shape: a plain call, the bus exactly once on a bus device,
   no repeated hole, `{address}` only where the bus has one, `{cs_pin}` only on
@@ -679,11 +679,11 @@ Loading a manifest checks, before any project is generated:
 - the composed parts (§8) and the dependency sources;
 - the constructor slots against the declared pins and attributes.
 
-The regression corpus is `espforge-elements/tests/manifests.rs`; generated
-code is checked by `espforge/tests/golden_projects.rs`,
-`generated_projects_compile.rs`, `compile_fail.rs` and
-`offline_generation.rs`. A new manifest needs an example and, for every new
-rejection, a `compile_fail` case.
+The regression corpus is in `crates/espforge-core/src/l1/driver_parse.rs` and
+its tests plus the compatibility corpus (`cargo xtask compat`); generated code is
+checked by `crates/espforge/tests/golden_projects.rs` and
+`crates/espforge/tests/offline_generation.rs`. A new manifest needs an example
+and a regression test for every new rejection.
 
 ---
 

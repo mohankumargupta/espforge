@@ -1,0 +1,18 @@
+case: examples/04.Communication/i2c_multi/check-json
+exit: 0
+--- stdout
+{
+  "command": "check",
+  "diagnostics": [],
+  "ok": true,
+  "project": {
+    "chip": "esp32c3",
+    "name": "i2c_multi",
+    "runtime": "blocking"
+  },
+  "schema": 1,
+  "warnings": []
+}
+
+--- stderr
+

@@ -1,0 +1,18 @@
+case: examples/01.Basics/blink_async/check-json
+exit: 0
+--- stdout
+{
+  "command": "check",
+  "diagnostics": [],
+  "ok": true,
+  "project": {
+    "chip": "esp32c3",
+    "name": "blink_async",
+    "runtime": "embassy"
+  },
+  "schema": 1,
+  "warnings": []
+}
+
+--- stderr
+

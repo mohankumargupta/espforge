@@ -173,7 +173,7 @@ carries its own `address` (I²C) or `cs` (SPI):
 ```
 
 The available device tags and their attributes come from driver manifests in
-`espforge-drivers/manifests/`, plus any `drivers/*.kdl` beside your spec. Every
+crates/espforge-core/data/manifests/ and compiled into `espforge`, plus any `drivers/*.kdl` beside your spec. Every
 manifest carries examples, and `espforge driver list` shows the drivers a
 project has recorded. Writing a manifest is covered in
 [002-external-driver-manifest.md](002-external-driver-manifest.md).
@@ -437,7 +437,7 @@ envelope is `{ "schema": 1, "command": …, "ok": … }` plus:
 
 A failing run carries `"ok": false` and either `diagnostics` (located) or
 `error` (one line). The shape is versioned and pinned by
-[`espforge/tests/fixtures/json/schema-1.json`](../espforge/tests/fixtures/json/schema-1.json).
+[`crates/espforge/tests/fixtures/json/schema-1.json`](../crates/espforge/tests/fixtures/json/schema-1.json).
 
 Everything generated is ordinary Cargo:
 

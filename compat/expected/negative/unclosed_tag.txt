@@ -1,0 +1,29 @@
+case: negative/unclosed_tag
+exit: 1
+--- stdout
+{
+  "command": "check",
+  "diagnostics": [
+    {
+      "code": "E0101",
+      "help": null,
+      "labels": [
+        {
+          "message": "expected a self-closing tag like <tag attr=\"v\" /> that fills a whole line (trailing `// comment` is allowed)",
+          "span": {
+            "end": 13,
+            "start": 13
+          }
+        }
+      ],
+      "message": "malformed node line",
+      "severity": "error",
+      "suggestions": []
+    }
+  ],
+  "ok": false,
+  "schema": 1
+}
+
+--- stderr
+

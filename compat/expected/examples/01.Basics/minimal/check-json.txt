@@ -1,0 +1,18 @@
+case: examples/01.Basics/minimal/check-json
+exit: 0
+--- stdout
+{
+  "command": "check",
+  "diagnostics": [],
+  "ok": true,
+  "project": {
+    "chip": "esp32c3",
+    "name": "minimal",
+    "runtime": "blocking"
+  },
+  "schema": 1,
+  "warnings": []
+}
+
+--- stderr
+

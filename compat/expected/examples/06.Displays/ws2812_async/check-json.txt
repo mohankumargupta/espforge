@@ -1,0 +1,18 @@
+case: examples/06.Displays/ws2812_async/check-json
+exit: 0
+--- stdout
+{
+  "command": "check",
+  "diagnostics": [],
+  "ok": true,
+  "project": {
+    "chip": "esp32s3",
+    "name": "ws2812_async",
+    "runtime": "embassy"
+  },
+  "schema": 1,
+  "warnings": []
+}
+
+--- stderr
+

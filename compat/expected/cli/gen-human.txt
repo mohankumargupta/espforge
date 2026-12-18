@@ -1,0 +1,8 @@
+case: cli/gen-human
+exit: 0
+--- stdout
+gen: wrote 'hello_world' to {WORK}/out
+  next: espforge build
+
+--- stderr
+

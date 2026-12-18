@@ -1,0 +1,7 @@
+case: cli/version
+exit: 0
+--- stdout
+espforge 0.9.7
+
+--- stderr
+

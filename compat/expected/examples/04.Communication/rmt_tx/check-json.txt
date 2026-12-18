@@ -1,0 +1,18 @@
+case: examples/04.Communication/rmt_tx/check-json
+exit: 0
+--- stdout
+{
+  "command": "check",
+  "diagnostics": [],
+  "ok": true,
+  "project": {
+    "chip": "esp32c3",
+    "name": "rmt_tx",
+    "runtime": "blocking"
+  },
+  "schema": 1,
+  "warnings": []
+}
+
+--- stderr
+

@@ -1,0 +1,29 @@
+case: negative/missing_section
+exit: 1
+--- stdout
+{
+  "command": "check",
+  "diagnostics": [
+    {
+      "code": "E0104",
+      "help": null,
+      "labels": [
+        {
+          "message": "every ESPF file needs a `# services` section (it may be empty)",
+          "span": {
+            "end": 104,
+            "start": 104
+          }
+        }
+      ],
+      "message": "missing section `# services`",
+      "severity": "error",
+      "suggestions": []
+    }
+  ],
+  "ok": false,
+  "schema": 1
+}
+
+--- stderr
+

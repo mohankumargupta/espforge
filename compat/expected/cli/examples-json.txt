@@ -1,0 +1,217 @@
+case: cli/examples-json
+exit: 0
+--- stdout
+{
+  "command": "examples",
+  "examples": [
+    {
+      "category": "01.Basics",
+      "key": "01.Basics/blink",
+      "name": "blink",
+      "title": "BLINK EXAMPLE"
+    },
+    {
+      "category": "01.Basics",
+      "key": "01.Basics/blink_async",
+      "name": "blink_async",
+      "title": "ASYNC BLINK EXAMPLE"
+    },
+    {
+      "category": "01.Basics",
+      "key": "01.Basics/helloworld",
+      "name": "helloworld",
+      "title": "HELLO WORLD EXAMPLE"
+    },
+    {
+      "category": "01.Basics",
+      "key": "01.Basics/minimal",
+      "name": "minimal",
+      "title": "MINIMAL EXAMPLE"
+    },
+    {
+      "category": "02.Digital",
+      "key": "02.Digital/button",
+      "name": "button",
+      "title": "BUTTON EXAMPLE"
+    },
+    {
+      "category": "02.Digital",
+      "key": "02.Digital/button_async",
+      "name": "button_async",
+      "title": "ASYNC BUTTON EXAMPLE"
+    },
+    {
+      "category": "02.Digital",
+      "key": "02.Digital/pcnt_encoder",
+      "name": "pcnt_encoder",
+      "title": "# espforge"
+    },
+    {
+      "category": "02.Digital",
+      "key": "02.Digital/pcnt_encoder_async",
+      "name": "pcnt_encoder_async",
+      "title": "# espforge"
+    },
+    {
+      "category": "03.Analog",
+      "key": "03.Analog/pwm_fade",
+      "name": "pwm_fade",
+      "title": "# espforge"
+    },
+    {
+      "category": "04.Communication",
+      "key": "04.Communication/i2c_example",
+      "name": "i2c_example",
+      "title": "I2C EXAMPLE"
+    },
+    {
+      "category": "04.Communication",
+      "key": "04.Communication/i2c_example_async",
+      "name": "i2c_example_async",
+      "title": "I2C EXAMPLE (ASYNC)"
+    },
+    {
+      "category": "04.Communication",
+      "key": "04.Communication/i2c_multi",
+      "name": "i2c_multi",
+      "title": "I2C MULTI EXAMPLE"
+    },
+    {
+      "category": "04.Communication",
+      "key": "04.Communication/i2c_scanner",
+      "name": "i2c_scanner",
+      "title": "I2C SCANNER"
+    },
+    {
+      "category": "04.Communication",
+      "key": "04.Communication/rmt_tx",
+      "name": "rmt_tx",
+      "title": "RMT TX EXAMPLE"
+    },
+    {
+      "category": "04.Communication",
+      "key": "04.Communication/rmt_tx_async",
+      "name": "rmt_tx_async",
+      "title": "RMT TX EXAMPLE (ASYNC)"
+    },
+    {
+      "category": "04.Communication",
+      "key": "04.Communication/spi_async",
+      "name": "spi_async",
+      "title": "SPI ASYNC EXAMPLE"
+    },
+    {
+      "category": "04.Communication",
+      "key": "04.Communication/spi_example",
+      "name": "spi_example",
+      "title": "SPI EXAMPLE"
+    },
+    {
+      "category": "04.Communication",
+      "key": "04.Communication/spi_example_async",
+      "name": "spi_example_async",
+      "title": "SPI EXAMPLE (ASYNC)"
+    },
+    {
+      "category": "04.Communication",
+      "key": "04.Communication/spi_multi",
+      "name": "spi_multi",
+      "title": "SPI MULTI EXAMPLE"
+    },
+    {
+      "category": "04.Communication",
+      "key": "04.Communication/uart_example",
+      "name": "uart_example",
+      "title": "UART EXAMPLE"
+    },
+    {
+      "category": "04.Communication",
+      "key": "04.Communication/uart_example_async",
+      "name": "uart_example_async",
+      "title": "UART EXAMPLE (ASYNC)"
+    },
+    {
+      "category": "05.Networking",
+      "key": "05.Networking/http_client",
+      "name": "http_client",
+      "title": "HTTP CLIENT EXAMPLE"
+    },
+    {
+      "category": "05.Networking",
+      "key": "05.Networking/https_client",
+      "name": "https_client",
+      "title": "HTTPS CLIENT EXAMPLE"
+    },
+    {
+      "category": "05.Networking",
+      "key": "05.Networking/ntp",
+      "name": "ntp",
+      "title": "NTP CLIENT EXAMPLE"
+    },
+    {
+      "category": "05.Networking",
+      "key": "05.Networking/ota_update",
+      "name": "ota_update",
+      "title": "OTA UPDATE EXAMPLE"
+    },
+    {
+      "category": "05.Networking",
+      "key": "05.Networking/wifi_station",
+      "name": "wifi_station",
+      "title": "WIFI STATION EXAMPLE"
+    },
+    {
+      "category": "05.Networking",
+      "key": "05.Networking/ws_client",
+      "name": "ws_client",
+      "title": "WEBSOCKET CLIENT EXAMPLE"
+    },
+    {
+      "category": "05.Networking",
+      "key": "05.Networking/wss_client",
+      "name": "wss_client",
+      "title": "SECURE WEBSOCKET CLIENT EXAMPLE"
+    },
+    {
+      "category": "06.Displays",
+      "key": "06.Displays/ili9341",
+      "name": "ili9341",
+      "title": "ILI9341 TFT EXAMPLE"
+    },
+    {
+      "category": "06.Displays",
+      "key": "06.Displays/ssd1306",
+      "name": "ssd1306",
+      "title": "SSD1306 OLED EXAMPLE"
+    },
+    {
+      "category": "06.Displays",
+      "key": "06.Displays/ssd1306_async",
+      "name": "ssd1306_async",
+      "title": "SSD1306 ASYNC EXAMPLE"
+    },
+    {
+      "category": "06.Displays",
+      "key": "06.Displays/ssd1306_wifi",
+      "name": "ssd1306_wifi",
+      "title": "SSD1306 + WIFI EXAMPLE"
+    },
+    {
+      "category": "06.Displays",
+      "key": "06.Displays/ws2812",
+      "name": "ws2812",
+      "title": "WS2812 RGB STRIP EXAMPLE"
+    },
+    {
+      "category": "06.Displays",
+      "key": "06.Displays/ws2812_async",
+      "name": "ws2812_async",
+      "title": "WS2812 ASYNC RGB STRIP EXAMPLE"
+    }
+  ],
+  "ok": true,
+  "schema": 1
+}
+
+--- stderr
+

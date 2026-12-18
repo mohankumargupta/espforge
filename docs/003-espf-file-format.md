@@ -4,12 +4,14 @@ An `.espf` file is a small, line-oriented document that lists the hardware a
 project uses and the software services it runs. It is *not* XML or YAML: it is
 Markdown-style `#` section headers plus XML-style self-closing tags.
 
-The syntax is implemented in [`espf/src/parser.rs`](../espf/src/parser.rs) and
-[`espf/src/value.rs`](../espf/src/value.rs). Which tags and attributes are legal
-in each section is decided by the schema in
-[`espforge-schema/src/espf.schema.kdl`](../espforge-schema/src/espf.schema.kdl),
-so this document describes the *shape* of the language, not the catalogue of
-elements.
+The syntax is implemented in
+[`crates/espforge-core/src/l1/espf/parse.rs`](../crates/espforge-core/src/l1/espf/parse.rs)
+and
+[`crates/espforge-core/src/l1/espf/subst.rs`](../crates/espforge-core/src/l1/espf/subst.rs).
+Which tags and attributes are legal in each section is decided by the schema in
+[`crates/espforge-core/data/espf.schema.kdl`](../crates/espforge-core/data/espf.schema.kdl),
+which is baked into the compiler at build time, so this document describes the
+*shape* of the language, not the catalogue of elements.
 
 ## A complete file
 

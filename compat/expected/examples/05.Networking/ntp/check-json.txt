@@ -1,0 +1,18 @@
+case: examples/05.Networking/ntp/check-json
+exit: 0
+--- stdout
+{
+  "command": "check",
+  "diagnostics": [],
+  "ok": true,
+  "project": {
+    "chip": "esp32c3",
+    "name": "ntp",
+    "runtime": "embassy"
+  },
+  "schema": 1,
+  "warnings": []
+}
+
+--- stderr
+

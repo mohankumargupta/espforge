@@ -1,0 +1,12 @@
+case: negative/v1_manifest
+exit: 1
+--- stdout
+{
+  "command": "check",
+  "error": "the project's driver manifests do not load:\n  0: unknown top-level node `format_version`\n  17: driver `old` has no `format_version`\n  17: driver `old` has no summary\n  17: driver `old` has no example\n  17: driver `old` has no `codegen`",
+  "ok": false,
+  "schema": 1
+}
+
+--- stderr
+

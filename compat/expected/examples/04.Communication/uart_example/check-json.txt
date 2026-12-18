@@ -1,0 +1,18 @@
+case: examples/04.Communication/uart_example/check-json
+exit: 0
+--- stdout
+{
+  "command": "check",
+  "diagnostics": [],
+  "ok": true,
+  "project": {
+    "chip": "esp32c3",
+    "name": "uart_example",
+    "runtime": "blocking"
+  },
+  "schema": 1,
+  "warnings": []
+}
+
+--- stderr
+

@@ -1,0 +1,18 @@
+case: examples/06.Displays/ssd1306_async/check-json
+exit: 0
+--- stdout
+{
+  "command": "check",
+  "diagnostics": [],
+  "ok": true,
+  "project": {
+    "chip": "esp32c3",
+    "name": "ssd1306_async",
+    "runtime": "embassy"
+  },
+  "schema": 1,
+  "warnings": []
+}
+
+--- stderr
+

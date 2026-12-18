@@ -1,0 +1,7 @@
+case: fixtures/manifests/sgp30.kdl/validate
+exit: 0
+--- stdout
+validated `<sgp30>` from '{WORK}/fixtures/manifests/sgp30.kdl' (1 dependencies); nothing written
+
+--- stderr
+

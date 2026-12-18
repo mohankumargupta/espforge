@@ -1,0 +1,7 @@
+case: fixtures/drivers/accel.kdl/validate
+exit: 0
+--- stdout
+validated `<fx_accel>` from '{WORK}/fixtures/drivers/accel.kdl' (2 dependencies); nothing written
+
+--- stderr
+

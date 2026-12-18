@@ -1,0 +1,71 @@
+case: examples/04.Communication/i2c_multi/gen-json
+exit: 0
+--- stdout
+{
+  "command": "gen",
+  "files": [
+    {
+      "path": ".cargo/config.toml",
+      "sha256": "<SHA256>"
+    },
+    {
+      "path": ".cargo/esp-config.toml",
+      "sha256": "<SHA256>"
+    },
+    {
+      "path": "Cargo.toml",
+      "sha256": "<SHA256>"
+    },
+    {
+      "path": "build.rs",
+      "sha256": "<SHA256>"
+    },
+    {
+      "path": "diagram.json",
+      "sha256": "<SHA256>"
+    },
+    {
+      "path": "rust-toolchain.toml",
+      "sha256": "<SHA256>"
+    },
+    {
+      "path": "src/bin/main.rs",
+      "sha256": "<SHA256>"
+    },
+    {
+      "path": "src/generated.rs",
+      "sha256": "<SHA256>"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "<SHA256>"
+    },
+    {
+      "path": "wokwi.toml",
+      "sha256": "<SHA256>"
+    },
+    {
+      "path": "README.txt",
+      "sha256": "<SHA256>"
+    },
+    {
+      "path": "src/app.rs",
+      "sha256": "<SHA256>"
+    },
+    {
+      "path": ".espforge/source.espf.txt",
+      "sha256": "<SHA256>"
+    }
+  ],
+  "ok": true,
+  "project": {
+    "chip": "esp32c3",
+    "name": "i2c_multi",
+    "runtime": "blocking"
+  },
+  "schema": 1,
+  "warnings": []
+}
+
+--- stderr
+

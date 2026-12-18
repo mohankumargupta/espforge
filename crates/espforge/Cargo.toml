@@ -1,0 +1,23 @@
+[package]
+name = "espforge"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+repository.workspace = true
+documentation.workspace = true
+
+[dependencies]
+clap = { workspace = true }
+cliclack = { workspace = true }
+espforge-core = { workspace = true }
+espforge-pkg = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

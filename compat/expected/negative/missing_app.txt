@@ -1,0 +1,12 @@
+case: negative/missing_app
+exit: 1
+--- stdout
+{
+  "command": "check",
+  "error": "missing {WORK}/project/src/app.rs (or {WORK}/project/app/rust/app.rs): your app logic (setup/forever)",
+  "ok": false,
+  "schema": 1
+}
+
+--- stderr
+

@@ -1,0 +1,40 @@
+case: cli/examples-list
+exit: 0
+--- stdout
+blink
+blink_async
+helloworld
+minimal
+button
+button_async
+pcnt_encoder
+pcnt_encoder_async
+pwm_fade
+i2c_example
+i2c_example_async
+i2c_multi
+i2c_scanner
+rmt_tx
+rmt_tx_async
+spi_async
+spi_example
+spi_example_async
+spi_multi
+uart_example
+uart_example_async
+http_client
+https_client
+ntp
+ota_update
+wifi_station
+ws_client
+wss_client
+ili9341
+ssd1306
+ssd1306_async
+ssd1306_wifi
+ws2812
+ws2812_async
+
+--- stderr
+

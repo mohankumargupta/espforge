@@ -1,0 +1,20 @@
+case: examples/06.Displays/ws2812/check-json
+exit: 0
+--- stdout
+{
+  "command": "check",
+  "diagnostics": [],
+  "ok": true,
+  "project": {
+    "chip": "esp32c3",
+    "name": "ws2812",
+    "runtime": "blocking"
+  },
+  "schema": 1,
+  "warnings": [
+    "⚠️  warning: GPIO8 is a strapping pin on esp32c3 [W0520]"
+  ]
+}
+
+--- stderr
+

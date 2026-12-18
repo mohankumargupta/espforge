@@ -1,0 +1,77 @@
+[package]
+name = "espforge-drivers"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+repository.workspace = true
+documentation.workspace = true
+
+[dependencies]
+espforge-runtime = { workspace = true }
+embedded-hal = "1.0"
+embedded-graphics = { version = "0.8", optional = true }
+ssd1306 = { version = "0.9", default-features = false, features = ["graphics"], optional = true }
+# ssd1306 0.9's async impls are expanded by maybe-async-cfg; 0.2.5 rewrites
+# them wrongly and the crate does not compile, so the async feature pins the
+# last good release.
+maybe-async-cfg = { version = "=0.2.4", optional = true }
+embedded-hal-async = { version = "1.0", optional = true }
+sky-ili9341 = { version = "0.1.1", default-features = false, features = ["graphics"], optional = true }
+
+[features]
+default = []
+
+# The I2C SSD1306 OLED display driver. `ssd1306` is the blocking
+# `Ssd1306Display`; `ssd1306-async` adds `AsyncSsd1306Display` and brings the
+# runtime's embassy feature with it, so a blocking project never compiles the
+# async bus it does not use.
+ssd1306 = ["dep:ssd1306", "dep:embedded-graphics"]
+ssd1306-async = [
+    "ssd1306",
+    "ssd1306/async",
+    "dep:maybe-async-cfg",
+    "espforge-runtime/embassy",
+]
+
+# The SPI ILI9341 color TFT driver (`Ili9341Display`). Blocking only, for the
+# same reason.
+ili9341 = ["dep:sky-ili9341", "dep:embedded-graphics"]
+
+# The I2C SCD4x CO2/temperature/humidity sensor driver (`Scd4x`). Blocking
+# only: its commands are plain bus transactions.
+scd4x = []
+
+# The SPI ADXL345 accelerometer driver (`Adxl345`). `adxl345-async` adds the
+# embassy endpoint type (`AsyncAdxl345`) and the runtime's async bus.
+adxl345 = []
+adxl345-async = ["adxl345", "dep:embedded-hal-async", "espforge-runtime/embassy"]
+
+# The PWM output on an LEDC channel (`PwmChannel`). The type itself lives in
+# `espforge-runtime` beside the timer storage; this feature re-exports it so a
+# `pwm_led` manifest names the driver crate like every other bundled driver.
+pwm-led = []
+
+# The hardware pulse counter and quadrature encoder (`pulse_counter`,
+# `rotary_encoder`). Both types live in `espforge-runtime` beside the unit
+# enum; this feature re-exports them and brings the runtime's `pcnt` module.
+pcnt = ["espforge-runtime/pcnt"]
+
+# The WS2812 / NeoPixel strip driver. `ws2812-rmt` is the blocking wrapper and
+# brings the runtime's RMT endpoints with it; `ws2812-rmt-async` adds the async
+# wrapper and the runtime's embassy feature.
+ws2812-rmt = ["espforge-runtime/rmt"]
+ws2812-rmt-async = ["ws2812-rmt", "espforge-runtime/embassy"]
+
+# Drivers only build for esp targets, so keep esp-hal invisible to host builds.
+[target.'cfg(any(target_arch = "riscv32", target_arch = "xtensa"))'.dependencies]
+esp-hal = { version = "1", features = ["unstable"] }
+
+# Host simulation tests drive the async driver code with mock SPI devices.
+[target.'cfg(not(any(target_arch = "riscv32", target_arch = "xtensa")))'.dependencies]
+embedded-hal-async = "1.0"
+
+[lints]
+workspace = true

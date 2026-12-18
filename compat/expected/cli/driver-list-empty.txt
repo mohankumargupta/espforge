@@ -1,0 +1,7 @@
+case: cli/driver-list-empty
+exit: 0
+--- stdout
+no drivers recorded in ./.espforge/drivers.lock
+
+--- stderr
+

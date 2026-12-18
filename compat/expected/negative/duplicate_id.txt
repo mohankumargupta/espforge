@@ -1,0 +1,29 @@
+case: negative/duplicate_id
+exit: 1
+--- stdout
+{
+  "command": "check",
+  "diagnostics": [
+    {
+      "code": "E0317",
+      "help": null,
+      "labels": [
+        {
+          "message": "<led id=\"a\">: `a` is already the id of <led id=\"a\">",
+          "span": {
+            "end": 152,
+            "start": 151
+          }
+        }
+      ],
+      "message": "duplicate device id",
+      "severity": "error",
+      "suggestions": []
+    }
+  ],
+  "ok": false,
+  "schema": 1
+}
+
+--- stderr
+

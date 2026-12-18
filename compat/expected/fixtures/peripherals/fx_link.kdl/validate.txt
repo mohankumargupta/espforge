@@ -1,0 +1,7 @@
+case: fixtures/peripherals/fx_link.kdl/validate
+exit: 0
+--- stdout
+validated `<fx_link>` from '{WORK}/fixtures/peripherals/fx_link.kdl' (1 dependencies); nothing written
+
+--- stderr
+
