@@ -1470,7 +1470,7 @@ dependencies = [
 
 [[package]]
 name = "espforge"
-version = "0.9.8"
+version = "0.9.10"
 dependencies = [
  "clap",
  "cliclack",
@@ -1482,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "espforge-core"
-version = "0.9.8"
+version = "0.9.10"
 dependencies = [
  "annotate-snippets",
  "esp-metadata-generated",
@@ -1495,7 +1495,7 @@ dependencies = [
 
 [[package]]
 name = "espforge-drivers"
-version = "0.9.8"
+version = "0.9.10"
 dependencies = [
  "embedded-graphics",
  "embedded-hal 1.0.0",
@@ -1509,7 +1509,7 @@ dependencies = [
 
 [[package]]
 name = "espforge-pkg"
-version = "0.9.8"
+version = "0.9.10"
 dependencies = [
  "espforge-core",
  "flate2",
@@ -1522,7 +1522,7 @@ dependencies = [
 
 [[package]]
 name = "espforge-runtime"
-version = "0.9.8"
+version = "0.9.10"
 dependencies = [
  "critical-section",
  "edge-http",
