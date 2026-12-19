@@ -605,10 +605,12 @@ impl ResolvedBoard {
                 }
             }
             if is_resource(self, &node)
-                && let Some(feature) = element
-                    .peripheral
-                    .as_ref()
-                    .and_then(|peripheral| peripheral.runtime_feature.as_deref())
+                && let Some(feature) = element.runtime_feature.as_deref().or_else(|| {
+                    element
+                        .peripheral
+                        .as_ref()
+                        .and_then(|peripheral| peripheral.runtime_feature.as_deref())
+                })
                 && !runtime_features.iter().any(|f| f == feature)
             {
                 runtime_features.push(feature.to_string());

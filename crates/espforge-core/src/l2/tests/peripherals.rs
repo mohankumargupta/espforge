@@ -1413,3 +1413,58 @@ fn a_chip_without_a_table_is_a_hard_error() {
     let errors = lower_src_with(BLINK, meta).unwrap_err();
     assert_eq!(errors[0].code, codes::PIN_CAPS_MISSING);
 }
+
+/// `<adc>` names one hardware unit and reads one analog pin: the unit is the
+/// peripheral, the pin is claimed like any bus wire, and the attenuation is
+/// kept as the schema token the emitter maps to a HAL variant.
+#[test]
+fn adc_lowers_unit_pin_and_attenuation() {
+    let src = "# espforge\n  <project name=\"adc\" />\n  <chip type=\"esp32c3\" />\n  <runtime type=\"blocking\" />\n# peripherals\n  <adc id=\"adc1\" pin=\"4\" />\n# devices\n# services\n";
+    let board = lower_on("esp32c3", src).expect("adc1 on GPIO4 lowers");
+    let buses = board.resources.buses();
+    assert_eq!(buses.len(), 1);
+    assert_eq!(buses[0].require_peripheral(), "ADC1");
+    assert_eq!(buses[0].require_pin("pin").pin().0, 4);
+    assert_eq!(buses[0].text("attenuation"), Some("11db"));
+    assert_eq!(
+        crate::l1::catalogue::schema()
+            .element("adc")
+            .and_then(|element| element.runtime_feature.as_deref()),
+        Some("adc")
+    );
+}
+
+#[test]
+fn adc_pin_must_be_an_analog_input_for_that_unit() {
+    let src = "# espforge\n  <project name=\"adc\" />\n  <chip type=\"esp32c3\" />\n  <runtime type=\"blocking\" />\n# peripherals\n  <adc id=\"adc1\" pin=\"6\" />\n# devices\n# services\n";
+    let errors = lower_on("esp32c3", src).unwrap_err();
+    assert_eq!(errors[0].code, codes::ADC_INVALID_PIN);
+    assert_eq!(errors[0].message, "invalid adc pin");
+    assert_eq!(
+        errors[0].labels[0].text,
+        "<adc id=\"adc1\">: GPIO6 is not an ADC1 input on esp32c3; ADC1 can read GPIO0, GPIO1, GPIO2, GPIO3, GPIO4"
+    );
+}
+
+#[test]
+fn adc2_on_a_chip_with_only_adc1_is_refused() {
+    let src = "# espforge\n  <project name=\"adc\" />\n  <chip type=\"esp32c6\" />\n  <runtime type=\"blocking\" />\n# peripherals\n  <adc id=\"adc2\" pin=\"4\" />\n# devices\n# services\n";
+    let errors = lower_on("esp32c6", src).unwrap_err();
+    assert_eq!(errors[0].code, codes::ADC_INVALID_ID);
+    assert_eq!(errors[0].message, "invalid adc id");
+    assert_eq!(
+        errors[0].labels[0].text,
+        "<adc id=\"adc2\">: esp32c6 has only ADC1, so use id=\"adc1\""
+    );
+}
+
+#[test]
+fn two_adc_elements_cannot_take_one_unit_or_one_pin() {
+    let same_unit = "# espforge\n  <project name=\"adc\" />\n  <chip type=\"esp32c3\" />\n  <runtime type=\"blocking\" />\n# peripherals\n  <adc id=\"adc1\" pin=\"4\" />\n  <reserve id=\"raw\" peripherals=\"ADC1\" />\n# devices\n# services\n";
+    let errors = lower_on("esp32c3", same_unit).unwrap_err();
+    assert_eq!(errors[0].code, codes::CONFLICT_PERIPHERAL);
+
+    let same_pin = "# espforge\n  <project name=\"adc\" />\n  <chip type=\"esp32c3\" />\n  <runtime type=\"blocking\" />\n# peripherals\n  <adc id=\"adc1\" pin=\"4\" />\n  <gpio id=\"led\" pin=\"4\" direction=\"output\" />\n# devices\n# services\n";
+    let errors = lower_on("esp32c3", same_pin).unwrap_err();
+    assert_eq!(errors[0].code, codes::CONFLICT_PIN);
+}

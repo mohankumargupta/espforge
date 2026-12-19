@@ -2,7 +2,7 @@
 
 A driver manifest describes one `<tag />`: the arguments a user may write, the
 bus it binds to, and the Rust type and constructor `espforge` emits into
-`src/generated.rs`. Bundled manifests live in `crates/espforge-core/data/manifests/`
+`src/generated.rs`. Bundled manifests live in `crates/espforge-drivers-manifest/manifests/`
 and are baked into the compiler at build time; a project may also supply its own. Every manifest is `format_version 2`: an
 `element` file that still carries `device_recipe`, `crate` or `expose` is
 rejected with a "removed v1 driver format" error naming that node, and §1 is
@@ -721,7 +721,7 @@ These are deliberately absent. The order they would land in was tracked by
 `plandriverfixes.md`, which now lives only in git history.
 
 - **Other transports.** Bus kinds are `i2c`, `spi`, `uart` and `none`. There is
-  no `<onewire>`, `<adc>`, or shared UART peripheral yet.
+  no `<onewire>` or shared UART peripheral yet.
 - **Manifest constraints and aliases.** No `requires_alloc` and no
   `alias "sht30"` tag aliases.
 - **Deeper composition.** `compose` is one level; a composed driver may not

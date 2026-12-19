@@ -201,6 +201,10 @@ pub struct Element {
     pub examples: Vec<Example>,
     pub see_also: Vec<String>,
     pub provides: Option<String>,
+    /// The runtime cargo feature this element needs (`adc` for `<adc>`),
+    /// when the element declares one itself instead of through a `peripheral`
+    /// block.
+    pub runtime_feature: Option<String>,
     pub recipe: Option<Recipe>,
     pub driver: Option<DriverRecipe>,
     pub peripheral: Option<PeripheralDecl>,
@@ -798,6 +802,7 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
     let mut examples = Vec::new();
     let mut see_also = Vec::new();
     let mut provides = None;
+    let mut runtime_feature = None;
     let mut recipe_node: Option<&KdlNode> = None;
     let mut service_recipe_node: Option<&KdlNode> = None;
     for child in children(node) {
@@ -873,6 +878,30 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
                     ));
                 }
             }
+            "runtime_feature" => match positional_strings(child, errors).into_iter().next() {
+                Some((value, value_span)) => {
+                    if !is_interface_name(&value) {
+                        errors.push(err(
+                            value_span,
+                            format!("`{value}` is not a runtime feature"),
+                            "lowercase letters, digits and `_`",
+                        ));
+                    } else if runtime_feature.is_some() {
+                        errors.push(err(
+                            node_range(child),
+                            "`runtime_feature` given twice",
+                            "keep one",
+                        ));
+                    } else {
+                        runtime_feature = Some(value);
+                    }
+                }
+                None => errors.push(err(
+                    node_range(child),
+                    "`runtime_feature` takes the feature name",
+                    "write `runtime_feature \"adc\"`",
+                )),
+            },
             "example" => parse_example(child, &mut examples, errors),
             "see_also" => {
                 for (target, target_span) in positional_strings(child, errors) {
@@ -890,8 +919,8 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
             other => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in element `{tag}`"),
-                "expected summary, description, attr, provides, recipe, service_recipe, \
-                 example or see_also",
+                "expected summary, description, attr, provides, runtime_feature, recipe, \
+                 service_recipe, example or see_also",
             )),
         }
     }
@@ -925,6 +954,7 @@ fn parse_element(node: &KdlNode, schema: &mut Schema, errors: &mut Vec<SchemaErr
         examples,
         see_also,
         provides,
+        runtime_feature,
         recipe,
         driver: None,
         peripheral: None,
@@ -3147,6 +3177,7 @@ fn attach_peripherals(schema: &mut Schema, errors: &mut Vec<SchemaError>) {
                 examples: decl.examples.clone(),
                 see_also: decl.see_also.clone(),
                 provides: (!decl.provides.is_empty()).then(|| decl.provides.clone()),
+                runtime_feature: decl.runtime_feature.clone(),
                 recipe: None,
                 driver: None,
                 peripheral: None,

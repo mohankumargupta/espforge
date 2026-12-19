@@ -173,7 +173,7 @@ carries its own `address` (I²C) or `cs` (SPI):
 ```
 
 The available device tags and their attributes come from driver manifests in
-crates/espforge-core/data/manifests/ and compiled into `espforge`, plus any `drivers/*.kdl` beside your spec. Every
+crates/espforge-drivers-manifest/manifests/ and compiled into `espforge`, plus any `drivers/*.kdl` beside your spec. Every
 manifest carries examples, and `espforge driver list` shows the drivers a
 project has recorded. Writing a manifest is covered in
 [002-external-driver-manifest.md](002-external-driver-manifest.md).

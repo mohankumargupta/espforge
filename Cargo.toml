@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/espforge-core",
+    "crates/espforge-drivers-manifest",
     "crates/espforge-pkg",
     "crates/espforge",
     "crates/espforge-runtime",
@@ -52,6 +53,7 @@ serde_json = "1"
 
 # Workspace crates.
 espforge-core = { path = "crates/espforge-core", version = "0.9.10" }
+espforge-drivers-manifest = { path = "crates/espforge-drivers-manifest", version = "0.9.10" }
 espforge-pkg = { path = "crates/espforge-pkg", version = "0.9.10" }
 espforge-runtime = { path = "crates/espforge-runtime", version = "0.9.10" }
 

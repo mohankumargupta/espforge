@@ -183,30 +183,64 @@ fn every_declared_cell_generates_a_valid_project() {
     }
 }
 
-/// `espforge-drivers` `TAGS` lists every bundled manifest tag, once, in order.
+/// Every bundled manifest that names a `codegen` feature names a feature the
+/// drivers crate actually declares.
 #[test]
-fn drivers_crate_tags_match_the_manifests() {
-    let source = include_str!("../../espforge-drivers/src/lib.rs");
-    let start = source
-        .find("pub const TAGS: &[&str] = &[")
-        .expect("the drivers crate declares TAGS")
-        + "pub const TAGS: &[&str] = &[".len();
-    let rest = &source[start..];
-    let end = rest.find("];").expect("TAGS is closed");
-    let listed: Vec<String> = rest[..end]
-        .split(',')
-        .map(|part| part.trim().trim_matches('"').trim())
-        .filter(|part| !part.is_empty())
-        .map(str::to_string)
-        .collect();
-    let expected: Vec<String> = espforge_core::l1::catalogue::driver_tags()
-        .iter()
-        .map(|tag| (*tag).to_string())
-        .collect();
-    assert_eq!(
-        listed, expected,
-        "TAGS in crates/espforge-drivers/src/lib.rs must match data/manifests/*.kdl"
-    );
+fn driver_manifest_features_exist_in_the_drivers_crate() {
+    let manifest = include_str!("../../espforge-drivers/Cargo.toml");
+    let features = cargo_features(manifest);
+    let schema = espforge_core::l1::catalogue::schema();
+    for tag in espforge_core::l1::catalogue::driver_tags() {
+        let Some(element) = schema.element(tag) else {
+            panic!("bundled manifest `{tag}` is missing from the baked schema");
+        };
+        let Some(driver) = &element.driver else {
+            continue;
+        };
+        let mut recipes = vec![driver];
+        while let Some(recipe) = recipes.pop() {
+            for feature in recipe_features(recipe) {
+                assert!(
+                    features.contains(&feature),
+                    "manifest `{tag}` names feature `{feature}` that crates/espforge-drivers/Cargo.toml does not declare"
+                );
+            }
+            for transport in &recipe.transports {
+                recipes.push(transport);
+            }
+        }
+    }
+}
+
+fn recipe_features(driver: &espforge_core::l1::driver_parse::DriverRecipe) -> Vec<String> {
+    let mut out = Vec::new();
+    if !driver.feature.is_empty() {
+        out.push(driver.feature.clone());
+    }
+    if let Some(feature) = &driver.async_mode.feature {
+        out.push(feature.clone());
+    }
+    out
+}
+
+fn cargo_features(manifest: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_features = false;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_features = trimmed == "[features]";
+            continue;
+        }
+        if in_features
+            && !trimmed.starts_with('#')
+            && let Some((name, _)) = trimmed.split_once('=')
+            && !name.trim().is_empty()
+        {
+            out.push(name.trim().to_string());
+        }
+    }
+    out
 }
 
 #[test]

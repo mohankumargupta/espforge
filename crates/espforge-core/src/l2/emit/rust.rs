@@ -299,6 +299,44 @@ impl<'a> Cx<'a> {
         Ok(())
     }
 
+    fn emit_adc_raw(&mut self, resource: &Node) -> EmitResult<()> {
+        let id = board_text(self.board, resource.id);
+        let name = rust_ident(id);
+        let peripheral = node_param_text(self.board, resource, "peripheral")
+            .ok_or_else(|| bug("an `<adc>` is missing its peripheral"))?;
+        let peripheral = self.claim_peripheral(&peripheral);
+        let pin = node_pin(self.board, resource, "pin")
+            .and_then(|line| line.pin())
+            .map(|pin| pin.0)
+            .ok_or_else(|| bug("an `<adc>` has no resolved pin"))?;
+        let gpio = self.claim_gpio(pin);
+        let attenuation = match node_param_text(self.board, resource, "attenuation").as_deref() {
+            Some("0db") => "_0dB",
+            Some("2.5db") => "_2p5dB",
+            Some("6db") => "_6dB",
+            Some("11db") => "_11dB",
+            other => return Err(bug(format!("attenuation `{other:?}` is unknown"))),
+        };
+        let unit_ty = format!("esp_hal::peripherals::{peripheral}<'static>");
+        let pin_ty = format!("esp_hal::peripherals::GPIO{pin}<'static>");
+        if is_embassy(self.board) {
+            let ty = format!("espforge_runtime::AsyncAdcInput<{unit_ty}, {pin_ty}>");
+            self.parts
+                .device_fields
+                .push(format!("pub {name}: espforge_runtime::AsyncMutex<{ty}>,"));
+            self.parts.device_inits.push(format!(
+                "{name}: espforge_runtime::AsyncMutex::new(espforge_runtime::AsyncAdcInput::new({peripheral}, {gpio}, espforge_runtime::Attenuation::{attenuation})),"
+            ));
+        } else {
+            let ty = format!("espforge_runtime::AdcInput<{unit_ty}, {pin_ty}>");
+            self.parts.device_fields.push(format!("pub {name}: {ty},"));
+            self.parts.device_inits.push(format!(
+                "{name}: espforge_runtime::AdcInput::new({peripheral}, {gpio}, espforge_runtime::Attenuation::{attenuation}),"
+            ));
+        }
+        Ok(())
+    }
+
     fn emit_raw_bus(&mut self, resource: &Node) -> EmitResult<()> {
         if let Some((ty, value)) = self.catalogue_raw(resource)? {
             let id = board_text(self.board, resource.id);
@@ -316,8 +354,10 @@ impl<'a> Cx<'a> {
             }
             return Ok(());
         }
-        if board_text(self.board, resource.tag) == "uart" {
-            self.emit_uart_raw(resource)?;
+        match board_text(self.board, resource.tag) {
+            "uart" => self.emit_uart_raw(resource)?,
+            "adc" => self.emit_adc_raw(resource)?,
+            _ => {}
         }
         Ok(())
     }

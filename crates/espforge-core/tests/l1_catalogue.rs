@@ -15,25 +15,19 @@ fn baked_schema_matches_the_source_load() {
     assert!(schema.elements_in("devices").count() >= 2);
     assert!(schema.elements_in("services").count() >= 1);
     assert_eq!(schema.elements_in("espforge").count(), 7);
-    // Every manifest file in `data/manifests/` is baked into the schema.
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/manifests");
+    // Every bundle manifest from `espforge-drivers-manifest` is baked into the schema.
     let mut saw_any = false;
-    for entry in std::fs::read_dir(&dir).expect("data/manifests is readable") {
-        let path = entry.expect("a directory entry").path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("kdl") {
-            continue;
-        }
+    for (tag, _) in espforge_drivers_manifest::MANIFESTS {
         saw_any = true;
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .expect("a manifest file stem");
         assert!(
-            schema.element(stem).is_some(),
-            "manifest `{stem}` is missing from the baked schema"
+            schema.element(tag).is_some(),
+            "manifest `{tag}` is missing from the baked schema"
         );
     }
-    assert!(saw_any, "data/manifests/ has at least one manifest");
+    assert!(
+        saw_any,
+        "espforge-drivers-manifest has at least one manifest"
+    );
     assert!(schema.element("ssd1306").is_some());
     assert!(schema.element("i2c").is_some());
 }
@@ -50,6 +44,12 @@ fn chips_catalogue_matches_esp_metadata_facts() {
     assert!(!chips::has_wifi("esp32h2"));
     assert!(!chips::has_rmt("esp32c2"));
     assert!(!chips::has_ledc("esp32c5"));
+    let c3_adc = chips::adc_caps("esp32c3").expect("ADC table");
+    assert_eq!(c3_adc.adc1, [0, 1, 2, 3, 4]);
+    assert_eq!(c3_adc.adc2, [5]);
+    let h2_adc = chips::adc_caps("esp32h2").expect("ADC table");
+    assert_eq!(h2_adc.adc1, [1, 2, 3, 4, 5]);
+    assert!(h2_adc.adc2.is_empty());
     assert!(chips::has_peripheral("esp32c3", "I2C0"));
     assert!(!chips::has_peripheral("esp32h2", "WIFI"));
     assert_eq!(

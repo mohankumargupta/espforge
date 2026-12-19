@@ -74,10 +74,10 @@ check-fast:
 # The two cores the examples target: catches a `cfg` that only exists on riscv.
 check-target:
     @echo "==> [check-target] check runtime and drivers on riscv32"
-    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imc-unknown-none-elf -F esp-hal/esp32c3 -F esp-println/esp32c3 -F esp-println/auto
-    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imc-unknown-none-elf -F esp-hal/esp32c3 -F esp-println/esp32c3 -F esp-println/auto -F espforge-runtime/embassy
-    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imac-unknown-none-elf -F esp-hal/esp32c6 -F esp-println/esp32c6 -F esp-println/auto
-    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imac-unknown-none-elf -F esp-hal/esp32c6 -F esp-println/esp32c6 -F esp-println/auto -F espforge-runtime/embassy
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imc-unknown-none-elf -F esp-hal/esp32c3 -F esp-println/esp32c3 -F esp-println/auto -F espforge-runtime/adc
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imc-unknown-none-elf -F esp-hal/esp32c3 -F esp-println/esp32c3 -F esp-println/auto -F espforge-runtime/embassy -F espforge-runtime/adc
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imac-unknown-none-elf -F esp-hal/esp32c6 -F esp-println/esp32c6 -F esp-println/auto -F espforge-runtime/adc
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imac-unknown-none-elf -F esp-hal/esp32c6 -F esp-println/esp32c6 -F esp-println/auto -F espforge-runtime/embassy -F espforge-runtime/adc
 
 # Mutation testing (weekly, opt-in: needs `cargo install cargo-mutants`).
 mutants:

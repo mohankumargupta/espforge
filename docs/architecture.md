@@ -10,13 +10,13 @@ crates/
 ├── espforge-core/     compiler: L0 + L1 + L2 + L3 modules
 │   ├── build.rs       validates chips against esp-metadata and bakes KDL data
 │   ├── data/          authoring KDL: schema, services, peripherals, chips
-│   │   └── manifests/ bundled driver manifests
 │   ├── src/
 │   │   ├── l0/        pure ingredients
 │   │   ├── l1/        formats, baked catalogue, diagnostics renderer
 │   │   ├── l2/        pure lowering and emission
 │   │   └── l3/        session/workspace I/O and host commands
 │   └── tests/         layer and regression tests
+├── espforge-drivers-manifest/  bundled driver manifests (data only: .kdl + tag list)
 ├── espforge-pkg/      package fetch/archive trust (only network crate)
 ├── espforge/          L4 CLI binary (package name stays `espforge`)
 ├── espforge-runtime/  no_std runtime and bus/service adapters
@@ -42,6 +42,9 @@ layers` checks every import and manifest entry.
 `espforge-pkg` depends on `espforge-core` public types and owns the network and
 archive crates (`ureq`, `flate2`, `tar`, `sha2`). The target leaves
 (`espforge-runtime`, `espforge-drivers`) never depend on compiler crates.
+`espforge-drivers-manifest` is a data-only crate with no dependencies; it
+exports the bundled manifests as raw KDL text, and only
+`espforge-core/build.rs` reads them (as a build dependency).
 
 The production dependency budget is enforced in `xtask/src/layers.rs` and
 `Cargo.toml`: `syn`, `quote`, `proc-macro2`, `prettyplease`, `winnow`, `kdl`,
@@ -58,9 +61,9 @@ from every production graph. `toml_edit` is used only in L3 overlays;
    `l1/template`): ESPF is scanned directly into flat nodes and spans; KDL v2
    and templates are parsed by hand-written scanners with no runtime `kdl` or
    `syn` dependency.
-3. **Bundled catalogue** (`espforge-core/build.rs`): `data/*.kdl` and
-   `data/manifests/*.kdl` are parsed at build time into constant tables, and
-   `examples/` is baked into static example data. `espforge check`/`gen` never
+3. **Bundled catalogue** (`espforge-core/build.rs`): `data/*.kdl` and the
+   manifests exported by `espforge-drivers-manifest` are parsed at build time
+   into constant tables, and `examples/` is baked into static example data. `espforge check`/`gen` never
    parse bundled KDL at runtime. Chip entries are validated against
    `esp-metadata-generated` at build time.
 4. **Checkpoints** (`l2`): the pipeline has four checkpoints:
@@ -110,22 +113,21 @@ arguments or methods return JSON-RPC error codes (`-32700`, `-32600`,
 
 ## Adding a bundled driver (manifest-only)
 
-1. Add `crates/espforge-core/data/manifests/<tag>.kdl` (`format_version 2`,
-   examples, bus, attrs, codegen). See `docs/002-external-driver-manifest.md`.
+1. Add `crates/espforge-drivers-manifest/manifests/<tag>.kdl`
+   (`format_version 2`, examples, bus, attrs, codegen). See
+   `docs/002-external-driver-manifest.md`. Nothing else is needed: the manifest
+   crate embeds every `manifests/*.kdl` in sorted file-stem order, and the
+   `espforge-core` build script bakes it into the schema.
 2. If it uses a crates.io dependency, declare it with `dependency` in the
    manifest; no Rust code is needed in `espforge-drivers`.
-3. Add its tag to `TAGS` in `crates/espforge-drivers/src/lib.rs`. The build
-   script discovers every `data/manifests/*.kdl` in sorted file-stem order; a
-   test in `crates/espforge/tests/examples.rs` checks that `TAGS` matches the
-   manifests exactly.
-4. Add its fixture/example coverage and run `cargo test --workspace` and
+3. Add its fixture/example coverage and run `cargo test --workspace` and
    `just check-full`.
 
 ## Adding a bundled driver (Rust module)
 
 1. Add the module under `crates/espforge-drivers/src/` and gate it behind a
    feature in `crates/espforge-drivers/Cargo.toml`.
-2. Add the manifest under `crates/espforge-core/data/manifests/` with
+2. Add the manifest under `crates/espforge-drivers-manifest/manifests/` with
    `feature "<name>"` in `codegen` and the matching dependency/feature names.
 3. Prefer the bundled driver's manifest examples over new syntax; the
    catalogue and tests read both the manifest and the compiled feature.
@@ -149,5 +151,6 @@ arguments or methods return JSON-RPC error codes (`-32700`, `-32600`,
   compiles every example cell whose Rust target is installed.
 - `just check-full`: the full local gate, including target checks and the
   compile gate.
-- `cargo package --list -p espforge-core`: confirms the bundled manifests are
-  included in the published crate.
+- `cargo package --list -p espforge-drivers-manifest`: confirms the bundled
+  manifests are included in the published crate; `cargo package -p espforge-core`
+  builds alone against it.

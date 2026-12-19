@@ -684,6 +684,7 @@ pub(crate) fn lower_element<'s>(
 ) -> Result<(), Reported> {
     use crate::l2::devices::pin::PinRecipeElement;
     use crate::l2::devices::recipe::DriverElement;
+    use crate::l2::peripherals::adc::Adc;
     use crate::l2::peripherals::gpio::Gpio;
     use crate::l2::peripherals::recipe::PeripheralElement;
     use crate::l2::peripherals::reserve::Reserve;
@@ -695,6 +696,7 @@ pub(crate) fn lower_element<'s>(
     match tag {
         "gpio" => Gpio.lower(node, definition, cx),
         "uart" => Uart.lower(node, definition, cx),
+        "adc" => Adc.lower(node, definition, cx),
         "wifi" => Wifi.lower(node, definition, cx),
         "reserve" => Reserve.lower(node, definition, cx),
         "wifi_station" => WifiStationElement.lower(node, definition, cx),

@@ -172,6 +172,14 @@ mod hw {
     #[cfg(feature = "pcnt")]
     pub use pcnt::*;
 
+    /// On-chip ADC inputs ([`AdcInput`], [`AsyncAdcInput`], [`Attenuation`]),
+    /// behind the `adc` feature: a project with no `<adc>` never compiles
+    /// `esp_hal::analog::adc`.
+    #[cfg(feature = "adc")]
+    mod adc;
+    #[cfg(feature = "adc")]
+    pub use adc::*;
+
     /// The Wi-Fi station driver ([`WifiStation`], [`WifiConfig`], [`WifiError`]),
     /// behind the `wifi` feature: a project with no radio never compiles it.
     #[cfg(feature = "wifi")]

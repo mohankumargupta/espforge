@@ -1486,6 +1486,7 @@ version = "0.9.10"
 dependencies = [
  "annotate-snippets",
  "esp-metadata-generated",
+ "espforge-drivers-manifest",
  "proptest",
  "serde_json",
  "sha2",
@@ -1506,6 +1507,10 @@ dependencies = [
  "sky-ili9341",
  "ssd1306",
 ]
+
+[[package]]
+name = "espforge-drivers-manifest"
+version = "0.9.10"
 
 [[package]]
 name = "espforge-pkg"
@@ -1545,6 +1550,7 @@ dependencies = [
  "esp-radio",
  "esp-storage",
  "log",
+ "nb 1.1.0",
  "rand_core 0.6.4",
  "sntpc",
  "static_cell",

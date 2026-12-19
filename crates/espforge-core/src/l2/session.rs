@@ -51,9 +51,11 @@ impl Session {
         if element.section == "espforge" {
             return false;
         }
-        matches!(tag, "gpio" | "uart" | "wifi" | "reserve" | "wifi_station")
-            || element.recipe.is_some()
-                && matches!(element.section.as_str(), "peripherals" | "devices")
+        matches!(
+            tag,
+            "gpio" | "uart" | "adc" | "wifi" | "reserve" | "wifi_station"
+        ) || element.recipe.is_some()
+            && matches!(element.section.as_str(), "peripherals" | "devices")
             || element.driver.is_some()
             || element.service_recipe.is_some()
             || element.peripheral.is_some()

@@ -1,0 +1,13 @@
+[package]
+name = "espforge-drivers-manifest"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+repository.workspace = true
+documentation.workspace = true
+
+[lints]
+workspace = true

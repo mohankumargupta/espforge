@@ -2,8 +2,8 @@
 //!
 //! `ChipDef` is `Copy`. Pin caps and slot lists are bitmasks, never heap
 //! vectors. Zero means "no block or no verified table":
-//! `ledc_channels == 0`, `pcnt_units == 0`, `rmt_tx == 0 && rmt_rx == 0`, and
-//! `rmt_base_mhz == 0`.
+//! `ledc_channels == 0`, `pcnt_units == 0`, `rmt_tx == 0 && rmt_rx == 0`,
+//! `adc1 == 0 && adc2 == 0`, and `rmt_base_mhz == 0`.
 
 use super::ids::StrId;
 use super::pins::PinMask;
@@ -21,6 +21,10 @@ pub struct ChipDef {
     pub rmt_tx: u64,
     /// RMT channel numbers that can receive.
     pub rmt_rx: u64,
+    /// Analog pins ADC1 can read.
+    pub adc1: u64,
+    /// Analog pins ADC2 can read; 0 when the chip has no ADC2 table.
+    pub adc2: u64,
     /// One line for prompts and `doctor`.
     pub description: StrId,
     /// The Wokwi board id whose pinout matches this chip.
@@ -75,6 +79,21 @@ impl ChipDef {
         PinMask::from_bits(self.rmt_rx)
     }
 
+    /// The ADC1 analog pins as a mask.
+    pub const fn adc1_mask(&self) -> PinMask {
+        PinMask::from_bits(self.adc1)
+    }
+
+    /// The ADC2 analog pins as a mask.
+    pub const fn adc2_mask(&self) -> PinMask {
+        PinMask::from_bits(self.adc2)
+    }
+
+    /// Whether the chip has a verified ADC pin table.
+    pub const fn has_adc(&self) -> bool {
+        self.adc1 != 0 || self.adc2 != 0
+    }
+
     /// Whether the chip has a verified LEDC table.
     pub const fn has_ledc(&self) -> bool {
         self.ledc_channels > 0
@@ -103,6 +122,8 @@ mod tests {
             strapping: 1 << 2,
             rmt_tx: 0b11,
             rmt_rx: 0b1100,
+            adc1: 1 << 4,
+            adc2: 0,
             description: StrId(0),
             wokwi_board: StrId(1),
             target: StrId(2),
@@ -134,6 +155,9 @@ mod tests {
         assert!(chip.strapping_mask().contains(super::super::pins::Pin(2)));
         assert_eq!(chip.rmt_tx_mask().bits(), 0b11);
         assert_eq!(chip.rmt_rx_mask().bits(), 0b1100);
+        assert_eq!(chip.adc1_mask().bits(), 1 << 4);
+        assert_eq!(chip.adc2_mask().bits(), 0);
+        assert!(chip.has_adc());
         assert!(chip.has_ledc());
         assert!(!chip.has_pcnt());
         assert!(chip.has_rmt());
@@ -141,10 +165,13 @@ mod tests {
         let bare = ChipDef {
             rmt_tx: 0,
             rmt_rx: 0,
+            adc1: 0,
+            adc2: 0,
             ledc_channels: 0,
             pcnt_units: 0,
             ..chip
         };
+        assert!(!bare.has_adc());
         assert!(!bare.has_ledc());
         assert!(!bare.has_pcnt());
         assert!(!bare.has_rmt());

@@ -4,7 +4,7 @@ use super::catalogue::{
     CHIP_DEFS, CHIP_DESCRIPTIONS, CHIP_HAS_LEDC, CHIP_HAS_RMT, CHIP_HAS_USB_JTAG, CHIP_HAS_WIFI,
     CHIP_NAMES, CHIP_PERIPHERALS, CHIP_TARGETS, CHIP_WOKWI_BOARDS, SUPPORTED_CHIPS,
 };
-use super::chips_model::{LedcCaps, PinCaps, RmtCaps};
+use super::chips_model::{AdcCaps, LedcCaps, PinCaps, RmtCaps};
 use crate::l0::chip::ChipDef;
 
 /// Chips `esp-metadata-generated` knows about that espforge has no template
@@ -115,6 +115,20 @@ pub fn rmt_caps(chip: &str) -> Option<RmtCaps> {
         tx_channels: bits(def.rmt_tx),
         rx_channels: bits(def.rmt_rx),
         base_mhz: u32::from(def.rmt_base_mhz),
+    })
+}
+
+/// The ADC analog pin tables for `chip`, when the catalogue has verified them.
+pub fn adc_caps(chip: &str) -> Option<AdcCaps> {
+    let def = def(chip)?;
+    if !def.has_adc() {
+        return None;
+    }
+    let bits =
+        |mask: u64| -> Vec<u8> { (0..64u8).filter(|pin| mask & (1u64 << pin) != 0).collect() };
+    Some(AdcCaps {
+        adc1: bits(def.adc1),
+        adc2: bits(def.adc2),
     })
 }
 

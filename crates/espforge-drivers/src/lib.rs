@@ -41,37 +41,6 @@
     )
 )]
 
-/// Every bundled tag, in sorted manifest-stem order.
-///
-/// `sht31`, `sht4x`, `ads111x`, `bme680`, `mhz19b`, `hx711`, `dht22`,
-/// `tm1637`, `rmt_tx`, `rmt_rx`, `bh1750`, `ds3231`, `nxp74hc595` and
-/// `sgp30` are manifest only: they name their published crates directly, so
-/// they have no feature and no module below.
-pub const TAGS: &[&str] = &[
-    "ads111x",
-    "adxl345",
-    "bh1750",
-    "bme680",
-    "dht22",
-    "ds3231",
-    "hx711",
-    "ili9341",
-    "mhz19b",
-    "nxp74hc595",
-    "pulse_counter",
-    "pwm_led",
-    "rmt_rx",
-    "rmt_tx",
-    "rotary_encoder",
-    "scd4x",
-    "sgp30",
-    "sht31",
-    "sht4x",
-    "ssd1306",
-    "tm1637",
-    "ws2812_rmt",
-];
-
 #[cfg(all(
     any(target_arch = "riscv32", target_arch = "xtensa"),
     feature = "ssd1306"

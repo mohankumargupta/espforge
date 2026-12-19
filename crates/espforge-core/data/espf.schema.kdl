@@ -121,7 +121,7 @@ element "options" section="espforge" {
 // -------------------------------------------------------------- peripherals
 
 section "peripherals" {
-    summary "The chip's hardware blocks you use: gpio, i2c, spi, uart, ledc, pcnt, rmt, reserve"
+    summary "The chip's hardware blocks you use: gpio, i2c, spi, uart, adc, ledc, pcnt, rmt, reserve"
     description "The chip's hardware blocks that your project uses. Each one gets an id that devices refer to with $id."
 }
 
@@ -204,6 +204,25 @@ element "uart" section="peripherals" {
     example "explicit peripheral" #"<uart id="gps" uart="UART1" tx="20" rx="21" />"#
     example "9600 baud" #"<uart id="uart1" tx="20" rx="21" baud_rate="9600" />"#
     see_also "services/wifi_station"
+}
+
+element "adc" section="peripherals" {
+    summary "Analog-to-digital converter input"
+    description "Declares one ADC unit and the analog pin it reads. The id names the hardware unit: adc1 or adc2. Each unit reads one pin at a time and returns a 12-bit sample (0-4095)."
+    runtime_feature "adc"
+    attr "id" kind="ident" required=#true {
+        help "adc1 or adc2: the id names the hardware unit."
+    }
+    attr "pin" kind="pin" required=#true {
+        help "An analog-capable GPIO; the chip's ADC table checks it."
+    }
+    attr "attenuation" kind="choice" default="11db" {
+        choices "0db" "2.5db" "6db" "11db"
+        help "Input attenuation: larger values read a wider voltage range."
+    }
+    example "minimal" #"<adc id="adc1" pin="4" />"#
+    example "with attenuation" #"<adc id="adc1" pin="4" attenuation="6db" />"#
+    see_also "peripherals/reserve"
 }
 
 element "ledc" section="peripherals" {

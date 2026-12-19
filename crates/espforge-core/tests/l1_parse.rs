@@ -6,32 +6,11 @@ const CORE: &str = include_str!("../data/espf.schema.kdl");
 const SERVICES: &str = include_str!("../data/services.schema.kdl");
 const PERIPHERALS: &str = include_str!("../data/peripherals.kdl");
 
-/// Every manifest in `data/manifests/`, read from disk in file-stem order.
+/// Every bundled manifest from `espforge-drivers-manifest`, in sorted tag order.
 fn manifests() -> Vec<(String, String)> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/manifests");
-    let mut entries: Vec<_> = std::fs::read_dir(&dir)
-        .expect("data/manifests is readable")
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("kdl"))
-        .collect();
-    entries.sort_by_key(|path| {
-        path.file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("")
-            .to_string()
-    });
-    entries
+    espforge_drivers_manifest::MANIFESTS
         .iter()
-        .map(|path| {
-            (
-                path.file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .unwrap_or("manifest")
-                    .to_string(),
-                std::fs::read_to_string(path).expect("a manifest file is readable"),
-            )
-        })
+        .map(|(tag, text)| ((*tag).to_string(), (*text).to_string()))
         .collect()
 }
 

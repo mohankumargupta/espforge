@@ -48,7 +48,7 @@ const BANNED: [&str; 12] = [
 
 /// External crate roots the compiler layers know about. Any of these that a
 /// layer is not allowed to use is a violation.
-const KNOWN_EXTERNALS: [&str; 24] = [
+const KNOWN_EXTERNALS: [&str; 25] = [
     "anyhow",
     "annotate_snippets",
     "clap",
@@ -56,6 +56,7 @@ const KNOWN_EXTERNALS: [&str; 24] = [
     "esp_metadata_generated",
     "espforge",
     "espforge_core",
+    "espforge_drivers_manifest",
     "espforge_pkg",
     "flate2",
     "include_dir",
@@ -655,8 +656,21 @@ fn check_manifests(root: &Path, violations: &mut Vec<String>) {
         Rules {
             name: "espforge-core",
             prod: &["annotate-snippets", "sha2", "toml_edit"],
-            build: &["esp-metadata-generated"],
-            dev: &["proptest", "tempfile", "serde_json", "toml_edit", "sha2"],
+            build: &["esp-metadata-generated", "espforge-drivers-manifest"],
+            dev: &[
+                "espforge-drivers-manifest",
+                "proptest",
+                "tempfile",
+                "serde_json",
+                "toml_edit",
+                "sha2",
+            ],
+        },
+        Rules {
+            name: "espforge-drivers-manifest",
+            prod: &[],
+            build: &[],
+            dev: &[],
         },
         Rules {
             name: "espforge-pkg",
@@ -721,7 +735,10 @@ fn check_manifests(root: &Path, violations: &mut Vec<String>) {
                 if BANNED.contains(&dep.as_str()) {
                     violations.push(format!("{label}: banned production dependency `{dep}`"));
                 }
-                if matches!(dep.as_str(), "espforge-core" | "espforge-pkg" | "espforge") {
+                if matches!(
+                    dep.as_str(),
+                    "espforge-core" | "espforge-pkg" | "espforge" | "espforge-drivers-manifest"
+                ) {
                     violations.push(format!("{label}: target leaf must not depend on `{dep}`"));
                 }
                 continue;

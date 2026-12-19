@@ -125,6 +125,12 @@ rmt = []
 # the block.
 pcnt = []
 
+# On-chip ADC inputs (`<adc>`). A cargo feature for the same reason as `rmt`:
+# esp-hal's build-script cfgs do not cross crates. Lowering refuses `<adc>` on
+# a chip with no verified pin table, so `esp_hal::analog::adc` is never named
+# there.
+adc = []
+
 # The outgoing SNTP client (`NtpClient`). Like the other network services it
 # implies `wifi`: the only network provider today is a station's stack.
 ntp = ["wifi", "dep:sntpc"]
@@ -153,6 +159,8 @@ rand_core = { version = "0.6", default-features = false }
 # The generated project supplies the chip feature.
 [target.'cfg(any(target_arch = "riscv32", target_arch = "xtensa"))'.dependencies]
 esp-hal = { version = "1", features = ["unstable"] }
+# Blocking ADC reads poll esp-hal's `nb::Result` oneshot conversion.
+nb = "1"
 # The standard blocking stream traits. `UartDevice` implements them, so a
 # crates.io driver generic over `embedded_io::Read + Write` (most UART parts)
 # accepts the port directly. Target-gated with `esp-hal`: the device only

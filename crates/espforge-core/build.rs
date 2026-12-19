@@ -70,34 +70,14 @@ fn main() {
     let core = read("espf.schema.kdl");
     let services = read("services.schema.kdl");
     let peripherals = read("peripherals.kdl");
-    let mut manifests: Vec<(String, String)> = Vec::new();
-    let manifest_dir_data = data.join("manifests");
-    let mut entries: Vec<_> = std::fs::read_dir(&manifest_dir_data)
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("kdl"))
+    let manifests: Vec<(String, String)> = espforge_drivers_manifest::MANIFESTS
+        .iter()
+        .map(|(tag, text)| ((*tag).to_string(), (*text).to_string()))
         .collect();
-    entries.sort_by_key(|path| {
-        path.file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string()
-    });
-    let mut driver_tags: Vec<String> = Vec::new();
-    for path in entries {
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("manifest")
-            .to_string();
-        let text = std::fs::read_to_string(&path).unwrap();
-        driver_tags.push(name.clone());
-        manifests.push((name, text));
-    }
+    let driver_tags: Vec<String> = manifests.iter().map(|(tag, _)| tag.clone()).collect();
     let mut sources: Vec<&str> = vec![&core, &services, &peripherals];
     for (_, text) in &manifests {
-        sources.push(text);
+        sources.push(text.as_str());
     }
     let loaded_schema = schema::load_all(&sources).expect("bundled schema must compose");
 
@@ -205,6 +185,40 @@ fn validate_chips_against_metadata(chips: &[chips_model::ChipInfo]) {
                 ));
             }
         }
+        if let Some(adc) = &chip.adc {
+            for (unit, symbol, pins) in [
+                ("adc1", "soc_has_adc1", &adc.adc1),
+                ("adc2", "soc_has_adc2", &adc.adc2),
+            ] {
+                let has = metadata_has(&metadata, &[symbol]) > 0;
+                if has && pins.is_empty() {
+                    errors.push(format!(
+                        "chip `{}`: metadata has {symbol} but the catalogue has no {unit} pin list",
+                        chip.name
+                    ));
+                }
+                if !has && !pins.is_empty() {
+                    errors.push(format!(
+                        "chip `{}`: catalogue lists {unit} pins but metadata has no {symbol}",
+                        chip.name
+                    ));
+                }
+            }
+            for (unit, pins) in [("adc1", &adc.adc1), ("adc2", &adc.adc2)] {
+                if let Some(pin) = pins.iter().find(|pin| **pin >= chip.pins.pins) {
+                    errors.push(format!(
+                        "chip `{}`: {unit} pin {pin} is outside 0..{}",
+                        chip.name, chip.pins.pins
+                    ));
+                }
+                if pins.windows(2).any(|pair| pair[0] == pair[1]) {
+                    errors.push(format!(
+                        "chip `{}`: {unit} pin list repeats a pin",
+                        chip.name
+                    ));
+                }
+            }
+        }
         if let Some(count) = metadata_value(metadata, "ledc_channel_count")
             && let Some(ledc) = chip.ledc
             && ledc.channels != count
@@ -239,6 +253,8 @@ fn emit_chips(out: &mut String, chips: &[chips_model::ChipInfo]) {
         let rmt_tx = chip.rmt.as_ref().map(|r| mask(&r.tx_channels)).unwrap_or(0);
         let rmt_rx = chip.rmt.as_ref().map(|r| mask(&r.rx_channels)).unwrap_or(0);
         let rmt_base = chip.rmt.as_ref().map(|r| r.base_mhz).unwrap_or(0);
+        let adc1 = chip.adc.as_ref().map(|a| mask(&a.adc1)).unwrap_or(0);
+        let adc2 = chip.adc.as_ref().map(|a| mask(&a.adc2)).unwrap_or(0);
         let ledc = chip.ledc.unwrap_or(chips_model::LedcCaps {
             timers: 0,
             channels: 0,
@@ -246,12 +262,14 @@ fn emit_chips(out: &mut String, chips: &[chips_model::ChipInfo]) {
         });
         let _ = writeln!(
             defs,
-            "    ChipDef {{ input_only: {}u64, flash: {}u64, strapping: {}u64, rmt_tx: {}u64, rmt_rx: {}u64, description: StrId({}u32), wokwi_board: StrId({}u32), target: StrId({}u32), rmt_base_mhz: {}u16, is_xtensa: {}, pin_count: {}u8, i2c_count: {}u8, spi_count: {}u8, uart_count: {}u8, ledc_timers: {}u8, ledc_channels: {}u8, ledc_max_duty_bits: {}u8, pcnt_units: {}u8 }},",
+            "    ChipDef {{ input_only: {}u64, flash: {}u64, strapping: {}u64, rmt_tx: {}u64, rmt_rx: {}u64, adc1: {}u64, adc2: {}u64, description: StrId({}u32), wokwi_board: StrId({}u32), target: StrId({}u32), rmt_base_mhz: {}u16, is_xtensa: {}, pin_count: {}u8, i2c_count: {}u8, spi_count: {}u8, uart_count: {}u8, ledc_timers: {}u8, ledc_channels: {}u8, ledc_max_duty_bits: {}u8, pcnt_units: {}u8 }},",
             mask(&pins.input_only),
             mask(&pins.flash),
             mask(&pins.strapping),
             rmt_tx,
             rmt_rx,
+            adc1,
+            adc2,
             desc_id,
             board_id,
             target_id,
@@ -897,7 +915,7 @@ fn emit_element(e: &Element) -> String {
         .as_ref()
         .map_or("None".into(), |d| format!("Some({})", emit_dep(d)));
     format!(
-        "Element {{ tag: {}, section: {}, summary: {}, description: {}, attrs: vec![{}], examples: vec![{}], see_also: {}, provides: {}, recipe: {}, driver: {}, peripheral: {}, service_recipe: {}, implementation: {}, dependencies: vec![{}], source: {}, span: {} }}",
+        "Element {{ tag: {}, section: {}, summary: {}, description: {}, attrs: vec![{}], examples: vec![{}], see_also: {}, provides: {}, runtime_feature: {}, recipe: {}, driver: {}, peripheral: {}, service_recipe: {}, implementation: {}, dependencies: vec![{}], source: {}, span: {} }}",
         s(&e.tag),
         s(&e.section),
         s(&e.summary),
@@ -906,6 +924,7 @@ fn emit_element(e: &Element) -> String {
         examples,
         sv(&e.see_also),
         os(&e.provides),
+        os(&e.runtime_feature),
         recipe,
         driver,
         peripheral,

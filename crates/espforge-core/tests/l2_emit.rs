@@ -686,3 +686,56 @@ driver "ledstrip" {
         "{generated_rs}"
     );
 }
+
+#[test]
+fn adc_emits_blocking_and_async_readers() {
+    let source = minimal_source().replace(
+        "# peripherals\n",
+        "# peripherals\n  <adc id=\"adc1\" pin=\"4\" attenuation=\"6db\" />\n",
+    );
+    let blocking = generated(&source, |_| {});
+    let generated_rs = artifact(&blocking, "src/generated.rs");
+    assert!(
+        generated_rs.contains(
+            "pub adc1: espforge_runtime::AdcInput<esp_hal::peripherals::ADC1<'static>, esp_hal::peripherals::GPIO4<'static>>,"
+        ),
+        "{generated_rs}"
+    );
+    assert!(
+        generated_rs.contains(
+            "adc1: espforge_runtime::AdcInput::new(ADC1, GPIO4, espforge_runtime::Attenuation::_6dB),"
+        ),
+        "{generated_rs}"
+    );
+    assert!(
+        artifact(&blocking, "src/bin/main.rs")
+            .contains("let esp_hal::peripherals::Peripherals { ADC1, GPIO4, .. } = peripherals;"),
+        "{}",
+        artifact(&blocking, "src/bin/main.rs")
+    );
+    assert!(
+        artifact(&blocking, "Cargo.toml").contains("features = [\"adc\"]"),
+        "{}",
+        artifact(&blocking, "Cargo.toml")
+    );
+
+    let async_source = source.replace(
+        "<runtime type=\"blocking\" />",
+        "<runtime type=\"embassy\" />",
+    );
+    let async_base = generated(&async_source, |_| {});
+    let async_rs = artifact(&async_base, "src/generated.rs");
+    assert!(
+        async_rs.contains("pub adc1: espforge_runtime::AsyncMutex<espforge_runtime::AsyncAdcInput<esp_hal::peripherals::ADC1<'static>, esp_hal::peripherals::GPIO4<'static>>>,"),
+        "{async_rs}"
+    );
+    assert!(
+        async_rs.contains(
+            "adc1: espforge_runtime::AsyncMutex::new(espforge_runtime::AsyncAdcInput::new(ADC1, GPIO4, espforge_runtime::Attenuation::_6dB)),"
+        ),
+        "{async_rs}"
+    );
+    let manifest = artifact(&async_base, "Cargo.toml");
+    assert!(manifest.contains("\"adc\""), "{manifest}");
+    assert!(manifest.contains("\"embassy\""), "{manifest}");
+}

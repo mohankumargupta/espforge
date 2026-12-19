@@ -237,6 +237,17 @@ impl Resource {
         resource
     }
 
+    /// `<adc>`: one hardware ADC unit and the single analog pin it reads.
+    pub fn adc(id: Ident, peripheral: String, pin: ClaimedPin, attenuation: &'static str) -> Self {
+        let mut resource = Self::base("adc", id);
+        resource.peripheral = Some(peripheral);
+        resource.pins.insert("pin".to_string(), pin);
+        resource
+            .params
+            .insert("attenuation".to_string(), ResourceParam::Text(attenuation));
+        resource
+    }
+
     /// `<rmt>`: one block, no pins, and its channel pools.
     pub fn rmt(id: Ident, peripheral: String, khz: u32, slots: Vec<SlotSpec>) -> Self {
         let mut resource = Self::base("rmt", id);

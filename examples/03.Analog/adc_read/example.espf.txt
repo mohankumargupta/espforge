@@ -1,0 +1,10 @@
+# espforge
+  <project name="adc_read" />
+  <chip type="esp32c3" />
+  <runtime type="blocking" />
+
+# peripherals
+  <adc id="adc1" pin="4" attenuation="11db" />
+
+# devices
+# services
