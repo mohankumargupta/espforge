@@ -13,8 +13,7 @@ pub mod writer;
 
 use std::fmt;
 
-use crate::l0::board::Board;
-use crate::l1::schema::Schema;
+use crate::l2::board::ResolvedBoard;
 
 use self::config::ota_on;
 
@@ -81,13 +80,12 @@ impl std::error::Error for EmitError {}
 
 /// Emit the generated base file set for one sealed board and schema.
 pub fn generate(
-    board: &Board,
-    schema: &Schema,
+    board: &ResolvedBoard,
     runtime_path: Option<&str>,
     source_dir: Option<&str>,
 ) -> Result<GeneratedBase, EmitError> {
-    let rust = rust::generate(board, schema)?;
-    let manifest = manifest::manifest(board, schema, runtime_path, source_dir)?;
+    let rust = rust::generate(board)?;
+    let manifest = manifest::manifest(board, runtime_path, source_dir)?;
     let config = config::cargo_config(board)?;
     let esp_config = config::esp_config(board);
     let toolchain = config::toolchain(board)?;

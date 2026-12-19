@@ -19,6 +19,13 @@ pub struct RmtCaps {
     pub base_mhz: u32,
 }
 
+/// The analog pins each ADC unit can read, in channel order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdcCaps {
+    pub adc1: Vec<u8>,
+    pub adc2: Vec<u8>,
+}
+
 /// The LEDC blocks a chip exposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LedcCaps {
@@ -37,6 +44,7 @@ pub struct ChipInfo {
     pub rmt: Option<RmtCaps>,
     pub ledc: Option<LedcCaps>,
     pub pcnt_units: Option<u8>,
+    pub adc: Option<AdcCaps>,
 }
 
 /// Parse a chip catalogue, reporting every problem in it.
@@ -97,6 +105,7 @@ fn parse_chip(node: &KdlNode) -> Result<ChipInfo, Vec<String>> {
     let mut ledc = None;
     let mut rmt = None;
     let mut pcnt_units = None;
+    let mut adc = None;
 
     for child in node.children() {
         match child.name.as_str() {
@@ -109,6 +118,7 @@ fn parse_chip(node: &KdlNode) -> Result<ChipInfo, Vec<String>> {
                 reject_unknown_props(child, &["units"], &name, &mut errors);
                 pcnt_units = byte_prop(child, "units", &name, &mut errors);
             }
+            "adc" => adc = parse_adc(child, &name, &mut errors),
             other => errors.push(format!("chip `{name}`: unknown property `{other}`")),
         }
     }
@@ -137,6 +147,7 @@ fn parse_chip(node: &KdlNode) -> Result<ChipInfo, Vec<String>> {
         rmt,
         ledc,
         pcnt_units,
+        adc,
     })
 }
 
@@ -153,6 +164,19 @@ fn parse_pins(node: &KdlNode, chip: &str, errors: &mut Vec<String>) -> Option<Pi
         flash: pin_list(node, "flash", chip, errors),
         strapping: pin_list(node, "strapping", chip, errors),
     })
+}
+
+fn parse_adc(node: &KdlNode, chip: &str, errors: &mut Vec<String>) -> Option<AdcCaps> {
+    reject_unknown_props(node, &["adc1", "adc2"], chip, errors);
+    let adc1 = pin_list(node, "adc1", chip, errors);
+    let adc2 = pin_list(node, "adc2", chip, errors);
+    if adc1.is_empty() {
+        errors.push(format!(
+            "chip `{chip}`: `adc` needs a non-empty `adc1` pin list"
+        ));
+        return None;
+    }
+    Some(AdcCaps { adc1, adc2 })
 }
 
 fn parse_ledc(node: &KdlNode, chip: &str, errors: &mut Vec<String>) -> Option<LedcCaps> {

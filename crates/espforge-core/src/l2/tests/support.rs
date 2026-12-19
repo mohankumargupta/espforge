@@ -98,7 +98,7 @@ pub(super) fn lower_sealed_with(
     src: &str,
     meta: crate::l2::core::CoreSettings,
     session: &Session,
-) -> Result<crate::l0::Board, Vec<Diagnostic>> {
+) -> Result<crate::l2::board::ResolvedBoard, Vec<Diagnostic>> {
     let parsed = parse_espf(src);
     let section = |name: &str| parsed.sections.get(name).map(Vec::as_slice).unwrap_or(&[]);
     let resolved = crate::l2::options::resolve(
@@ -118,7 +118,7 @@ pub(super) fn lower_sealed_with(
     .map(|lowered| lowered.board)
 }
 
-pub(super) fn lower_sealed(src: &str) -> Result<crate::l0::Board, Vec<Diagnostic>> {
+pub(super) fn lower_sealed(src: &str) -> Result<crate::l2::board::ResolvedBoard, Vec<Diagnostic>> {
     lower_sealed_with(src, meta(), &Session::bundled())
 }
 

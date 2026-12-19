@@ -1,7 +1,0 @@
-case: fixtures/manifests/nxp74hc595.kdl/validate
-exit: 0
---- stdout
-validated `<nxp74hc595>` from '{WORK}/fixtures/manifests/nxp74hc595.kdl' (1 dependencies); nothing written
-
---- stderr
-

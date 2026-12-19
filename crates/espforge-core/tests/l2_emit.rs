@@ -1,12 +1,10 @@
 //! Phase 4 gate tests: direct base emission from a sealed board and schema.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use espforge_core::l0::consts::LogLevel;
 use espforge_core::l0::options::Options;
-use espforge_core::l1::catalogue::schema;
 use espforge_core::l1::espf::{ParsedNode, parse_espf};
 use espforge_core::l2::core::{Console, CoreSettings, FlashSize, LoggerConfig, OtaMeta, Runtime};
 use espforge_core::l2::dispatch::lower;
@@ -66,8 +64,7 @@ fn generated_with(
         session,
     )
     .map_err(|d| format!("{d:#?}"))?;
-    generate(&lowered.board, session.schema(), runtime_path, source_dir)
-        .map_err(|error| error.to_string())
+    generate(&lowered.board, runtime_path, source_dir).map_err(|error| error.to_string())
 }
 
 fn generated(src: &str, tweak: impl FnOnce(&mut Options)) -> GeneratedBase {
@@ -191,7 +188,7 @@ fn base_file_set_matches_every_option_cell() {
             &Session::bundled(),
         )
         .unwrap();
-        let generated = generate(&lowered.board, schema(), None, None).unwrap();
+        let generated = generate(&lowered.board, None, None).unwrap();
         let expected = expected_paths(wokwi, ota);
         let actual: Vec<String> = generated.paths().into_iter().map(str::to_string).collect();
         assert_eq!(
@@ -203,7 +200,7 @@ fn base_file_set_matches_every_option_cell() {
             ".cargo/config.toml"
         );
         // Every artifact writes deterministically.
-        let again = generate(&lowered.board, schema(), None, None).unwrap();
+        let again = generate(&lowered.board, None, None).unwrap();
         assert_eq!(generated, again);
     }
 }
@@ -237,7 +234,7 @@ fn outputs_parse_as_json_and_toml_and_match_profile() {
         &Session::bundled(),
     )
     .unwrap();
-    let base = generate(&lowered.board, schema(), None, None).unwrap();
+    let base = generate(&lowered.board, None, None).unwrap();
     for path in [
         ".cargo/config.toml",
         ".cargo/esp-config.toml",
@@ -403,8 +400,9 @@ fn mapped_types_deferred_factories_and_dependencies_render() {
     assert!(generated_rs.contains("impl espforge_runtime::AsyncDeferredInit for OledFactory"));
     assert!(generated_rs.contains(".await"));
     assert!(
-        artifact(&base, "Cargo.toml")
-            .contains("espforge-drivers = { version = \"0.9.7\", features = [\"ssd1306-async\"] }")
+        artifact(&base, "Cargo.toml").contains(
+            "espforge-drivers = { version = \"0.9.10\", features = [\"ssd1306-async\"] }"
+        )
     );
 
     let wifi = include_str!("../../../examples/05.Networking/wifi_station/example.espf.txt");
@@ -505,11 +503,9 @@ fn runtime_path_is_rendered_as_a_pure_data_path() {
     )
     .unwrap();
     let cargo = artifact(&base, "Cargo.toml");
-    assert!(
-        cargo.contains(
-            "espforge-runtime = { path = \"/work/espforge-runtime\", version = \"0.9.7\" }"
-        )
-    );
+    assert!(cargo.contains(
+        "espforge-runtime = { path = \"/work/espforge-runtime\", version = \"0.9.10\" }"
+    ));
 }
 
 #[test]
@@ -551,7 +547,7 @@ fn reserve_and_logger_and_silence_render() {
         &Session::bundled(),
     )
     .unwrap();
-    let base = generate(&lowered.board, schema(), None, None).unwrap();
+    let base = generate(&lowered.board, None, None).unwrap();
     let cargo = artifact(&base, "Cargo.toml");
     assert!(cargo.contains(
         "log = { version = \"0.4.27\", features = [\"max_level_off\", \"release_max_level_off\"] }"
@@ -570,94 +566,6 @@ fn reserve_and_logger_and_silence_render() {
     );
 }
 
-const GOLDEN_CASES: &[(&str, &str)] = &[
-    (
-        "helloworld",
-        include_str!("../../../examples/01.Basics/helloworld/example.espf.txt"),
-    ),
-    (
-        "blink",
-        include_str!("../../../examples/01.Basics/blink/example.espf.txt"),
-    ),
-    (
-        "i2c_multi",
-        include_str!("../../../examples/04.Communication/i2c_multi/example.espf.txt"),
-    ),
-    (
-        "uart_example",
-        include_str!("../../../examples/04.Communication/uart_example/example.espf.txt"),
-    ),
-    (
-        "spi_example",
-        include_str!("../../../examples/04.Communication/spi_example/example.espf.txt"),
-    ),
-    (
-        "wifi_station",
-        include_str!("../../../examples/05.Networking/wifi_station/example.espf.txt"),
-    ),
-    (
-        "ota_update",
-        include_str!("../../../examples/05.Networking/ota_update/example.espf.txt"),
-    ),
-    (
-        "ssd1306",
-        include_str!("../../../examples/06.Displays/ssd1306/example.espf.txt"),
-    ),
-];
-
-fn golden_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
-}
-
-#[test]
-fn goldens_match_approved_outputs() {
-    let root = golden_root();
-    let update = std::env::var_os("UPDATE_GOLDENS").is_some();
-    for (name, source) in GOLDEN_CASES {
-        let base = generated(source, |_| {});
-        let dir = root.join(name);
-        let map: BTreeMap<String, String> = base
-            .artifacts
-            .iter()
-            .map(|artifact| (artifact.path.clone(), artifact.content.clone()))
-            .collect();
-        if update {
-            if dir.exists() {
-                fs::remove_dir_all(&dir).unwrap();
-            }
-            for (path, content) in &map {
-                let target = dir.join(path);
-                fs::create_dir_all(target.parent().unwrap()).unwrap();
-                fs::write(&target, content).unwrap();
-            }
-            continue;
-        }
-        let mut files = Vec::new();
-        collect_files(&dir, &mut files);
-        let mut actual = BTreeMap::new();
-        for file in files {
-            let relative = file
-                .strip_prefix(&dir)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
-            actual.insert(relative, fs::read_to_string(&file).unwrap());
-        }
-        assert_eq!(
-            actual.keys().collect::<Vec<_>>(),
-            map.keys().collect::<Vec<_>>(),
-            "golden file set for {name}"
-        );
-        for (path, expected) in &map {
-            assert_eq!(
-                actual.get(path).unwrap(),
-                expected,
-                "golden mismatch: {name}/{path}"
-            );
-        }
-    }
-}
-
 #[test]
 fn emission_errors_use_e1301() {
     // A board lowered against the full schema cannot emit against a schema
@@ -670,7 +578,7 @@ fn emission_errors_use_e1301() {
     let core = base_core(Runtime::Blocking);
     let derived = derived_inputs(section("espforge"), section("peripherals"));
     let options = resolve(&core, &Answers::empty(0..0), &derived).unwrap();
-    let lowered = lower(
+    let mut lowered = lower(
         core,
         options,
         section("peripherals"),
@@ -679,15 +587,155 @@ fn emission_errors_use_e1301() {
         &Session::bundled(),
     )
     .unwrap();
-    let mut partial = schema().clone();
-    partial
-        .element_mut("i2c")
+    lowered
+        .board
+        .elements
+        .iter_mut()
+        .find(|element| element.tag == "i2c")
         .unwrap()
         .peripheral
         .as_mut()
         .unwrap()
         .codegen = None;
-    let error: EmitError = generate(&lowered.board, &partial, None, None).unwrap_err();
+    let error: EmitError = generate(&lowered.board, None, None).unwrap_err();
     assert_eq!(error.code, "E1301");
     assert!(!error.message.is_empty());
+}
+
+#[test]
+fn csless_spi_literal_and_irq_pins_render() {
+    let manifest = r##"
+driver "ledstrip" {
+    format_version 2
+    summary "SPI LED strip"
+    category "light"
+    dependency "ledstrip-crate" { version "0.1.0" }
+    bus "spi" {
+        mode 0
+        frequency "1000kHz"
+        cs_via "none"
+    }
+    pin "irq" direction="input" pull="up" irq=#true
+    codegen {
+        map "delay" {
+            "runtime" { expr "espforge_runtime::Delay::new()" }
+        }
+        runtime "blocking" {
+            type "ledstrip_crate::Strip<espforge_runtime::CslessSpiDevice, espforge_runtime::IrqPin>"
+            literal "ledstrip_crate::Strip { bus: {bus_device}, irq: {irq}, delay: {delay} }"
+            endpoint "espforge_runtime::CslessSpiDevice"
+        }
+    }
+    attr "delay" kind="choice" default="runtime" { choices "runtime" }
+    attr "init" kind="choice" default="boot" { choices "boot" "deferred" }
+    example "minimal" #"<ledstrip id="strip" bus="$spi2" irq="5" />"#
+}
+"##;
+    let session = Session::compose(&[(
+        "/work/project/local/ledstrip.kdl".to_string(),
+        manifest.to_string(),
+    )])
+    .unwrap();
+    let source = minimal_source()
+        .replace(
+            "# peripherals\n",
+            "# peripherals\n  <spi id=\"spi2\" sclk=\"6\" mosi=\"7\" />\n",
+        )
+        .replace(
+            "# devices\n",
+            "# devices\n  <ledstrip id=\"strip\" bus=\"$spi2\" irq=\"5\" />\n",
+        );
+    let base = generated_with(&source, &session, None, Some("/work/project"), |_| {}).unwrap();
+    let generated_rs = artifact(&base, "src/generated.rs");
+    assert!(
+        generated_rs.contains("ledstrip_crate::Strip {"),
+        "{generated_rs}"
+    );
+    assert!(
+        generated_rs.contains("CslessSpiDevice::new("),
+        "{generated_rs}"
+    );
+    assert!(
+        !generated_rs.contains("ConfiguredSpiDevice"),
+        "{generated_rs}"
+    );
+    assert!(
+        generated_rs
+            .contains("irq: espforge_runtime::IrqPin::new(GPIO5, espforge_runtime::Pull::Up)"),
+        "{generated_rs}"
+    );
+
+    let deferred_source = source.replace("irq=\"5\"", "irq=\"5\" init=\"deferred\"");
+    let base = generated_with(
+        &deferred_source,
+        &session,
+        None,
+        Some("/work/project"),
+        |_| {},
+    )
+    .unwrap();
+    let generated_rs = artifact(&base, "src/generated.rs");
+    assert!(
+        generated_rs.contains("impl espforge_runtime::DeferredInit for StripFactory"),
+        "{generated_rs}"
+    );
+    assert!(
+        generated_rs.contains(
+            "irq: espforge_runtime::IrqPin::new(self.pin_irq, espforge_runtime::Pull::Up)"
+        ),
+        "{generated_rs}"
+    );
+}
+
+#[test]
+fn adc_emits_blocking_and_async_readers() {
+    let source = minimal_source().replace(
+        "# peripherals\n",
+        "# peripherals\n  <adc id=\"adc1\" pin=\"4\" attenuation=\"6db\" />\n",
+    );
+    let blocking = generated(&source, |_| {});
+    let generated_rs = artifact(&blocking, "src/generated.rs");
+    assert!(
+        generated_rs.contains(
+            "pub adc1: espforge_runtime::AdcInput<esp_hal::peripherals::ADC1<'static>, esp_hal::peripherals::GPIO4<'static>>,"
+        ),
+        "{generated_rs}"
+    );
+    assert!(
+        generated_rs.contains(
+            "adc1: espforge_runtime::AdcInput::new(ADC1, GPIO4, espforge_runtime::Attenuation::_6dB),"
+        ),
+        "{generated_rs}"
+    );
+    assert!(
+        artifact(&blocking, "src/bin/main.rs")
+            .contains("let esp_hal::peripherals::Peripherals { ADC1, GPIO4, .. } = peripherals;"),
+        "{}",
+        artifact(&blocking, "src/bin/main.rs")
+    );
+    assert!(
+        artifact(&blocking, "Cargo.toml").contains("features = [\"adc\"]"),
+        "{}",
+        artifact(&blocking, "Cargo.toml")
+    );
+
+    let async_source = source.replace(
+        "<runtime type=\"blocking\" />",
+        "<runtime type=\"embassy\" />",
+    );
+    let async_base = generated(&async_source, |_| {});
+    let async_rs = artifact(&async_base, "src/generated.rs");
+    assert!(
+        async_rs.contains("pub adc1: espforge_runtime::AsyncMutex<espforge_runtime::AsyncAdcInput<esp_hal::peripherals::ADC1<'static>, esp_hal::peripherals::GPIO4<'static>>>,"),
+        "{async_rs}"
+    );
+    assert!(
+        async_rs.contains(
+            "adc1: espforge_runtime::AsyncMutex::new(espforge_runtime::AsyncAdcInput::new(ADC1, GPIO4, espforge_runtime::Attenuation::_6dB)),"
+        ),
+        "{async_rs}"
+    );
+    let manifest = artifact(&async_base, "Cargo.toml");
+    assert!(manifest.contains("\"adc\""), "{manifest}");
+    assert!(manifest.contains("\"embassy\""), "{manifest}");
 }

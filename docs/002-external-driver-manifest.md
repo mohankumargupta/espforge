@@ -2,7 +2,7 @@
 
 A driver manifest describes one `<tag />`: the arguments a user may write, the
 bus it binds to, and the Rust type and constructor `espforge` emits into
-`src/generated.rs`. Bundled manifests live in `crates/espforge-core/data/manifests/`
+`src/generated.rs`. Bundled manifests live in `crates/espforge-drivers-manifest/manifests/`
 and are baked into the compiler at build time; a project may also supply its own. Every manifest is `format_version 2`: an
 `element` file that still carries `device_recipe`, `crate` or `expose` is
 rejected with a "removed v1 driver format" error naming that node, and §1 is
@@ -114,14 +114,16 @@ inside `allowed` when both are written.
 | `mode 0` | SPI mode 0-3, applied before each transaction. |
 | `frequency "40000kHz"` | Clock, applied before each transaction. |
 | `cs_polarity "active-low"` | `active-low` (default) or `active-high`. |
-| `cs_via "pin_or_ref"` | How `cs=` is accepted. `pin_or_ref` is the only form today. |
+| `cs_via "pin_or_ref"` | How `cs=` is accepted: a bare GPIO number or a `$<gpio>` reference (the default). |
+| `cs_via "none"` | No chip-select line: the element gets no `cs` attribute, `{cs_pin}` is refused, and emission uses a CS-less SPI endpoint (`CslessSpiDevice` / `CslessAsyncSpiDevice`). Use this for parts that drive the SPI wires as a plain clock and data pair (SPI LED strips, for example). |
 
-The element always gets a required `cs` attribute (a bare GPIO number or a
-`$<gpio>` reference). Declaring `mode` or `frequency` also gives the element
-optional `mode` and `frequency` attributes, defaulting to `0` and
-`40000kHz`; the device applies them before every transfer, which is what lets
-two parts with different modes share one controller. Without those children the
-project's bus configuration is left alone. There is no CS-less SPI form yet.
+With `cs_via "pin_or_ref"` (the default) the element gets a required `cs`
+attribute. With `cs_via "none"` it gets none, and the endpoint owns no chip
+select. Declaring `mode` or `frequency` also gives the element optional `mode`
+and `frequency` attributes, defaulting to `0` and `40000kHz`; the device
+applies them before every transfer, which is what lets two parts with
+different modes share one controller. Without those children the project's
+bus configuration is left alone.
 
 ### `bus "uart"`
 
@@ -195,6 +197,7 @@ pin "backlight" direction="output" default_level="high" optional=#true
 | `pull` | `up`, `down`, `none` | `none` | Not on an `output`. |
 | `optional` | `#true`, `#false` | `#false` | An absent optional pin is not claimed. |
 | `via` | `ref`, `pin_or_ref` | `pin_or_ref` | `ref` restores the strict `$<gpio>` form. |
+| `irq` | `#true`, `#false` | `#false` | Input or bidirectional only. The driver receives an `espforge_runtime::IrqPin` instead of a plain input pin. |
 
 Each pin becomes an element attribute. By default it is `PinOrRef`: the user
 writes a bare GPIO number (`clk="6"`) or a `$<gpio>` reference
@@ -203,12 +206,20 @@ writes a bare GPIO number (`clk="6"`) or a `$<gpio>` reference
 synthesizes a plain reference instead, for a driver that always wants that
 direction check.
 
+An `irq=#true` pin receives `espforge_runtime::IrqPin` in both boot and
+deferred construction. `IrqPin` implements `embedded_hal::digital::InputPin`
+and, on an embassy project, has async edge-wait helpers: `wait_for_high`,
+`wait_for_low`, `wait_for_rising_edge`, `wait_for_falling_edge` and
+`wait_for_any_edge`. Declaring `irq=#true` on an `output` or `open_drain` pin
+is a load error.
+
 The concrete Rust type `{bus}`-style pin holes receive:
 
 | Direction | Rust type |
 |---|---|
 | `output` | `esp_hal::gpio::Output<'static>` (`espforge_runtime::OutputPin`) |
 | `input` | `esp_hal::gpio::Input<'static>` (`espforge_runtime::InputPin`) |
+| `input` with `irq=#true` | `espforge_runtime::IrqPin` |
 | `bidirectional` | `espforge_runtime::Bidirectional` |
 | `open_drain` | `espforge_runtime::OpenDrainPin` |
 
@@ -357,12 +368,29 @@ Inside a `runtime` block there are up to six keys:
   The Rust type of the field stored in `pub struct Devices`.
   *(You have to spell out the concrete generic parameters like `<CriticalSectionDevice<...>, Delay>` because Rust struct fields cannot use `impl Trait` or `_`.)*
 
-* **`constructor "..."`** *(required)*
-  The function call that builds the driver. It must be a plain function/method
-  call (`Crate::Type::new(...)`) with a plain path — no turbofish. On a bus
-  device its **first argument must always be `{bus_device}`** (or
-  `{spi_device}`), or wrap that hole in the first argument. A busless driver
-  has no bus to place and takes its own arguments in any order.
+* **`constructor "..."`** *(required; or `literal "..."`)*
+  The function call that builds the driver. It must be a function/method call
+  (`Crate::Type::new(...)`). The path may carry a turbofish or generic
+  arguments: `tm1637_embedded_hal::TM1637::<4, tm1637_embedded_hal::tokens::Blocking>::new(...)`
+  and `Type<Model>::new(...)` are accepted. On a bus device its **first
+  argument must always be `{bus_device}`** (or `{spi_device}`), or wrap that
+  hole in the first argument. A busless driver has no bus to place and takes its
+  own arguments in any order.
+
+  A driver built with a struct literal writes `literal` instead of
+  `constructor`:
+
+  ```kdl
+  runtime "blocking" {
+      type "demo::Demo<...>"
+      literal "demo::Demo { bus: {bus_device}, address: {address}, delay: {delay} }"
+  }
+  ```
+
+  The literal is `Type { field: value, .. }` with the same argument rules as a
+  constructor: each field value is a `{hole}` of its own or a fixed expression,
+  the bus appears exactly once on a bus device, and a `runtime` block has
+  either `constructor` or `literal`, never both.
 
 * **`endpoint "..."`** *(optional; required for a deferred or async bus device)*
   When a user sets `init="deferred"` (or uses an async driver, which is always
@@ -680,8 +708,8 @@ Loading a manifest checks, before any project is generated:
 - the constructor slots against the declared pins and attributes.
 
 The regression corpus is in `crates/espforge-core/src/l1/driver_parse.rs` and
-its tests plus the compatibility corpus (`cargo xtask compat`); generated code is
-checked by `crates/espforge/tests/golden_projects.rs` and
+its tests; generated code is checked by
+`crates/espforge/tests/compile_examples.rs` and
 `crates/espforge/tests/offline_generation.rs`. A new manifest needs an example
 and a regression test for every new rejection.
 
@@ -692,15 +720,9 @@ and a regression test for every new rejection.
 These are deliberately absent. The order they would land in was tracked by
 `plandriverfixes.md`, which now lives only in git history.
 
-- **CS-less SPI.** `cs_via` accepts only `"pin_or_ref"`, and `cs` is always a
-  required attribute. `ws2812b`/`apa102` over SPI need a CS-less bus endpoint.
-- **Struct-literal constructors and turbofish.** A `constructor` is a plain
-  `Type::new(..)` path; `literal "Type { .. }"` and `Type::<Model>::new` are
-  not implemented.
 - **Other transports.** Bus kinds are `i2c`, `spi`, `uart` and `none`. There is
-  no `<onewire>`, `<adc>`, or shared UART peripheral yet.
+  no `<onewire>` or shared UART peripheral yet.
 - **Manifest constraints and aliases.** No `requires_alloc` and no
   `alias "sht30"` tag aliases.
 - **Deeper composition.** `compose` is one level; a composed driver may not
   compose another.
-- **Interrupt pins.** `pin "..." irq=#true` has no generated edge-wait API.

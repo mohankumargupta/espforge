@@ -5,6 +5,7 @@
 //! stays hand-written: it needs single-class behaviour (a second naming route
 //! and framing) that the catalogue deliberately does not encode.
 
+pub mod adc;
 pub mod gpio;
 pub mod recipe;
 pub mod reserve;

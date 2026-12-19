@@ -74,10 +74,10 @@ check-fast:
 # The two cores the examples target: catches a `cfg` that only exists on riscv.
 check-target:
     @echo "==> [check-target] check runtime and drivers on riscv32"
-    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imc-unknown-none-elf -F esp-hal/esp32c3 -F esp-println/esp32c3 -F esp-println/auto
-    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imc-unknown-none-elf -F esp-hal/esp32c3 -F esp-println/esp32c3 -F esp-println/auto -F espforge-runtime/embassy
-    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imac-unknown-none-elf -F esp-hal/esp32c6 -F esp-println/esp32c6 -F esp-println/auto
-    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imac-unknown-none-elf -F esp-hal/esp32c6 -F esp-println/esp32c6 -F esp-println/auto -F espforge-runtime/embassy
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imc-unknown-none-elf -F esp-hal/esp32c3 -F esp-println/esp32c3 -F esp-println/auto -F espforge-runtime/adc
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imc-unknown-none-elf -F esp-hal/esp32c3 -F esp-println/esp32c3 -F esp-println/auto -F espforge-runtime/embassy -F espforge-runtime/adc
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imac-unknown-none-elf -F esp-hal/esp32c6 -F esp-println/esp32c6 -F esp-println/auto -F espforge-runtime/adc
+    cargo check -q -p espforge-runtime -p espforge-drivers --target riscv32imac-unknown-none-elf -F esp-hal/esp32c6 -F esp-println/esp32c6 -F esp-println/auto -F espforge-runtime/embassy -F espforge-runtime/adc
 
 # Mutation testing (weekly, opt-in: needs `cargo install cargo-mutants`).
 mutants:
@@ -85,19 +85,18 @@ mutants:
     @echo "==> [mutants] espforge-core, espforge-pkg, espforge"
     cargo mutants -p espforge-core -p espforge-pkg -p espforge
 
-# The manual CI workflow's steps, run locally. Safe by construction: AGENTS.md
-# forbids editing .github/workflows, so this recipe is the per-change gate and
-# the workflow stays the release-day one.
+# The full local gate: formatting, workspace clippy, layer check, target
+# checks, workspace tests and the generated-project compile gate.
 check-full: check-fast check-target
     @echo "==> [check-full] workspace tests + generated-project compile"
     cargo test --workspace
-    cargo test -p espforge --test golden_projects -- --ignored
+    cargo test -p espforge --test compile_examples -- --ignored
 
-# Every gate CI can run, in the order CI runs them.
+# Every local gate, in the order they run.
 gates: check-fast check-target
     @echo "==> [gates] host suite"
     cargo test --workspace
-    cargo test -p espforge --test golden_projects -- --ignored
+    cargo test -p espforge --test compile_examples -- --ignored
 
 # Install the pre-push hook that runs `check-full`.
 install-hooks:

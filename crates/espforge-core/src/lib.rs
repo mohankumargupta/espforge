@@ -3,8 +3,6 @@
 //! Layers (one way only): `l0` pure ingredients, `l1` formats and baked
 //! catalogue, `l2` pure lowering and emission, `l3` session and workspace I/O.
 //! Only the `l3` API is re-exported here.
-//!
-//! Phase 0 scaffold: the layers land phase by phase.
 
 /// Layer 0: pure ingredients.
 #[path = "l0/lib.rs"]

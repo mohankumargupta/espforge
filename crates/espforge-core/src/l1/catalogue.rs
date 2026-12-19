@@ -16,12 +16,12 @@ use super::driver_parse::{
 };
 #[allow(unused_imports)]
 use super::schema::{
-    AttrDef, AttrKind, AttributeDef, BindingContract, BindingStyle, CapabilityDef, Codegen,
-    CodegenMode, CodegenRuntime, Compat, CsPolarity, DeviceValue, DeviceValueKind, Direction,
-    Element, EndpointTemplate, Example, IdLimit, IdRule, Kind, OptValue, OptionDef, ParamKind,
-    PartAttr, PartSource, PeripheralDecl, PeripheralKind, PeripheralName, PeripheralParam,
-    PeripheralPin, PeripheralSlot, PinDirection, PinUsage, Recipe, Requires, Schema, Section,
-    ServiceField, ServiceRecipe, UniqueParam, ValueKind,
+    AttrDef, AttrKind, BindingContract, BindingStyle, Codegen, CodegenMode, CodegenRuntime, Compat,
+    CsPolarity, DeviceValue, DeviceValueKind, Direction, Element, EndpointTemplate, Example,
+    IdLimit, IdRule, Kind, OptValue, OptionDef, ParamKind, PartAttr, PartSource, PeripheralDecl,
+    PeripheralKind, PeripheralName, PeripheralParam, PeripheralPin, PeripheralSlot, PinDirection,
+    PinUsage, Recipe, Requires, Schema, Section, ServiceField, ServiceRecipe, TlsPolicy,
+    UniqueParam,
 };
 
 include!(concat!(env!("OUT_DIR"), "/bundled.rs"));
@@ -31,11 +31,7 @@ pub fn schema() -> &'static Schema {
     &BUNDLED_SCHEMA
 }
 
-/// The bundled chip string table blob and offsets.
-pub fn chip_string_blob() -> &'static [u8] {
-    CHIP_STR_BLOB
-}
-
-pub fn chip_string_offsets() -> &'static [u32] {
-    CHIP_STR_OFFSETS
+/// Every bundled driver manifest tag, sorted by file stem.
+pub fn driver_tags() -> &'static [&'static str] {
+    BUNDLED_DRIVER_TAGS
 }

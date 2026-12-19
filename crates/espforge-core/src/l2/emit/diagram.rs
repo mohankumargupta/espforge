@@ -1,15 +1,15 @@
 //! Base `diagram.json`, `wokwi.toml` and `partitions.csv`.
 
-use crate::l0::board::Board;
 use crate::l0::consts::FlashSize;
 use crate::l1::chips;
+use crate::l2::board::ResolvedBoard;
 
 use super::config::{chip_name, target};
 use super::templates::{EmitResult, board_text, bug, crate_name};
 use super::writer::{json_string, toml_string};
 
 /// The emitted `diagram.json`.
-pub fn diagram(board: &Board) -> EmitResult<String> {
+pub fn diagram(board: &ResolvedBoard) -> EmitResult<String> {
     let chip = chip_name(board)?;
     let board_id =
         chips::wokwi_board(chip).ok_or_else(|| bug(format!("`{chip}` has no Wokwi board")))?;
@@ -41,7 +41,7 @@ pub fn diagram(board: &Board) -> EmitResult<String> {
 }
 
 /// The emitted `wokwi.toml`.
-pub fn wokwi(board: &Board) -> EmitResult<String> {
+pub fn wokwi(board: &ResolvedBoard) -> EmitResult<String> {
     let name = crate_name(board_text(board, board.meta.name));
     let firmware = format!("target/{}/debug/{}", target(board)?, name);
     Ok(format!(
@@ -51,7 +51,7 @@ pub fn wokwi(board: &Board) -> EmitResult<String> {
 }
 
 /// The emitted `partitions.csv`.
-pub fn partitions(board: &Board) -> String {
+pub fn partitions(board: &ResolvedBoard) -> String {
     let total = match board.options.flash_size_kind() {
         FlashSize::Mb2 => 2 * 1024 * 1024,
         FlashSize::Mb4 => 4 * 1024 * 1024,

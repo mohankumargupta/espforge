@@ -172,6 +172,14 @@ mod hw {
     #[cfg(feature = "pcnt")]
     pub use pcnt::*;
 
+    /// On-chip ADC inputs ([`AdcInput`], [`AsyncAdcInput`], [`Attenuation`]),
+    /// behind the `adc` feature: a project with no `<adc>` never compiles
+    /// `esp_hal::analog::adc`.
+    #[cfg(feature = "adc")]
+    mod adc;
+    #[cfg(feature = "adc")]
+    pub use adc::*;
+
     /// The Wi-Fi station driver ([`WifiStation`], [`WifiConfig`], [`WifiError`]),
     /// behind the `wifi` feature: a project with no radio never compiles it.
     #[cfg(feature = "wifi")]
@@ -524,6 +532,82 @@ mod hw {
         fn set_high(&mut self) -> Result<(), Self::Error> {
             self.release();
             Ok(())
+        }
+    }
+
+    /// An interrupt-capable input line.
+    ///
+    /// A manifest declares `pin "irq" direction="input" pull="up" irq=#true`
+    /// and the driver receives this wrapper instead of a plain `InputPin`.
+    /// It implements [`embedded_hal::digital::InputPin`] for drivers that only
+    /// read the level, and adds async edge-wait helpers: on an embassy board
+    /// `wait_for_rising_edge().await` (and its siblings) suspends the task until
+    /// the line changes.
+    pub struct IrqPin {
+        pin: Input<'static>,
+    }
+
+    impl IrqPin {
+        /// `pin` is the line moved in by value; `pull` is the resistor it reads
+        /// through.
+        pub fn new(pin: impl EspInputPin + 'static, pull: Pull) -> Self {
+            Self {
+                pin: Input::new(pin, InputConfig::default().with_pull(pull)),
+            }
+        }
+
+        /// Whether the line reads high.
+        pub fn is_high(&self) -> bool {
+            self.pin.is_high()
+        }
+
+        /// Whether the line reads low.
+        pub fn is_low(&self) -> bool {
+            self.pin.is_low()
+        }
+
+        /// Wait until the line is high.
+        #[cfg(feature = "embassy")]
+        pub async fn wait_for_high(&mut self) {
+            self.pin.wait_for_high().await;
+        }
+
+        /// Wait until the line is low.
+        #[cfg(feature = "embassy")]
+        pub async fn wait_for_low(&mut self) {
+            self.pin.wait_for_low().await;
+        }
+
+        /// Wait for a low-to-high transition.
+        #[cfg(feature = "embassy")]
+        pub async fn wait_for_rising_edge(&mut self) {
+            self.pin.wait_for_rising_edge().await;
+        }
+
+        /// Wait for a high-to-low transition.
+        #[cfg(feature = "embassy")]
+        pub async fn wait_for_falling_edge(&mut self) {
+            self.pin.wait_for_falling_edge().await;
+        }
+
+        /// Wait for either edge.
+        #[cfg(feature = "embassy")]
+        pub async fn wait_for_any_edge(&mut self) {
+            self.pin.wait_for_any_edge().await;
+        }
+    }
+
+    impl embedded_hal::digital::ErrorType for IrqPin {
+        type Error = core::convert::Infallible;
+    }
+
+    impl embedded_hal::digital::InputPin for IrqPin {
+        fn is_high(&mut self) -> Result<bool, Self::Error> {
+            Ok(self.pin.is_high())
+        }
+
+        fn is_low(&mut self) -> Result<bool, Self::Error> {
+            Ok(self.pin.is_low())
         }
     }
 

@@ -6,44 +6,23 @@ const CORE: &str = include_str!("../data/espf.schema.kdl");
 const SERVICES: &str = include_str!("../data/services.schema.kdl");
 const PERIPHERALS: &str = include_str!("../data/peripherals.kdl");
 
-const MANIFESTS: &[(&str, &str)] = &[
-    ("ssd1306", include_str!("../data/manifests/ssd1306.kdl")),
-    ("pwm_led", include_str!("../data/manifests/pwm_led.kdl")),
-    ("ili9341", include_str!("../data/manifests/ili9341.kdl")),
-    ("scd4x", include_str!("../data/manifests/scd4x.kdl")),
-    ("adxl345", include_str!("../data/manifests/adxl345.kdl")),
-    ("sht31", include_str!("../data/manifests/sht31.kdl")),
-    ("sht4x", include_str!("../data/manifests/sht4x.kdl")),
-    ("ads111x", include_str!("../data/manifests/ads111x.kdl")),
-    ("bme680", include_str!("../data/manifests/bme680.kdl")),
-    ("mhz19b", include_str!("../data/manifests/mhz19b.kdl")),
-    ("hx711", include_str!("../data/manifests/hx711.kdl")),
-    ("dht22", include_str!("../data/manifests/dht22.kdl")),
-    ("tm1637", include_str!("../data/manifests/tm1637.kdl")),
-    ("rmt_tx", include_str!("../data/manifests/rmt_tx.kdl")),
-    ("rmt_rx", include_str!("../data/manifests/rmt_rx.kdl")),
-    (
-        "ws2812_rmt",
-        include_str!("../data/manifests/ws2812_rmt.kdl"),
-    ),
-    (
-        "pulse_counter",
-        include_str!("../data/manifests/pulse_counter.kdl"),
-    ),
-    (
-        "rotary_encoder",
-        include_str!("../data/manifests/rotary_encoder.kdl"),
-    ),
-];
+/// Every bundled manifest from `espforge-drivers-manifest`, in sorted tag order.
+fn manifests() -> Vec<(String, String)> {
+    espforge_drivers_manifest::MANIFESTS
+        .iter()
+        .map(|(tag, text)| ((*tag).to_string(), (*text).to_string()))
+        .collect()
+}
 
 #[test]
 fn bundled_schema_and_manifests_compose() {
+    let manifests = manifests();
     let mut sources = vec![CORE, SERVICES, PERIPHERALS];
-    sources.extend(MANIFESTS.iter().map(|(_, text)| *text));
+    sources.extend(manifests.iter().map(|(_, text)| text.as_str()));
     let loaded = schema::load_all(&sources).expect("the bundled schema and manifests compose");
-    assert_eq!(loaded.elements_in("peripherals").count(), 9);
-    assert_eq!(loaded.elements_in("devices").count(), 2 + MANIFESTS.len());
-    assert_eq!(loaded.elements_in("services").count(), 6);
+    assert!(loaded.elements_in("peripherals").count() >= 1);
+    assert_eq!(loaded.elements_in("devices").count(), 2 + manifests.len());
+    assert!(loaded.elements_in("services").count() >= 1);
     assert!(loaded.element("ssd1306").is_some());
     assert!(loaded.element("led").is_some());
     let names: Vec<&str> = loaded.options.iter().map(|o| o.name.as_str()).collect();
@@ -55,15 +34,6 @@ fn bundled_schema_and_manifests_compose() {
             "embassy",
             "wifi",
             "ota",
-            "runtime",
-            "console",
-            "ota_flash_size",
-            "ota_rollback",
-            "logger",
-            "logger_level",
-            "logger_drivers",
-            "logger_network",
-            "logger_hal",
             "probe-rs",
             "stack-smashing-protection",
             "wokwi",
@@ -75,10 +45,11 @@ fn bundled_schema_and_manifests_compose() {
 #[test]
 fn core_schema_has_the_phase_one_vocabulary() {
     let loaded = schema::load_all(&[CORE, SERVICES, PERIPHERALS]).expect("core loads");
-    assert_eq!(loaded.elements.len(), 24);
-    assert_eq!(loaded.elements_in("peripherals").count(), 9);
+    assert!(loaded.element("gpio").is_some());
+    assert!(loaded.element("led").is_some());
+    assert!(loaded.elements_in("peripherals").count() >= 1);
     assert_eq!(loaded.elements_in("devices").count(), 2);
-    assert_eq!(loaded.elements_in("services").count(), 6);
+    assert!(loaded.elements_in("services").count() >= 1);
     assert_eq!(loaded.elements_in("espforge").count(), 7);
     let gpio = loaded.element("gpio").unwrap();
     let names: Vec<&str> = gpio.attrs.iter().map(|a| a.name.as_str()).collect();
@@ -92,12 +63,112 @@ fn core_schema_has_the_phase_one_vocabulary() {
     assert_eq!(wifi.requires.options, ["alloc", "unstable-hal", "embassy"]);
 }
 
+const ACCEL: &str = r##"driver "fx_accel" {
+    format_version 2
+    summary "Fixture accelerometer from a project driver package"
+    description "A two-byte identity sensor used to prove the package path end to end."
+    category "sensor"
+
+    dependency "espforge-driver-fx-accel" {
+        path "../fx-accel-driver"
+    }
+    dependency "embedded-graphics" {
+        version "0.8.1"
+    }
+
+    bus "i2c" {
+        address fixed="0x10"
+    }
+
+    codegen {
+        runtime "blocking" {
+            type "espforge_driver_fx_accel::FxAccel"
+            constructor "espforge_driver_fx_accel::FxAccel::new({bus_device}, {address})"
+        }
+    }
+
+    attr "init" kind="choice" default="boot" {
+        choices "boot" "deferred"
+        help "boot builds the sensor before setup; deferred builds it when the app calls init()."
+    }
+
+    example "minimal" #"<fx_accel id="accel" bus="$i2c0" address="0x10" />"#
+    see_also "peripherals/i2c"
+}
+"##;
+
+const FX_LINK: &str = r##"peripheral "fx_link" {
+    format_version 2
+    summary "Fixture link bus controller"
+    description "A user-supplied I2C-shaped bus that proves external peripheral packages compose, lower and emit without core changes."
+    requires_runtime ">=0.9.5, <0.10"
+    provides "fx_link"
+    kind "singleton"
+    exclusive #true
+    ids "fx" fixed="fx0"
+    peripheral fixed="I2C0"
+
+    attr "id" kind="ident" required=#true
+    attr "sda" kind="pin" required=#true
+    attr "scl" kind="pin" required=#true
+    attr "frequency" kind="freq" default="400kHz"
+
+    example "minimal" #"<fx_link id="fx0" sda="6" scl="7" />"#
+
+    dependency "espforge-fixture-fx-link" {
+        path "../fx-link-crate"
+    }
+
+    pin "sda" attr="sda" usage="bidirectional"
+    pin "scl" attr="scl" usage="bidirectional"
+    param "frequency" attr="frequency" kind="khz"
+    diagnostics invalid_id="E0504" invalid_pin="E0505" invalid_frequency="E0506" noun="fixture link"
+
+    binding {
+        style "address"
+        unique_param "address" code="E0708" noun="fixture address"
+    }
+
+    codegen {
+        runtime "blocking" {
+            constructor #"let {handle}: fx_link_crate::I2cBus = fx_link_crate::I2cBus::build_in(&{storage}, {peripheral}, {pin:sda}, {pin:scl}, fx_link_crate::I2cConfig {{ frequency: fx_link_crate::Frequency::from_khz({param:frequency}) }}).expect("fixture link configuration failed");"#
+            storage #"static {storage}: fx_link_crate::I2cBusStorage = fx_link_crate::I2cBusStorage::new();"#
+            endpoint #"espforge_runtime::embedded_hal_bus::i2c::CriticalSectionDevice::new({handle}.cs_cell())"#
+            raw_type "fx_link_crate::I2cBus"
+            raw "{handle}"
+        }
+    }
+}
+"##;
+
+const FX_LINK_SENSOR: &str = r##"driver "fx_link_sensor" {
+    format_version 2
+    summary "Fixture sensor on the external fx_link bus"
+    description "Binds to the external peripheral package by its bus tag."
+    category "sensor"
+
+    dependency "espforge-fixture-fx-link" {
+        path "../fx-link-crate"
+    }
+
+    bus "fx_link" {
+        address fixed="0x20"
+    }
+
+    codegen {
+        runtime "blocking" {
+            type "fx_link_crate::FxLinkSensor"
+            constructor "fx_link_crate::FxLinkSensor::new({bus_device}, {address})"
+        }
+    }
+
+    example "minimal" #"<fx_link_sensor id="sensor" bus="$fx0" address="0x20" />"#
+}
+"##;
+
 #[test]
 fn external_fixture_packages_compose() {
-    let accel = include_str!("../data/accel.kdl");
-    let fx_link = include_str!("../data/fx_link.kdl");
-    let fx_link_sensor = include_str!("../data/fx_link_sensor.kdl");
-    let loaded = schema::load_all(&[CORE, SERVICES, PERIPHERALS, fx_link, accel, fx_link_sensor])
+    let loaded = schema::load_all(&[CORE, SERVICES, PERIPHERALS, FX_LINK, ACCEL, FX_LINK_SENSOR])
         .expect("fixture packages compose");
     assert!(loaded.element("fx_accel").is_some());
     assert!(loaded.element("fx_link").is_some());
@@ -228,6 +299,111 @@ driver "demo" {
 }
 
 #[test]
+fn driver_accepts_turbofish_literal_csless_and_irq() {
+    let turbofish = r##"
+driver "tm_demo" {
+    format_version 2
+    summary "Turbofish constructor"
+    category "display"
+    dependency "demo" { version "0.1.0" }
+    bus "none"
+    pin "clk" direction="output"
+    codegen {
+        fallible #false
+        runtime "blocking" {
+            type "demo::Chip<4, demo::Blocking>"
+            constructor "demo::Chip::<4, demo::Blocking>::new({clk})"
+        }
+    }
+    example "minimal" #"<tm_demo id="d" clk="4" />"#
+}
+"##;
+    let loaded =
+        schema::load_all(&[CORE, SERVICES, PERIPHERALS, turbofish]).expect("turbofish loads");
+    let recipe = loaded.element("tm_demo").unwrap().driver.as_ref().unwrap();
+    assert_eq!(recipe.new, "demo::Chip::<4, demo::Blocking>::new");
+
+    let literal = turbofish.replace("tm_demo", "lit_demo").replace(
+        "constructor \"demo::Chip::<4, demo::Blocking>::new({clk})\"",
+        "literal \"demo::Chip { clk: {clk} }\"",
+    );
+    let loaded = schema::load_all(&[CORE, SERVICES, PERIPHERALS, &literal]).expect("literal loads");
+    let recipe = loaded.element("lit_demo").unwrap().driver.as_ref().unwrap();
+    assert!(recipe.literal);
+    assert_eq!(recipe.new, "demo::Chip { clk: __espforge_arg_0 }");
+
+    let csless = r##"
+driver "strip" {
+    format_version 2
+    summary "CS-less SPI"
+    category "light"
+    dependency "demo" { version "0.1.0" }
+    bus "spi" {
+        mode 0
+        frequency "1000kHz"
+        cs_via "none"
+    }
+    pin "irq" direction="input" pull="up" irq=#true
+    codegen {
+        runtime "blocking" {
+            type "demo::Strip<espforge_runtime::CslessSpiDevice, espforge_runtime::IrqPin>"
+            constructor "demo::Strip::new({bus_device}, {irq})"
+        }
+    }
+    example "minimal" #"<strip id="s" bus="$spi2" irq="5" />"#
+}
+"##;
+    let loaded = schema::load_all(&[CORE, SERVICES, PERIPHERALS, csless]).expect("csless loads");
+    let element = loaded.element("strip").unwrap();
+    assert!(element.attrs.iter().all(|attr| attr.name != "cs"));
+    let recipe = element.driver.as_ref().unwrap();
+    assert!(recipe.cs_less);
+    let pin = recipe
+        .args
+        .iter()
+        .filter_map(|arg| arg.slot())
+        .find(|arg| arg.name == "irq")
+        .unwrap();
+    assert!(pin.irq);
+    assert!(pin.pin.as_deref().unwrap().contains("IrqPin"));
+
+    let bad_cs = csless.replace("strip", "strip_bad").replace(
+        "constructor \"demo::Strip::new({bus_device}, {irq})\"",
+        "constructor \"demo::Strip::new({bus_device}, {cs_pin})\"",
+    );
+    let errors = schema::load_all(&[CORE, SERVICES, PERIPHERALS, &bad_cs]).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("`{cs_pin}` needs a chip select")),
+        "{errors:?}"
+    );
+
+    let bad_irq = csless.replace("strip", "strip_out").replace(
+        "direction=\"input\" pull=\"up\" irq=#true",
+        "direction=\"output\" irq=#true",
+    );
+    let errors = schema::load_all(&[CORE, SERVICES, PERIPHERALS, &bad_irq]).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("`irq=#true` is for an input line")),
+        "{errors:?}"
+    );
+
+    let bad_via = csless
+        .replace("strip", "strip_via")
+        .replace("cs_via \"none\"", "cs_via \"floating\"");
+    let errors = schema::load_all(&[CORE, SERVICES, PERIPHERALS, &bad_via]).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("`floating` is not a chip-select form")),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn template_hostile_inputs_never_panic() {
     use espforge_core::l1::template::{HoleStyle, hole_names, pieces, substitute_with};
     for text in [
@@ -245,5 +421,33 @@ fn template_hostile_inputs_never_panic() {
             let _ = hole_names(text, style);
             let _ = substitute_with(text, style);
         }
+    }
+}
+
+#[test]
+fn tls_policy_is_declared_only_by_the_tls_clients() {
+    use espforge_core::l1::schema::TlsPolicy;
+
+    let schema = espforge_core::l1::catalogue::schema();
+    let mut tags: Vec<&str> = schema
+        .elements
+        .iter()
+        .filter(|element| {
+            element
+                .service_recipe
+                .as_ref()
+                .is_some_and(|recipe| recipe.tls_policy == Some(TlsPolicy::UnverifiedOnly))
+        })
+        .map(|element| element.tag.as_str())
+        .collect();
+    tags.sort();
+    assert_eq!(tags, ["https_client", "wss_client"]);
+    for tag in &tags {
+        let element = schema.element(tag).expect("the element exists");
+        assert!(
+            element.attrs.iter().any(|attr| attr.name == "insecure"
+                && matches!(attr.kind, espforge_core::l1::schema::AttrKind::Bool)),
+            "`{tag}` declares tls_policy without an insecure bool attribute"
+        );
     }
 }

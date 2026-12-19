@@ -155,16 +155,13 @@ impl ServiceRecipeElement {
             // here: the value is in `attrs`.
         }
 
-        // 6. TLS is fail-closed. The runtime has no trust store, so `embedded-tls`
-        //    runs every handshake through `UnsecureProvider` whatever the flag
-        //    says: a project that did not opt in would look secure and not be.
-        //    Until verification exists, refuse it; `insecure="true"` stays a
-        //    warning, because a development board is a legitimate use.
-        if definition
-            .attrs
-            .iter()
-            .any(|attr| attr.name == "insecure" && matches!(attr.kind, AttrKind::Bool))
-        {
+        // 6. TLS is fail-closed. A recipe that declares `tls_policy
+        //    "unverified-only"` has no trust store, so `embedded-tls` runs every
+        //    handshake through `UnsecureProvider` whatever the flag says: a
+        //    project that did not opt in would look secure and not be. Until
+        //    verification exists, refuse it; `insecure="true"` stays a warning,
+        //    because a development board is a legitimate use.
+        if let Some(crate::l1::schema::TlsPolicy::UnverifiedOnly) = recipe.tls_policy {
             if values.flag("insecure") != Some(true) {
                 return Err(cx.report(
                     codes::SERVICE_TLS_UNVERIFIED,

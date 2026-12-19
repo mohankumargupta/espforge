@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 
 use toml_edit::{DocumentMut, InlineTable, Item, Table, Value};
 
-use crate::l0::board::Board;
 use crate::l0::options::Options;
 use crate::l0::pins::PinTarget;
 use crate::l1::chips;
+use crate::l2::board::ResolvedBoard;
 use crate::l2::emit::Artifact;
 use crate::l2::emit::templates::rust_ident;
 
@@ -93,7 +93,7 @@ pub const DEFAULT_CHIP_NAME: &str = "chip";
 
 /// Layer the project's overlay files over the generated project.
 pub fn layer_overlay(
-    board: &Board,
+    board: &ResolvedBoard,
     rendered: &mut Rendered,
     overlay: &[OverlayFile],
 ) -> Result<(), OverlayError> {
@@ -364,7 +364,7 @@ pub fn with_partition_table(config: &str) -> Result<String, OverlayError> {
 pub fn render_placeholders(
     text: &str,
     file: &str,
-    board: &Board,
+    board: &ResolvedBoard,
     chip: Option<&str>,
 ) -> Result<String, OverlayError> {
     let chip_id = board.strings.get(board.meta.chip).unwrap_or("");
@@ -424,7 +424,7 @@ fn unknown_token(file: &str, token: &str) -> OverlayError {
     )
 }
 
-fn resolve_pin(board: &Board, node: &crate::l0::board::Node, role: &str) -> Option<u8> {
+fn resolve_pin(board: &ResolvedBoard, node: &crate::l2::board::Node, role: &str) -> Option<u8> {
     let role_id = board.strings.lookup(role)?;
     let line = node.pin(board, role_id)?;
     match line.target {
@@ -553,7 +553,7 @@ pub fn warning_counts(warnings: &[String]) -> BTreeMap<String, usize> {
 mod tests {
     use super::*;
 
-    fn board() -> Board {
+    fn board() -> ResolvedBoard {
         let source = crate::l3::source::resolve_source(
             None,
             Some("01.Basics/helloworld"),
@@ -569,9 +569,8 @@ mod tests {
         checked.board
     }
 
-    fn generated(board: &Board, overlay: &[OverlayFile]) -> Rendered {
-        let base =
-            crate::l2::emit::generate(board, crate::l1::catalogue::schema(), None, None).unwrap();
+    fn generated(board: &ResolvedBoard, overlay: &[OverlayFile]) -> Rendered {
+        let base = crate::l2::emit::generate(board, None, None).unwrap();
         let mut rendered = Rendered {
             artifacts: base.artifacts,
             assets: Vec::new(),
@@ -671,8 +670,7 @@ mod tests {
     fn malformed_extra_and_bad_chip_are_errors() {
         let board = board();
         let overlay = overlay_files(&[("Cargo.extra.toml", b"[dependencies")]);
-        let base =
-            crate::l2::emit::generate(&board, crate::l1::catalogue::schema(), None, None).unwrap();
+        let base = crate::l2::emit::generate(&board, None, None).unwrap();
         let mut rendered = Rendered {
             artifacts: base.artifacts,
             assets: Vec::new(),
@@ -685,8 +683,7 @@ mod tests {
             ("chip.json", br#"{"name": "i2c_scanner"}"#),
             ("chip.wasm", b"\0asm"),
         ]);
-        let base =
-            crate::l2::emit::generate(&board, crate::l1::catalogue::schema(), None, None).unwrap();
+        let base = crate::l2::emit::generate(&board, None, None).unwrap();
         let mut rendered = Rendered {
             artifacts: base.artifacts,
             assets: Vec::new(),

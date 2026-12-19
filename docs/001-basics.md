@@ -173,7 +173,7 @@ carries its own `address` (I²C) or `cs` (SPI):
 ```
 
 The available device tags and their attributes come from driver manifests in
-crates/espforge-core/data/manifests/ and compiled into `espforge`, plus any `drivers/*.kdl` beside your spec. Every
+crates/espforge-drivers-manifest/manifests/ and compiled into `espforge`, plus any `drivers/*.kdl` beside your spec. Every
 manifest carries examples, and `espforge driver list` shows the drivers a
 project has recorded. Writing a manifest is covered in
 [002-external-driver-manifest.md](002-external-driver-manifest.md).
@@ -241,9 +241,8 @@ pub fn forever(ctx: &mut Context) {
 }
 ```
 
-The generated `main` builds the devices, calls `setup` exactly once, then calls
-`forever` in an infinite loop. `device!(ctx, id)` hands out `&mut` access to
-`ctx.devices.id` (the `component!` alias is kept for old code).
+The generated `main` builds the devices, calls `setup` exactly once, then calls `forever` in an infinite loop. `device!(ctx, id)` hands out `&mut` access to
+`ctx.devices.id`.
 
 ### 4.2 Embassy (async)
 
@@ -523,6 +522,6 @@ actually became.
   `.kdl` manifest for a part that has no bundled driver.
 * `espforge examples` — the full catalogue; `espforge new` copies one as an
   editable project.
-* [`architecture/journey-blink.md`](../architecture/journey-blink.md) and the
-  other journey documents — what the generated crate does internally.
+* [`architecture.md`](architecture.md) — how the compiler and generated crate
+  are organised.
 * [`README.md`](../README.md) — install, `doctor`, Wokwi and the project layout.

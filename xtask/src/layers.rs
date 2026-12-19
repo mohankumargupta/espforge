@@ -56,6 +56,7 @@ const KNOWN_EXTERNALS: [&str; 25] = [
     "esp_metadata_generated",
     "espforge",
     "espforge_core",
+    "espforge_drivers_manifest",
     "espforge_pkg",
     "flate2",
     "include_dir",
@@ -64,7 +65,6 @@ const KNOWN_EXTERNALS: [&str; 25] = [
     "proc_macro2",
     "prettyplease",
     "quote",
-    "semver",
     "serde",
     "serde_json",
     "sha2",
@@ -423,11 +423,19 @@ fn crate_layer_reference(toks: &[Token], i: usize) -> Option<(&str, usize)> {
 /// Layer rules for a file under `crates/espforge-core/src/lX/`.
 fn check_layer_source(text: &str, file: &str, layer: usize, violations: &mut Vec<String>) {
     let toks = tokens(text);
+    if file.contains("l2/emit/")
+        && let Some(token) = toks.iter().find(|token| token.text == "Schema")
+    {
+        violations.push(format!(
+            "{file}:{}: `l2/emit` must not reference `Schema`; read `ResolvedBoard` instead",
+            token.line
+        ));
+    }
 
     let allowed_externals: &[&str] = match layer {
         0 => &[],
-        1 => &["semver", "annotate_snippets"],
-        2 => &["semver"],
+        1 => &["annotate_snippets"],
+        2 => &[],
         3 => &["sha2", "toml_edit"],
         _ => &[],
     };
@@ -647,9 +655,22 @@ fn check_manifests(root: &Path, violations: &mut Vec<String>) {
     let rules = [
         Rules {
             name: "espforge-core",
-            prod: &["semver", "annotate-snippets", "sha2", "toml_edit"],
-            build: &["esp-metadata-generated"],
-            dev: &["proptest", "tempfile", "serde_json", "toml_edit", "sha2"],
+            prod: &["annotate-snippets", "sha2", "toml_edit"],
+            build: &["esp-metadata-generated", "espforge-drivers-manifest"],
+            dev: &[
+                "espforge-drivers-manifest",
+                "proptest",
+                "tempfile",
+                "serde_json",
+                "toml_edit",
+                "sha2",
+            ],
+        },
+        Rules {
+            name: "espforge-drivers-manifest",
+            prod: &[],
+            build: &[],
+            dev: &[],
         },
         Rules {
             name: "espforge-pkg",
@@ -714,7 +735,10 @@ fn check_manifests(root: &Path, violations: &mut Vec<String>) {
                 if BANNED.contains(&dep.as_str()) {
                     violations.push(format!("{label}: banned production dependency `{dep}`"));
                 }
-                if matches!(dep.as_str(), "espforge-core" | "espforge-pkg" | "espforge") {
+                if matches!(
+                    dep.as_str(),
+                    "espforge-core" | "espforge-pkg" | "espforge" | "espforge-drivers-manifest"
+                ) {
                     violations.push(format!("{label}: target leaf must not depend on `{dep}`"));
                 }
                 continue;
@@ -766,7 +790,6 @@ mod tests {
         let root = workspace_root();
         let mut files = Vec::new();
         collect_rs(&root.join("crates/espforge-core/src/l0"), &mut files);
-        assert!(files.iter().any(|path| path.ends_with("board.rs")));
         assert!(files.iter().any(|path| path.ends_with("chip.rs")));
         assert!(files.iter().any(|path| path.ends_with("diag.rs")));
         for file in files {
@@ -781,6 +804,27 @@ mod tests {
                 violations.join("\n")
             );
         }
+    }
+
+    #[test]
+    fn emit_sources_must_not_reference_schema() {
+        let mut violations = Vec::new();
+        check_layer_source(
+            "use crate::l1::schema::Schema;\nfn emit(schema: &Schema) {}\n",
+            "crates/espforge-core/src/l2/emit/example.rs",
+            2,
+            &mut violations,
+        );
+        let text = violations.join("\n");
+        assert!(text.contains("Schema"), "{text}");
+        let mut ok = Vec::new();
+        check_layer_source(
+            "use crate::l1::schema::Element;\nfn emit() {}\n",
+            "crates/espforge-core/src/l2/emit/example.rs",
+            2,
+            &mut ok,
+        );
+        assert!(ok.is_empty(), "{}", ok.join("\n"));
     }
 
     #[test]

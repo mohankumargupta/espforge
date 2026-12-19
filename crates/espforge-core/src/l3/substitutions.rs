@@ -21,17 +21,58 @@ pub fn resolve(
     dir: Option<&Path>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<Diagnostic> {
+    resolve_with_notes(ast, dir, env).0
+}
+
+/// [`resolve`], plus one `note:` per name a process environment variable
+/// shadows in `substitutions.env`.
+///
+/// The note never includes the value, so a secret does not leak into output.
+pub fn resolve_with_notes(
+    ast: &mut Ast<'_>,
+    dir: Option<&Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (Vec<Diagnostic>, Vec<String>) {
     let Some(first) = first_marker(ast) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let table = match dir {
         None => Table::default(),
         Some(dir) => match load(dir, &first) {
             Ok(table) => table,
-            Err(diagnostic) => return vec![*diagnostic],
+            Err(diagnostic) => return (vec![*diagnostic], Vec::new()),
         },
     };
-    subst::resolve(ast, &table, env)
+    let mut notes = Vec::new();
+    for name in marker_names(ast) {
+        if table.get(&name).is_some() && env(&name).is_some() {
+            notes.push(format!(
+                "note: process environment overrides {name} from {}",
+                FILE_NAME
+            ));
+        }
+    }
+    (subst::resolve(ast, &table, env), notes)
+}
+
+/// Every valid `env:NAME` marker name, in first-seen order, without repeats.
+fn marker_names(ast: &Ast<'_>) -> Vec<String> {
+    let mut found: Vec<(usize, String)> = Vec::new();
+    for node in ast.sections.values().flatten() {
+        for attr in &node.attributes {
+            let Some(name) = attr.val.strip_prefix("env:") else {
+                continue;
+            };
+            if name.starts_with([' ', '\t']) || !subst::is_name(name) {
+                continue;
+            }
+            if !found.iter().any(|(_, known)| known == name) {
+                found.push((attr.val_span.start, name.to_string()));
+            }
+        }
+    }
+    found.sort_by_key(|(start, _)| *start);
+    found.into_iter().map(|(_, name)| name).collect()
 }
 
 fn load(dir: &Path, first: &Range<usize>) -> Result<Table, Box<Diagnostic>> {
@@ -154,6 +195,33 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(spec.sections["peripherals"][0].get_attr("pin"), Some("18"));
         assert_eq!(spec.sections["devices"][0].id, "from-file");
+    }
+
+    #[test]
+    fn a_process_env_override_is_noted_without_the_value() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE_NAME),
+            "LED_PIN=11\nLED_ID=from-file\nNAME=file\n",
+        )
+        .unwrap();
+        let mut spec = parse_espf(SPEC);
+        let (errors, notes) = resolve_with_notes(
+            &mut spec,
+            Some(dir.path()),
+            &lookup(&[("LED_PIN", "18"), ("NAME", "secret")]),
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            notes,
+            [
+                "note: process environment overrides NAME from substitutions.env".to_string(),
+                "note: process environment overrides LED_PIN from substitutions.env".to_string(),
+            ]
+        );
+        for note in &notes {
+            assert!(!note.contains("18") && !note.contains("secret"), "{note}");
+        }
     }
 
     #[test]

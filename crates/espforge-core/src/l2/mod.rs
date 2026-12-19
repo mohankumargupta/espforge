@@ -4,7 +4,7 @@
 //! `Board`. Nothing here touches the disk, the network, the process or the
 //! environment, and no external parser or codegen crate is used.
 
-pub mod arbiter;
+pub mod board;
 pub mod context;
 pub mod core;
 pub mod devices;
@@ -17,21 +17,21 @@ pub mod peripherals;
 pub mod pool;
 pub mod records;
 pub mod resource;
-pub mod seal;
 pub mod services;
 pub mod session;
-pub mod validate;
 pub mod wording;
 
 #[cfg(test)]
 mod tests;
 
 pub use self::context::Lowered;
-pub use self::core::{CoreSettings, LoggerConfig, OtaMeta, core_from_section};
+pub use self::core::{
+    CoreSettings, LoggerConfig, OtaMeta, Priority, ProjectConfig, core_from_section,
+};
 pub use self::dispatch::lower;
 pub use self::options::{
     Answer, Answers, DerivedInputs, OptionValueState, Origin, Resolved, Why, answers_from_node,
-    apply_flag, derived_inputs, resolve, resolve_with,
+    apply_flag, derived_inputs, resolve, resolve_config, resolve_with,
 };
 pub use self::session::Session;
 pub use crate::l0::diag::{Diagnostic, codes};

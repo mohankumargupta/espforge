@@ -237,6 +237,17 @@ impl Resource {
         resource
     }
 
+    /// `<adc>`: one hardware ADC unit and the single analog pin it reads.
+    pub fn adc(id: Ident, peripheral: String, pin: ClaimedPin, attenuation: &'static str) -> Self {
+        let mut resource = Self::base("adc", id);
+        resource.peripheral = Some(peripheral);
+        resource.pins.insert("pin".to_string(), pin);
+        resource
+            .params
+            .insert("attenuation".to_string(), ResourceParam::Text(attenuation));
+        resource
+    }
+
     /// `<rmt>`: one block, no pins, and its channel pools.
     pub fn rmt(id: Ident, peripheral: String, khz: u32, slots: Vec<SlotSpec>) -> Self {
         let mut resource = Self::base("rmt", id);
@@ -460,9 +471,18 @@ impl ResourceBinding {
     /// inherits the bus's boot values, which its lowering resolves before it
     /// builds this binding.
     #[allow(clippy::too_many_arguments)]
-    pub fn spi(bus: BusId, cs: ClaimedPin, khz: u32, mode: u8, cs_polarity: CsPolarity) -> Self {
+    pub fn spi(
+        bus: BusId,
+        cs: Option<ClaimedPin>,
+        khz: u32,
+        mode: u8,
+        cs_polarity: CsPolarity,
+    ) -> Self {
+        let cs_mode = if cs.is_some() { "cs" } else { "none" };
         let mut binding = Self::base("spi", bus);
-        binding.pins.insert("cs".to_string(), cs);
+        if let Some(cs) = cs {
+            binding.pins.insert("cs".to_string(), cs);
+        }
         let mut params = BTreeMap::new();
         params.insert("spi_khz".to_string(), ResourceParam::Number(khz));
         params.insert(
@@ -473,6 +493,7 @@ impl ResourceBinding {
             CsPolarity::ActiveLow => ("high", "active-low"),
             CsPolarity::ActiveHigh => ("low", "active-high"),
         };
+        params.insert("cs_mode".to_string(), ResourceParam::Text(cs_mode));
         params.insert("cs_idle".to_string(), ResourceParam::Text(idle));
         params.insert("cs_polarity".to_string(), ResourceParam::Text(polarity));
         binding.transport = TransportBinding::Catalogue(params);
@@ -1263,6 +1284,9 @@ pub struct ClaimedAuxPin {
     pub pull: Option<&'static str>,
     /// Whether the line is open-drain: high is *released*, not driven.
     pub open_drain: bool,
+    /// Whether the line carries an interrupt: the driver gets an `IrqPin` with
+    /// async edge-wait helpers instead of a plain `InputPin`.
+    pub irq: bool,
     /// Whether the attribute is optional, so the driver takes an `Option`.
     pub optional: bool,
 }

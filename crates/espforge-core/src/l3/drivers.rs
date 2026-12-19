@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::l0::board::Board;
 use crate::l1::deps::Dependency;
 use crate::l1::schema::{Element, Schema};
+use crate::l2::board::ResolvedBoard;
 
 use super::json::Json;
 use super::source::Source;
@@ -251,6 +251,57 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+/// The SHA-256 of a package's files, over sorted relative paths and contents.
+///
+/// `driver.kdl` and `source.json` are metadata and are not part of the payload.
+pub fn payload_hash(root: &Path) -> Result<String, String> {
+    let mut files = Vec::new();
+    collect_payload_files(root, root, &mut files)?;
+    files.sort();
+    let mut hasher = Sha256::new();
+    for (relative, path) in files {
+        if relative == "driver.kdl" || relative == "source.json" {
+            continue;
+        }
+        hasher.update(relative.as_bytes());
+        hasher.update([0]);
+        let bytes = std::fs::read(&path)
+            .map_err(|error| format!("cannot read '{}': {error}", path.display()))?;
+        hasher.update(&bytes);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn collect_payload_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, PathBuf)>,
+) -> Result<(), String> {
+    let mut entries = std::fs::read_dir(dir)
+        .map_err(|error| format!("cannot read '{}': {error}", dir.display()))?
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|error| error.to_string())?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let name = entry.file_name();
+        if name == ".git" {
+            continue;
+        }
+        if path.is_dir() {
+            collect_payload_files(root, &path, out)?;
+        } else if path.is_file() {
+            let relative = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push((relative, path));
+        }
+    }
+    Ok(())
+}
+
 fn lock_to_json(lock: &DriversLock) -> Json {
     let mut drivers = BTreeMap::new();
     for (tag, entry) in &lock.drivers {
@@ -454,7 +505,7 @@ pub fn write_lock(dir: &Path, lock: &DriversLock) -> Result<(), String> {
 }
 
 /// The manifests the composed schema says the project used.
-pub fn used(schema: &Schema, manifests: &Manifests, board: &Board) -> Vec<UsedDriver> {
+pub fn used(schema: &Schema, manifests: &Manifests, board: &ResolvedBoard) -> Vec<UsedDriver> {
     let by_label: BTreeMap<String, &Manifest> = manifests
         .files
         .iter()
@@ -466,8 +517,7 @@ pub fn used(schema: &Schema, manifests: &Manifests, board: &Board) -> Vec<UsedDr
         .filter_map(|node| {
             let tag = board.strings.get(node.tag)?;
             let element = schema.element(tag)?;
-            let active = (element.driver.is_some() && !node.bindings(board).is_empty())
-                || element.peripheral.is_some();
+            let active = element.driver.is_some() || element.peripheral.is_some();
             active.then_some(tag)
         })
         .collect();
@@ -497,6 +547,7 @@ fn lock_entry(element: &Element, file: &Manifest) -> LockEntry {
         })
         .collect();
     if file.tier == Tier::Cache {
+        let computed_payload = file.path.parent().and_then(|root| payload_hash(root).ok());
         if let Ok(meta) = read_source_meta(&file.path) {
             return LockEntry {
                 kind: meta.kind,
@@ -504,7 +555,7 @@ fn lock_entry(element: &Element, file: &Manifest) -> LockEntry {
                 requested: meta.requested,
                 commit: meta.commit,
                 manifest_sha256: sha256_hex(file.text.as_bytes()),
-                payload_sha256: meta.payload_sha256,
+                payload_sha256: computed_payload.or(meta.payload_sha256),
                 dependencies,
                 cache_path: Some(file.path.clone()),
                 krate: element
@@ -518,6 +569,7 @@ fn lock_entry(element: &Element, file: &Manifest) -> LockEntry {
             kind: "cache".into(),
             source: file.path.display().to_string(),
             manifest_sha256: sha256_hex(file.text.as_bytes()),
+            payload_sha256: computed_payload,
             dependencies,
             cache_path: Some(file.path.clone()),
             ..LockEntry::default()
@@ -570,6 +622,12 @@ pub enum LockProblem {
         expected: String,
         found: String,
     },
+    PayloadStale {
+        tag: String,
+        path: PathBuf,
+        expected: String,
+        found: String,
+    },
 }
 
 impl std::fmt::Display for LockProblem {
@@ -590,6 +648,18 @@ impl std::fmt::Display for LockProblem {
             } => write!(
                 f,
                 "DRIVER_LOCK_STALE: `<{tag}>` in '{}' changed since it was recorded\n   \
+                 expected sha256 {expected}\n   found    sha256 {found}\n   \
+                 fix: espforge driver update {tag}",
+                path.display()
+            ),
+            LockProblem::PayloadStale {
+                tag,
+                path,
+                expected,
+                found,
+            } => write!(
+                f,
+                "DRIVER_LOCK_STALE: cached payload for `<{tag}>` in '{}' changed since it was recorded\n   \
                  expected sha256 {expected}\n   found    sha256 {found}\n   \
                  fix: espforge driver update {tag}",
                 path.display()
@@ -615,8 +685,19 @@ pub fn verify(lock: Option<&DriversLock>, used: &[UsedDriver]) -> Result<(), Vec
                     problems.push(LockProblem::Stale {
                         tag: driver.tag.clone(),
                         path: driver.manifest.clone(),
-                        expected: driver.entry.manifest_sha256.clone(),
-                        found: entry.manifest_sha256.clone(),
+                        expected: entry.manifest_sha256.clone(),
+                        found: driver.entry.manifest_sha256.clone(),
+                    });
+                }
+                if let (Some(expected), Some(found)) =
+                    (&entry.payload_sha256, &driver.entry.payload_sha256)
+                    && expected != found
+                {
+                    problems.push(LockProblem::PayloadStale {
+                        tag: driver.tag.clone(),
+                        path: driver.manifest.clone(),
+                        expected: expected.clone(),
+                        found: found.clone(),
                     });
                 }
             }
@@ -807,6 +888,38 @@ mod tests {
         };
         let problems = verify(Some(&lock), &used).expect_err("stale");
         assert!(matches!(problems[0], LockProblem::Stale { .. }));
+        assert!(problems[0].to_string().contains("DRIVER_LOCK_STALE"));
+    }
+
+    #[test]
+    fn a_changed_cached_payload_is_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let crate_dir = dir.path().join("crate");
+        std::fs::create_dir_all(&crate_dir).unwrap();
+        std::fs::write(crate_dir.join("lib.rs"), "old").unwrap();
+        let payload = payload_hash(dir.path()).unwrap();
+        let entry = LockEntry {
+            kind: "https".into(),
+            source: "https://example.com/fx.tar.gz".into(),
+            manifest_sha256: sha256_hex(b"element"),
+            payload_sha256: Some(payload),
+            ..LockEntry::default()
+        };
+        let lock = DriversLock {
+            version: LOCK_VERSION,
+            drivers: [("demo".to_string(), entry.clone())].into_iter().collect(),
+        };
+        let mut used = UsedDriver {
+            tag: "demo".into(),
+            manifest: dir.path().join("driver.kdl"),
+            entry,
+        };
+        used.entry.payload_sha256 = Some(payload_hash(dir.path()).unwrap());
+        assert!(verify(Some(&lock), std::slice::from_ref(&used)).is_ok());
+        std::fs::write(crate_dir.join("lib.rs"), "tampered").unwrap();
+        used.entry.payload_sha256 = Some(payload_hash(dir.path()).unwrap());
+        let problems = verify(Some(&lock), &[used]).expect_err("payload stale");
+        assert!(matches!(problems[0], LockProblem::PayloadStale { .. }));
         assert!(problems[0].to_string().contains("DRIVER_LOCK_STALE"));
     }
 

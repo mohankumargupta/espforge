@@ -628,6 +628,7 @@ fn claim_spi_cs(
     contract: &crate::l1::schema::BindingContract,
 ) -> Result<Option<ClaimedPin>, Reported> {
     let cs = if !busless
+        && !recipe.cs_less
         && contract.style == BindingStyle::SpiConfig
         && element.attrs.iter().any(|attr| attr.name == "cs")
     {
@@ -837,6 +838,7 @@ fn claim_aux_pins(
             level: arg.level,
             pull: arg.pull,
             open_drain: arg.open_drain,
+            irq: arg.irq,
             optional: !required(element, &arg.name),
         });
     }
@@ -907,7 +909,7 @@ fn bind_device(
             ResourceBinding::i2c(bus, address)
         }
         BindingStyle::SpiConfig => {
-            let Some(cs) = cs else {
+            if cs.is_none() && !recipe.cs_less {
                 return Err(cx.report(
                     codes::DEVICE_INVALID,
                     span_of(node, "cs"),
@@ -917,7 +919,7 @@ fn bind_device(
                         id.raw
                     ),
                 ));
-            };
+            }
             // The catalogue's endpoint templates read the clock and mode
             // from the binding. A recipe that declares no `spi_config`
             // inherits the bus's boot values, so every binding carries both.

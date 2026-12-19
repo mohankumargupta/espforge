@@ -12,7 +12,6 @@ use std::process::Command;
 
 use espforge_core::json::Json;
 use espforge_core::l0::diag::PkgError;
-use sha2::{Digest, Sha256};
 
 /// The largest archive `driver add` will download.
 pub const DOWNLOAD_CAP: u64 = 32 * 1024 * 1024;
@@ -344,22 +343,7 @@ pub fn registry_entry(
 
 /// The SHA-256 of a package's files, over sorted relative paths and contents.
 pub fn payload_hash(root: &Path) -> Result<String, PkgError> {
-    let mut files = Vec::new();
-    collect_files(root, root, &mut files)?;
-    files.sort();
-    let mut hasher = Sha256::new();
-    for (relative, path) in files {
-        if relative == "driver.kdl" || relative == "source.json" {
-            continue;
-        }
-        hasher.update(relative.as_bytes());
-        hasher.update([0]);
-        let bytes = std::fs::read(&path).map_err(|error| {
-            PkgError::Internal(format!("cannot read '{}': {error}", path.display()))
-        })?;
-        hasher.update(&bytes);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
+    espforge_core::drivers::payload_hash(root).map_err(PkgError::Internal)
 }
 
 /// Copy every file under `src` into `dest`, skipping `.git`.

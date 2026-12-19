@@ -2,13 +2,13 @@
 
 use std::collections::BTreeSet;
 
-use crate::l0::board::{Binding, Board, Node, Scalar};
 use crate::l0::consts::{PinLevel, PinPull};
 use crate::l0::ids::StrId;
 use crate::l0::pins::{Direction as PinDir, PinLine};
 use crate::l1::driver_parse::{AddressNeed, CtorArg, DriverRecipe, Step as RecipeStep};
-use crate::l1::schema::{Codegen, CodegenMode, CodegenRuntime, Element, Schema};
+use crate::l1::schema::{Codegen, CodegenMode, CodegenRuntime, Element};
 use crate::l1::template::{self, HoleStyle, Piece, SENTINEL};
+use crate::l2::board::{Binding, Node, ResolvedBoard, Scalar};
 
 use super::EmitError;
 
@@ -20,12 +20,12 @@ pub fn bug(message: impl Into<String>) -> EmitError {
 }
 
 /// Resolve a string id against the board's table.
-pub fn board_text(board: &Board, id: StrId) -> &str {
+pub fn board_text(board: &ResolvedBoard, id: StrId) -> &str {
     board.text(id).unwrap_or("")
 }
 
 /// The textual rendering of a scalar, as template holes use it.
-pub fn scalar_text(board: &Board, value: &Scalar) -> Option<String> {
+pub fn scalar_text(board: &ResolvedBoard, value: &Scalar) -> Option<String> {
     match value {
         Scalar::Int(number) => Some(number.to_string()),
         Scalar::Text(id) | Scalar::Enum(id) => board.text(*id).map(str::to_string),
@@ -34,19 +34,19 @@ pub fn scalar_text(board: &Board, value: &Scalar) -> Option<String> {
 }
 
 /// One node parameter, by name.
-pub fn node_param(board: &Board, node: &Node, name: &str) -> Option<Scalar> {
+pub fn node_param(board: &ResolvedBoard, node: &Node, name: &str) -> Option<Scalar> {
     node.params(board)
         .iter()
         .find(|param| board.text(param.key) == Some(name))
         .map(|param| param.value)
 }
 
-pub fn node_param_text(board: &Board, node: &Node, name: &str) -> Option<String> {
+pub fn node_param_text(board: &ResolvedBoard, node: &Node, name: &str) -> Option<String> {
     let value = node_param(board, node, name)?;
     scalar_text(board, &value)
 }
 
-pub fn node_param_number(board: &Board, node: &Node, name: &str) -> Option<u32> {
+pub fn node_param_number(board: &ResolvedBoard, node: &Node, name: &str) -> Option<u32> {
     match node_param(board, node, name) {
         Some(Scalar::Int(value)) => Some(value as u32),
         Some(Scalar::Text(id)) | Some(Scalar::Enum(id)) => {
@@ -56,7 +56,7 @@ pub fn node_param_number(board: &Board, node: &Node, name: &str) -> Option<u32> 
     }
 }
 
-pub fn node_param_flag(board: &Board, node: &Node, name: &str) -> bool {
+pub fn node_param_flag(board: &ResolvedBoard, node: &Node, name: &str) -> bool {
     match node_param(board, node, name) {
         Some(Scalar::Flag(flag)) => flag,
         Some(Scalar::Text(id)) => board.text(id) == Some("true"),
@@ -66,7 +66,7 @@ pub fn node_param_flag(board: &Board, node: &Node, name: &str) -> bool {
 }
 
 /// A binding parameter by name.
-pub fn binding_param(board: &Board, binding: &Binding, name: &str) -> Option<Scalar> {
+pub fn binding_param(board: &ResolvedBoard, binding: &Binding, name: &str) -> Option<Scalar> {
     binding
         .params(board)
         .iter()
@@ -74,13 +74,17 @@ pub fn binding_param(board: &Board, binding: &Binding, name: &str) -> Option<Sca
         .map(|param| param.value)
 }
 
-pub fn binding_param_text(board: &Board, binding: &Binding, name: &str) -> Option<String> {
+pub fn binding_param_text(board: &ResolvedBoard, binding: &Binding, name: &str) -> Option<String> {
     let value = binding_param(board, binding, name)?;
     scalar_text(board, &value)
 }
 
 /// A binding's pin line under `role`.
-pub fn binding_pin<'a>(board: &'a Board, binding: &Binding, role: &str) -> Option<&'a PinLine> {
+pub fn binding_pin<'a>(
+    board: &'a ResolvedBoard,
+    binding: &Binding,
+    role: &str,
+) -> Option<&'a PinLine> {
     binding
         .pins(board)
         .iter()
@@ -89,7 +93,7 @@ pub fn binding_pin<'a>(board: &'a Board, binding: &Binding, role: &str) -> Optio
 }
 
 /// A binding's slot choice under `name`.
-pub fn binding_slot(board: &Board, binding: &Binding, name: &str) -> Option<u8> {
+pub fn binding_slot(board: &ResolvedBoard, binding: &Binding, name: &str) -> Option<u8> {
     binding
         .slots(board)
         .iter()
@@ -98,7 +102,7 @@ pub fn binding_slot(board: &Board, binding: &Binding, name: &str) -> Option<u8> 
 }
 
 /// A node's pin line under `role`.
-pub fn node_pin<'a>(board: &'a Board, node: &Node, role: &str) -> Option<&'a PinLine> {
+pub fn node_pin<'a>(board: &'a ResolvedBoard, node: &Node, role: &str) -> Option<&'a PinLine> {
     node.pins(board)
         .iter()
         .find(|entry| board.text(entry.role) == Some(role))
@@ -106,44 +110,28 @@ pub fn node_pin<'a>(board: &'a Board, node: &Node, role: &str) -> Option<&'a Pin
 }
 
 /// Whether a node is a hardware peripheral (`gpio`, `wifi` or a cable class).
-pub fn is_peripheral(schema: &Schema, board: &Board, node: &Node) -> bool {
-    let tag = board_text(board, node.tag);
-    if tag == "gpio" || tag == "wifi" {
-        return true;
-    }
-    schema
-        .element(tag)
-        .is_some_and(|element| element.section == "peripherals")
+pub fn is_peripheral(board: &ResolvedBoard, node: &Node) -> bool {
+    crate::l2::board::is_peripheral(board, node)
 }
 
 /// Whether a node is a device (`pig` recipe or a driver).
-pub fn is_device(schema: &Schema, board: &Board, node: &Node) -> bool {
-    if is_peripheral(schema, board, node) {
-        return false;
-    }
-    schema
-        .element(board_text(board, node.tag))
-        .is_some_and(|element| element.driver.is_some() || element.recipe.is_some())
+pub fn is_device(board: &ResolvedBoard, node: &Node) -> bool {
+    crate::l2::board::is_device(board, node)
 }
 
 /// Whether a node is a service.
-pub fn is_service(schema: &Schema, board: &Board, node: &Node) -> bool {
-    let tag = board_text(board, node.tag);
-    tag == "wifi_station"
-        || schema
-            .element(tag)
-            .is_some_and(|element| element.service_recipe.is_some())
+pub fn is_service(board: &ResolvedBoard, node: &Node) -> bool {
+    crate::l2::board::is_service(board, node)
 }
 
 /// Whether a node is a resource with codegen templates.
-pub fn is_resource(schema: &Schema, board: &Board, node: &Node) -> bool {
-    let tag = board_text(board, node.tag);
-    is_peripheral(schema, board, node) && tag != "gpio" && tag != "wifi"
+pub fn is_resource(board: &ResolvedBoard, node: &Node) -> bool {
+    crate::l2::board::is_resource(board, node)
 }
 
 /// The encoded execution mode of a node.
-pub fn node_exec_mode(board: &Board, node: &Node) -> EmitResult<bool> {
-    match node_param_text(board, node, "exec_mode").as_deref() {
+pub fn node_exec_mode(board: &ResolvedBoard, node: &Node) -> EmitResult<bool> {
+    match crate::l2::board::node_param_text(board, node, "exec_mode").as_deref() {
         Some("async") => Ok(true),
         Some("blocking") => Ok(false),
         other => Err(bug(format!(
@@ -155,17 +143,13 @@ pub fn node_exec_mode(board: &Board, node: &Node) -> EmitResult<bool> {
 }
 
 /// The catalogue `codegen` block on an element.
-pub fn codegen_for<'a>(_schema: &Schema, element: &'a Element) -> Option<&'a Codegen> {
+pub fn codegen_for(element: &Element) -> Option<&Codegen> {
     element.peripheral.as_ref()?.codegen.as_ref()
 }
 
 /// The runtime codegen block selected by mode.
-pub fn codegen_runtime<'a>(
-    schema: &Schema,
-    element: &'a Element,
-    asynchronous: bool,
-) -> EmitResult<&'a CodegenRuntime> {
-    let codegen = codegen_for(schema, element).ok_or_else(|| {
+pub fn codegen_runtime(element: &Element, asynchronous: bool) -> EmitResult<&CodegenRuntime> {
+    let codegen = codegen_for(element).ok_or_else(|| {
         bug(format!(
             "`<{}>` declares no `codegen` templates to emit from",
             element.tag
@@ -201,7 +185,7 @@ pub fn recipe_of<'a>(element: &'a Element, class: Option<&str>) -> Option<&'a Dr
 }
 
 /// Find a node by id text.
-pub fn node_by_id<'a>(board: &'a Board, id: &str) -> Option<&'a Node> {
+pub fn node_by_id<'a>(board: &'a ResolvedBoard, id: &str) -> Option<&'a Node> {
     board
         .nodes
         .iter()
@@ -228,7 +212,7 @@ pub fn required(element: &Element, name: &str) -> bool {
 }
 
 /// A spelling for one attribute of a node: the sealed value, else the default.
-pub fn spelling(board: &Board, element: &Element, node: &Node, name: &str) -> String {
+pub fn spelling(board: &ResolvedBoard, element: &Element, node: &Node, name: &str) -> String {
     match node_param(board, node, name) {
         Some(value) => scalar_text(board, &value).unwrap_or_else(|| default_of(element, name)),
         None => default_of(element, name),
@@ -298,23 +282,21 @@ fn claimed(name: &str, claims: &mut BTreeSet<String>) -> String {
 
 /// Render one catalogue template against a resource.
 pub fn render_catalogue(
-    board: &Board,
-    schema: &Schema,
+    board: &ResolvedBoard,
     resource: &Node,
     binding: Option<&Binding>,
     template: &str,
     claims: &mut BTreeSet<String>,
 ) -> Option<String> {
     let tag = board_text(board, resource.tag);
-    let element = schema.element(tag)?;
+    let element = board.element(tag)?;
     fill_catalogue(template, &mut |hole| {
-        catalogue_hole(board, schema, element, resource, binding, hole, claims)
+        catalogue_hole(board, element, resource, binding, hole, claims)
     })
 }
 
 fn catalogue_hole(
-    board: &Board,
-    schema: &Schema,
+    board: &ResolvedBoard,
     element: &Element,
     resource: &Node,
     binding: Option<&Binding>,
@@ -336,16 +318,14 @@ fn catalogue_hole(
             .and_then(|line| line.pin())
             .map(|pin| claimed(&format!("GPIO{}", pin.0), claims)),
         Some(("param", name)) => node_param_text(board, resource, name),
-        Some(("bind", name)) => binding.and_then(|binding| {
-            binding_hole(board, schema, element, resource, binding, name, claims)
-        }),
+        Some(("bind", name)) => binding
+            .and_then(|binding| binding_hole(board, element, resource, binding, name, claims)),
         Some(_) => None,
     }
 }
 
 fn binding_hole(
-    board: &Board,
-    schema: &Schema,
+    board: &ResolvedBoard,
     element: &Element,
     resource: &Node,
     binding: &Binding,
@@ -367,7 +347,7 @@ fn binding_hole(
             _ => token,
         });
     }
-    let codegen = codegen_for(schema, element)?;
+    let codegen = codegen_for(element)?;
     let from = codegen
         .device
         .iter()
@@ -466,7 +446,10 @@ pub struct ResolvedDriver<'a> {
     pub ty: String,
     pub async_ty: Option<String>,
     pub new: String,
+    /// Whether `new` is a struct-literal template (`__espforge_arg_N` holes).
+    pub literal: bool,
     pub async_new: Option<String>,
+    pub async_literal: bool,
     pub fallible: bool,
     pub external: bool,
     pub passthrough: bool,
@@ -490,8 +473,24 @@ pub enum RawArg {
 pub struct PinArg {
     pub name: String,
     pub optional: bool,
+    pub irq: bool,
     pub pin: Option<PinLine>,
     pub template: String,
+}
+
+/// Build the constructor expression for a driver.
+///
+/// A call path becomes `new(args)`; a struct-literal template replaces its
+/// `__espforge_arg_N` markers with the argument expressions.
+pub fn build_constructor(new: &str, literal: bool, args: &[String]) -> String {
+    if !literal {
+        return format!("{new}({})", args.join(", "));
+    }
+    let mut out = new.to_string();
+    for (index, arg) in args.iter().enumerate() {
+        out = out.replace(&format!("__espforge_arg_{index}"), arg);
+    }
+    out
 }
 
 /// One `then` step with its receiver placeholder intact.
@@ -503,14 +502,10 @@ pub struct ResolvedStep {
 }
 
 /// Resolve one device's driver recipe against the sealed node.
-pub fn resolve_driver<'a>(
-    board: &Board,
-    schema: &'a Schema,
-    node: &Node,
-) -> EmitResult<ResolvedDriver<'a>> {
+pub fn resolve_driver<'a>(board: &'a ResolvedBoard, node: &Node) -> EmitResult<ResolvedDriver<'a>> {
     let id = board_text(board, node.id).to_string();
     let tag = board_text(board, node.tag).to_string();
-    let element = schema
+    let element = board
         .element(&tag)
         .ok_or_else(|| bug(format!("the driver `<{tag}>` is not in the session schema")))?;
     let class = node
@@ -551,6 +546,7 @@ pub fn resolve_driver<'a>(
                     args.push(RawArg::Pin(PinArg {
                         name: slot.name.clone(),
                         optional: !required(element, &slot.name),
+                        irq: slot.irq,
                         pin: node_pin(board, node, &slot.name).copied(),
                         template: pin_template.clone(),
                     }));
@@ -615,7 +611,9 @@ pub fn resolve_driver<'a>(
         ty,
         async_ty,
         new: recipe.new.clone(),
+        literal: recipe.literal,
         async_new: recipe.async_mode.new.clone(),
+        async_literal: recipe.async_mode.literal,
         fallible: recipe.fallible,
         external: element.implementation.is_some(),
         passthrough: recipe.passthrough,
@@ -628,11 +626,16 @@ pub fn resolve_driver<'a>(
     })
 }
 
-fn attr_hole(board: &Board, _element: &Element, node: &Node, name: &str) -> Option<String> {
+fn attr_hole(board: &ResolvedBoard, _element: &Element, node: &Node, name: &str) -> Option<String> {
     node_param_text(board, node, name)
 }
 
-fn address_of(board: &Board, _element: &Element, node: &Node, recipe: &DriverRecipe) -> Option<u8> {
+fn address_of(
+    board: &ResolvedBoard,
+    _element: &Element,
+    node: &Node,
+    recipe: &DriverRecipe,
+) -> Option<u8> {
     if recipe.bus == "none" {
         return None;
     }
@@ -656,7 +659,7 @@ fn address_of(board: &Board, _element: &Element, node: &Node, recipe: &DriverRec
 }
 
 fn address_expr(
-    board: &Board,
+    board: &ResolvedBoard,
     element: &Element,
     node: &Node,
     recipe: &DriverRecipe,
@@ -689,14 +692,9 @@ fn resolve_steps(steps: &[RecipeStep]) -> EmitResult<Vec<ResolvedStep>> {
 }
 
 /// Render a deferred device's endpoint type template.
-pub fn endpoint_type(
-    board: &Board,
-    schema: &Schema,
-    node: &Node,
-    asynchronous: bool,
-) -> EmitResult<String> {
+pub fn endpoint_type(board: &ResolvedBoard, node: &Node, asynchronous: bool) -> EmitResult<String> {
     let tag = board_text(board, node.tag);
-    let element = schema
+    let element = board
         .element(tag)
         .ok_or_else(|| bug(format!("`<{tag}>` is not in the schema")))?;
     let class = node
@@ -723,7 +721,7 @@ pub fn line_pin(line: &PinLine) -> EmitResult<u8> {
 }
 
 /// The `espforge_runtime` driver-mode type for a project runtime.
-pub fn runtime_type(board: &Board) -> &'static str {
+pub fn runtime_type(board: &ResolvedBoard) -> &'static str {
     match board.options.runtime_kind() {
         crate::l0::consts::RuntimeKind::Blocking => "espforge_runtime::Blocking",
         crate::l0::consts::RuntimeKind::Embassy => "espforge_runtime::Async",
@@ -731,7 +729,7 @@ pub fn runtime_type(board: &Board) -> &'static str {
 }
 
 /// Whether the project uses the embassy runtime.
-pub fn is_embassy(board: &Board) -> bool {
+pub fn is_embassy(board: &ResolvedBoard) -> bool {
     board.options.runtime_kind() == crate::l0::consts::RuntimeKind::Embassy
 }
 
@@ -774,13 +772,17 @@ pub fn line_from(arg: &PinArg, field: &str, optional: bool) -> String {
         _ => "espforge_runtime::Pull::None",
     };
     let pin = if optional { "pin" } else { field };
-    let build = match direction {
-        1 => format!("espforge_runtime::input_pin({pin}, {pull})"),
-        2 if is_open_drain => {
-            format!("espforge_runtime::OpenDrainPin::new({pin}, {level}, {pull})")
+    let build = if arg.irq {
+        format!("espforge_runtime::IrqPin::new({pin}, {pull})")
+    } else {
+        match direction {
+            1 => format!("espforge_runtime::input_pin({pin}, {pull})"),
+            2 if is_open_drain => {
+                format!("espforge_runtime::OpenDrainPin::new({pin}, {level}, {pull})")
+            }
+            2 => format!("espforge_runtime::Bidirectional::new({pin}, {pull})"),
+            _ => format!("espforge_runtime::output_pin({pin}, {level})"),
         }
-        2 => format!("espforge_runtime::Bidirectional::new({pin}, {pull})"),
-        _ => format!("espforge_runtime::output_pin({pin}, {level})"),
     };
     if optional {
         format!("{field}.map(|pin| {build})")
@@ -840,8 +842,7 @@ pub struct BusPrelude {
 /// Render a codegen block's storage and constructor into the shared lists.
 #[allow(clippy::too_many_arguments)]
 pub fn render_bus(
-    board: &Board,
-    schema: &Schema,
+    board: &ResolvedBoard,
     resource: &Node,
     runtime: &CodegenRuntime,
     claims: &mut BTreeSet<String>,
@@ -853,20 +854,19 @@ pub fn render_bus(
     let id = board_text(board, resource.id);
     let handle = format!("{}_bus", rust_ident(id));
     if let Some(template) = &runtime.shared_storage {
-        let item =
-            render_catalogue(board, schema, resource, None, template, claims).ok_or_else(|| {
-                bug(format!(
-                    "the `shared_storage` template for `<{}>` does not fit",
-                    board_text(board, resource.tag)
-                ))
-            })?;
+        let item = render_catalogue(board, resource, None, template, claims).ok_or_else(|| {
+            bug(format!(
+                "the `shared_storage` template for `<{}>` does not fit",
+                board_text(board, resource.tag)
+            ))
+        })?;
         if seen.insert(item.clone()) {
             module_items.push(item);
         }
     }
     if let Some(template) = &runtime.shared_prelude {
-        let statement = render_catalogue(board, schema, resource, None, template, claims)
-            .ok_or_else(|| {
+        let statement =
+            render_catalogue(board, resource, None, template, claims).ok_or_else(|| {
                 bug(format!(
                     "the `shared_prelude` template for `<{}>` does not fit",
                     board_text(board, resource.tag)
@@ -879,7 +879,7 @@ pub fn render_bus(
     let constructor = runtime
         .constructors
         .iter()
-        .find_map(|template| render_catalogue(board, schema, resource, None, template, claims))
+        .find_map(|template| render_catalogue(board, resource, None, template, claims))
         .ok_or_else(|| {
             bug(format!(
                 "no `constructor` template for `<{}>` fits its pins",
@@ -889,8 +889,8 @@ pub fn render_bus(
     if once.insert(handle) {
         device_prelude.push(constructor);
         if let Some(storage) = &runtime.storage {
-            let item = render_catalogue(board, schema, resource, None, storage, claims)
-                .ok_or_else(|| {
+            let item =
+                render_catalogue(board, resource, None, storage, claims).ok_or_else(|| {
                     bug(format!(
                         "the `storage` template for `<{}>` does not fit",
                         board_text(board, resource.tag)

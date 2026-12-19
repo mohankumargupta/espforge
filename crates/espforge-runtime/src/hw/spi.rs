@@ -686,3 +686,145 @@ impl embedded_hal::spi::SpiDevice for ConfiguredSpiDevice {
 /// The endpoint is the runtime's own configured adapter (bus + chip select +
 /// per-device config + polarity), so a `.kdl` file never spells its fields.
 pub type BlockingSpiEndpoint = ConfiguredSpiDevice;
+
+// ---------------------------------------------------------------------------
+// Chip-select-less device tier (`cs_via "none"`)
+// ---------------------------------------------------------------------------
+
+/// A device endpoint on a shared blocking SPI bus with no chip-select line.
+///
+/// A manifest declares `cs_via "none"` for a part that uses the SPI wires as
+/// a plain clock and data pair (SPI-driven LED strips, for example). Each
+/// transaction applies the part's own configuration, and nothing is asserted
+/// or released around it because there is no chip select to drive.
+pub struct CslessSpiDevice {
+    bus: SpiBus,
+    delay: Delay,
+    config: SpiConfig,
+}
+
+impl CslessSpiDevice {
+    /// Attach a part with no chip select to an already-built bus.
+    pub fn new(bus: SpiBus, delay: Delay, config: SpiConfig) -> Self {
+        Self { bus, delay, config }
+    }
+
+    /// The configuration this part applies before each transaction.
+    pub fn config(&self) -> SpiConfig {
+        self.config
+    }
+
+    pub fn transaction(
+        &mut self,
+        operations: &mut [embedded_hal::spi::Operation<'_, u8>],
+    ) -> Result<(), SpiError> {
+        self.bus.configure(self.config)?;
+        critical_section::with(|cs| {
+            let mut bus = self.bus.inner.borrow(cs).borrow_mut();
+            run_ops(&mut *bus, &self.delay, operations)
+        })
+    }
+
+    pub fn write(&mut self, bytes: &[u8]) -> Result<(), SpiError> {
+        self.transaction(&mut [embedded_hal::spi::Operation::Write(bytes)])
+    }
+
+    pub fn read(&mut self, buf: &mut [u8]) -> Result<(), SpiError> {
+        self.transaction(&mut [embedded_hal::spi::Operation::Read(buf)])
+    }
+
+    pub fn write_read(&mut self, write: &[u8], read: &mut [u8]) -> Result<(), SpiError> {
+        self.transaction(&mut [
+            embedded_hal::spi::Operation::Write(write),
+            embedded_hal::spi::Operation::Read(read),
+        ])
+    }
+
+    pub fn transfer_in_place(&mut self, buf: &mut [u8]) -> Result<(), SpiError> {
+        self.transaction(&mut [embedded_hal::spi::Operation::TransferInPlace(buf)])
+    }
+}
+
+impl embedded_hal::spi::ErrorType for CslessSpiDevice {
+    type Error = SpiError;
+}
+
+impl embedded_hal::spi::SpiDevice for CslessSpiDevice {
+    fn transaction(
+        &mut self,
+        operations: &mut [embedded_hal::spi::Operation<'_, u8>],
+    ) -> Result<(), Self::Error> {
+        CslessSpiDevice::transaction(self, operations)
+    }
+}
+
+/// The async mirror of [`CslessSpiDevice`]: an endpoint on a shared async SPI
+/// bus with no chip-select line.
+#[cfg(feature = "embassy")]
+pub struct CslessAsyncSpiDevice {
+    bus: AsyncSpiBus,
+    delay: Delay,
+    config: SpiConfig,
+}
+
+#[cfg(feature = "embassy")]
+impl CslessAsyncSpiDevice {
+    /// Attach a part with no chip select to an already-built async bus.
+    pub fn new(bus: AsyncSpiBus, delay: Delay, config: SpiConfig) -> Self {
+        Self { bus, delay, config }
+    }
+
+    /// The configuration this part applies before each transaction.
+    pub fn config(&self) -> SpiConfig {
+        self.config
+    }
+
+    pub async fn transaction(
+        &mut self,
+        operations: &mut [embedded_hal::spi::Operation<'_, u8>],
+    ) -> Result<(), SpiError> {
+        let inner = self.bus.inner;
+        let applied = self.bus.applied;
+        let mut bus = inner.lock().await;
+        apply_config_locked(&mut bus, applied, self.config)?;
+        run_ops_async(&mut bus, &self.delay, operations).await
+    }
+
+    pub async fn write(&mut self, bytes: &[u8]) -> Result<(), SpiError> {
+        self.transaction(&mut [embedded_hal::spi::Operation::Write(bytes)])
+            .await
+    }
+
+    pub async fn read(&mut self, buf: &mut [u8]) -> Result<(), SpiError> {
+        self.transaction(&mut [embedded_hal::spi::Operation::Read(buf)])
+            .await
+    }
+
+    pub async fn write_read(&mut self, write: &[u8], read: &mut [u8]) -> Result<(), SpiError> {
+        self.transaction(&mut [
+            embedded_hal::spi::Operation::Write(write),
+            embedded_hal::spi::Operation::Read(read),
+        ])
+        .await
+    }
+
+    pub async fn transfer_in_place(&mut self, buf: &mut [u8]) -> Result<(), SpiError> {
+        self.transaction(&mut [embedded_hal::spi::Operation::TransferInPlace(buf)])
+            .await
+    }
+}
+
+#[cfg(feature = "embassy")]
+impl embedded_hal::spi::ErrorType for CslessAsyncSpiDevice {
+    type Error = SpiError;
+}
+
+#[cfg(feature = "embassy")]
+impl embedded_hal_async::spi::SpiDevice for CslessAsyncSpiDevice {
+    async fn transaction(
+        &mut self,
+        operations: &mut [embedded_hal::spi::Operation<'_, u8>],
+    ) -> Result<(), Self::Error> {
+        CslessAsyncSpiDevice::transaction(self, operations).await
+    }
+}
