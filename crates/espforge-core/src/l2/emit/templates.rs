@@ -446,7 +446,10 @@ pub struct ResolvedDriver<'a> {
     pub ty: String,
     pub async_ty: Option<String>,
     pub new: String,
+    /// Whether `new` is a struct-literal template (`__espforge_arg_N` holes).
+    pub literal: bool,
     pub async_new: Option<String>,
+    pub async_literal: bool,
     pub fallible: bool,
     pub external: bool,
     pub passthrough: bool,
@@ -470,8 +473,24 @@ pub enum RawArg {
 pub struct PinArg {
     pub name: String,
     pub optional: bool,
+    pub irq: bool,
     pub pin: Option<PinLine>,
     pub template: String,
+}
+
+/// Build the constructor expression for a driver.
+///
+/// A call path becomes `new(args)`; a struct-literal template replaces its
+/// `__espforge_arg_N` markers with the argument expressions.
+pub fn build_constructor(new: &str, literal: bool, args: &[String]) -> String {
+    if !literal {
+        return format!("{new}({})", args.join(", "));
+    }
+    let mut out = new.to_string();
+    for (index, arg) in args.iter().enumerate() {
+        out = out.replace(&format!("__espforge_arg_{index}"), arg);
+    }
+    out
 }
 
 /// One `then` step with its receiver placeholder intact.
@@ -527,6 +546,7 @@ pub fn resolve_driver<'a>(board: &'a ResolvedBoard, node: &Node) -> EmitResult<R
                     args.push(RawArg::Pin(PinArg {
                         name: slot.name.clone(),
                         optional: !required(element, &slot.name),
+                        irq: slot.irq,
                         pin: node_pin(board, node, &slot.name).copied(),
                         template: pin_template.clone(),
                     }));
@@ -591,7 +611,9 @@ pub fn resolve_driver<'a>(board: &'a ResolvedBoard, node: &Node) -> EmitResult<R
         ty,
         async_ty,
         new: recipe.new.clone(),
+        literal: recipe.literal,
         async_new: recipe.async_mode.new.clone(),
+        async_literal: recipe.async_mode.literal,
         fallible: recipe.fallible,
         external: element.implementation.is_some(),
         passthrough: recipe.passthrough,
@@ -750,13 +772,17 @@ pub fn line_from(arg: &PinArg, field: &str, optional: bool) -> String {
         _ => "espforge_runtime::Pull::None",
     };
     let pin = if optional { "pin" } else { field };
-    let build = match direction {
-        1 => format!("espforge_runtime::input_pin({pin}, {pull})"),
-        2 if is_open_drain => {
-            format!("espforge_runtime::OpenDrainPin::new({pin}, {level}, {pull})")
+    let build = if arg.irq {
+        format!("espforge_runtime::IrqPin::new({pin}, {pull})")
+    } else {
+        match direction {
+            1 => format!("espforge_runtime::input_pin({pin}, {pull})"),
+            2 if is_open_drain => {
+                format!("espforge_runtime::OpenDrainPin::new({pin}, {level}, {pull})")
+            }
+            2 => format!("espforge_runtime::Bidirectional::new({pin}, {pull})"),
+            _ => format!("espforge_runtime::output_pin({pin}, {level})"),
         }
-        2 => format!("espforge_runtime::Bidirectional::new({pin}, {pull})"),
-        _ => format!("espforge_runtime::output_pin({pin}, {level})"),
     };
     if optional {
         format!("{field}.map(|pin| {build})")

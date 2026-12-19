@@ -510,7 +510,7 @@ fn emit_driver(d: &DriverRecipe) -> String {
         CtorArg::Bus => "CtorArg::Bus".to_string(),
         CtorArg::Address => "CtorArg::Address".to_string(),
         CtorArg::Slot(device) => format!(
-            "CtorArg::Slot(DeviceArg {{ name: {}, map: {}, pin: {}, direction: {}, open_drain: {}, level: {}, pull: {}, span: {} }})",
+            "CtorArg::Slot(DeviceArg {{ name: {}, map: {}, pin: {}, direction: {}, open_drain: {}, irq: {}, level: {}, pull: {}, span: {} }})",
             s(&device.name),
             device.map.as_ref().map_or("None".into(), |m| {
                 let items = m.iter().map(|(k,v)| format!("({}, {})", s(k), s(v))).collect::<Vec<_>>().join(", ");
@@ -519,6 +519,7 @@ fn emit_driver(d: &DriverRecipe) -> String {
             os(&device.pin),
             match device.direction { PinDirection::Input => "PinDirection::Input", PinDirection::Output => "PinDirection::Output", PinDirection::Bidirectional => "PinDirection::Bidirectional", PinDirection::OpenDrain => "PinDirection::OpenDrain" },
             device.open_drain,
+            device.irq,
             device.level.map_or("None".into(), |x| format!("Some({:?})", x)),
             device.pull.map_or("None".into(), |x| format!("Some({:?})", x)),
             range_expr()
@@ -587,7 +588,7 @@ fn emit_driver(d: &DriverRecipe) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "DriverRecipe {{ bus: {}, rmt: {}, pool: {}, feature: {}, kind: {}, ty: {}, new: {}, fallible: {}, deps: {}, args: vec![{}], steps: vec![{}], runtimes: Runtimes {{ blocking: {}, asynchronous: {} }}, async_mode: {}, endpoint: {}, spi_config: {}, cs_polarity: {}, address: {}, address_default: {}, address_allowed: {}, address_map: {}, parts: vec![{}], dependencies: vec![{}], transports: vec![{}], passthrough: {}, span: {} }}",
+        "DriverRecipe {{ bus: {}, rmt: {}, pool: {}, feature: {}, kind: {}, ty: {}, new: {}, literal: {}, fallible: {}, deps: {}, args: vec![{}], steps: vec![{}], runtimes: Runtimes {{ blocking: {}, asynchronous: {} }}, async_mode: {}, endpoint: {}, spi_config: {}, cs_less: {}, cs_polarity: {}, address: {}, address_default: {}, address_allowed: {}, address_map: {}, parts: vec![{}], dependencies: vec![{}], transports: vec![{}], passthrough: {}, span: {} }}",
         s(&d.bus),
         rmt,
         pool,
@@ -595,6 +596,7 @@ fn emit_driver(d: &DriverRecipe) -> String {
         s(&d.kind),
         s(&d.ty),
         s(&d.new),
+        d.literal,
         d.fallible,
         sv(&d.deps),
         args,
@@ -604,6 +606,7 @@ fn emit_driver(d: &DriverRecipe) -> String {
         async_mode,
         os(&d.endpoint),
         d.spi_config,
+        d.cs_less,
         match d.cs_polarity {
             CsPolarity::ActiveLow => "CsPolarity::ActiveLow",
             CsPolarity::ActiveHigh => "CsPolarity::ActiveHigh",
@@ -650,9 +653,10 @@ fn emit_step(st: &Step) -> String {
 
 fn emit_async_mode(a: &AsyncMode) -> String {
     format!(
-        "AsyncMode {{ ty: {}, new: {}, feature: {}, endpoint: {}, steps: vec![{}], awaits: {} }}",
+        "AsyncMode {{ ty: {}, new: {}, literal: {}, feature: {}, endpoint: {}, steps: vec![{}], awaits: {} }}",
         os(&a.ty),
         os(&a.new),
+        a.literal,
         os(&a.feature),
         os(&a.endpoint),
         a.steps.iter().map(emit_step).collect::<Vec<_>>().join(", "),

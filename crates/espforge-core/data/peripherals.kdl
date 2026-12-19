@@ -246,6 +246,7 @@ peripheral "spi" {
             constructor #"let {handle}: espforge_runtime::SpiBus = espforge_runtime::SpiBus::build_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, {pin:miso}, espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}).expect("SPI bus configuration failed");"#
             constructor #"let {handle}: espforge_runtime::SpiBus = espforge_runtime::SpiBus::build_write_only_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}).expect("SPI bus configuration failed");"#
             storage #"static {storage}: espforge_runtime::SpiBusStorage = espforge_runtime::SpiBusStorage::new();"#
+            endpoint when="cs_mode" value="none" #"espforge_runtime::CslessSpiDevice::new({handle}, espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({bind:spi_khz}), mode: espforge_runtime::SpiMode::_{bind:spi_mode} }})"#
             endpoint #"espforge_runtime::ConfiguredSpiDevice::new({handle}, espforge_runtime::output_pin({bind:cs}, espforge_runtime::Level::{bind:cs_idle}), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({bind:spi_khz}), mode: espforge_runtime::SpiMode::_{bind:spi_mode} }}, espforge_runtime::CsPolarity::{bind:cs_polarity})"#
             raw_type "espforge_runtime::ConfiguredSpiDevice"
             raw #"espforge_runtime::ConfiguredSpiDevice::new({handle}, espforge_runtime::output_pin({pin:cs}, espforge_runtime::Level::High), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}, espforge_runtime::CsPolarity::ActiveLow)"#
@@ -254,12 +255,14 @@ peripheral "spi" {
             constructor #"let {handle}: espforge_runtime::AsyncSpiBus = espforge_runtime::AsyncSpiBus::build_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, {pin:miso}, espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}).expect("SPI bus configuration failed");"#
             constructor #"let {handle}: espforge_runtime::AsyncSpiBus = espforge_runtime::AsyncSpiBus::build_write_only_in(&{storage}, {peripheral}, {pin:sclk}, {pin:mosi}, espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}).expect("SPI bus configuration failed");"#
             storage #"static {storage}: espforge_runtime::AsyncSpiBusStorage = espforge_runtime::AsyncSpiBusStorage::new();"#
+            endpoint when="cs_mode" value="none" #"espforge_runtime::CslessAsyncSpiDevice::new({handle}, espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({bind:spi_khz}), mode: espforge_runtime::SpiMode::_{bind:spi_mode} }})"#
             endpoint #"espforge_runtime::ConfiguredAsyncSpiDevice::new({handle}, espforge_runtime::output_pin({bind:cs}, espforge_runtime::Level::{bind:cs_idle}), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({bind:spi_khz}), mode: espforge_runtime::SpiMode::_{bind:spi_mode} }}, espforge_runtime::CsPolarity::{bind:cs_polarity})"#
             raw_type "espforge_runtime::ConfiguredAsyncSpiDevice"
             raw #"espforge_runtime::ConfiguredAsyncSpiDevice::new({handle}, espforge_runtime::output_pin({pin:cs}, espforge_runtime::Level::High), espforge_runtime::Delay::new(), espforge_runtime::SpiConfig {{ frequency: espforge_runtime::Frequency::from_khz({param:frequency}), mode: espforge_runtime::SpiMode::_{param:mode} }}, espforge_runtime::CsPolarity::ActiveLow)"#
         }
         device {
             pin "cs"
+            text "cs_mode" choices="cs|none"
             param "spi_khz" from="frequency"
             param "spi_mode" from="mode"
             text "cs_idle" choices="low|high"

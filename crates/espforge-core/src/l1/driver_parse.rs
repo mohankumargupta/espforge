@@ -49,6 +49,9 @@ impl Default for Runtimes {
 pub struct AsyncMode {
     pub ty: Option<String>,
     pub new: Option<String>,
+    /// Whether `new` is a struct-literal template (`__espforge_arg_N` holes)
+    /// rather than a call path.
+    pub literal: bool,
     pub feature: Option<String>,
     pub endpoint: Option<String>,
     pub steps: Vec<Step>,
@@ -60,6 +63,7 @@ impl Default for AsyncMode {
         Self {
             ty: None,
             new: None,
+            literal: false,
             feature: None,
             endpoint: None,
             steps: Vec::new(),
@@ -127,6 +131,9 @@ pub struct DriverRecipe {
     pub kind: String,
     pub ty: String,
     pub new: String,
+    /// Whether `new` is a struct-literal template (`__espforge_arg_N` holes)
+    /// rather than a call path.
+    pub literal: bool,
     pub fallible: bool,
     pub deps: Vec<String>,
     pub args: Vec<CtorArg>,
@@ -135,6 +142,8 @@ pub struct DriverRecipe {
     pub async_mode: AsyncMode,
     pub endpoint: Option<String>,
     pub spi_config: bool,
+    /// An SPI bus with no chip select (`cs_via "none"`).
+    pub cs_less: bool,
     pub cs_polarity: CsPolarity,
     pub address: AddressNeed,
     pub address_default: Option<u8>,
@@ -203,6 +212,7 @@ pub struct DeviceArg {
     pub pin: Option<String>,
     pub direction: super::schema::PinDirection,
     pub open_drain: bool,
+    pub irq: bool,
     pub level: Option<&'static str>,
     pub pull: Option<&'static str>,
     pub span: Range<usize>,
@@ -234,6 +244,7 @@ struct BusDecl {
     address_default: Option<u8>,
     address_allowed: Option<(u8, u8)>,
     spi_config: bool,
+    cs_less: bool,
     mode: Option<String>,
     frequency: Option<String>,
     cs_polarity: CsPolarity,
@@ -254,6 +265,7 @@ struct PinDecl {
     pull: Pull,
     optional: bool,
     ref_only: bool,
+    irq: bool,
     span: Range<usize>,
 }
 
@@ -293,6 +305,7 @@ impl Pull {
 struct RuntimeDecl {
     ty: Option<(String, Range<usize>)>,
     constructor: Option<(String, Range<usize>)>,
+    literal: Option<(String, Range<usize>)>,
     endpoint: Option<String>,
     feature: Option<String>,
     awaits: Option<bool>,
@@ -990,11 +1003,28 @@ fn parse_pin(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<PinDecl> {
         .iter()
         .filter(|entry| entry.name.as_deref() == Some("optional"))
         .any(|entry| entry.value.as_bool() != Some(false));
+    let irq = node
+        .entries
+        .iter()
+        .filter(|entry| entry.name.as_deref() == Some("irq"))
+        .any(|entry| entry.value.as_bool() != Some(false));
+    if irq
+        && !matches!(
+            direction,
+            super::schema::PinDirection::Input | super::schema::PinDirection::Bidirectional
+        )
+    {
+        errors.push(err(
+            span.clone(),
+            format!("`irq=#true` is for an input line, but `{name}` is an output"),
+            "write `direction=\"input\"` or drop `irq=#true`",
+        ));
+    }
     for child in children(node) {
         errors.push(err(
             node_range(child),
             format!("unknown node `{}` in `pin` `{name}`", child.name),
-            "a pin is a name plus `direction=`, `default_level=`, `pull=` and `optional=`",
+            "a pin is a name plus `direction=`, `default_level=`, `pull=`, `optional=`, `via=` and `irq=`",
         ));
     }
     let ref_only = match prop(node, "via", errors) {
@@ -1019,6 +1049,7 @@ fn parse_pin(node: &KdlNode, errors: &mut Vec<SchemaError>) -> Option<PinDecl> {
         pull,
         optional,
         ref_only,
+        irq,
         span,
     })
 }
@@ -1229,15 +1260,17 @@ fn add_union_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
             });
         }
         BusBinding::SpiConfig => {
-            attrs.push(AttrDef {
-                name: "cs".into(),
-                kind: AttrKind::PinOrRef,
-                required: false,
-                default: None,
-                range: None,
-                help: Some("Chip-select GPIO number or a <gpio> reference.".into()),
-                span: bus.span.clone(),
-            });
+            if !bus.cs_less {
+                attrs.push(AttrDef {
+                    name: "cs".into(),
+                    kind: AttrKind::PinOrRef,
+                    required: false,
+                    default: None,
+                    range: None,
+                    help: Some("Chip-select GPIO number or a <gpio> reference.".into()),
+                    span: bus.span.clone(),
+                });
+            }
             if bus.spi_config {
                 attrs.push(AttrDef {
                     name: "mode".into(),
@@ -1340,15 +1373,17 @@ fn add_bus_attrs(bus: &BusDecl, attrs: &mut Vec<AttrDef>) {
             });
         }
         BusBinding::SpiConfig => {
-            attrs.push(AttrDef {
-                name: "cs".into(),
-                kind: AttrKind::PinOrRef,
-                required: true,
-                default: None,
-                range: None,
-                help: Some("Chip-select GPIO number or a <gpio> reference.".into()),
-                span: bus.span.clone(),
-            });
+            if !bus.cs_less {
+                attrs.push(AttrDef {
+                    name: "cs".into(),
+                    kind: AttrKind::PinOrRef,
+                    required: true,
+                    default: None,
+                    range: None,
+                    help: Some("Chip-select GPIO number or a <gpio> reference.".into()),
+                    span: bus.span.clone(),
+                });
+            }
             if bus.spi_config {
                 attrs.push(AttrDef {
                     name: "mode".into(),
@@ -1412,6 +1447,7 @@ fn parse_bus(
         address_default: None,
         address_allowed: None,
         spi_config: false,
+        cs_less: false,
         mode: None,
         frequency: None,
         cs_polarity: CsPolarity::ActiveLow,
@@ -1553,14 +1589,16 @@ fn parse_bus(
                 }
             }
             (BusBinding::SpiConfig, "cs_via") => {
-                if let Some((value, at)) = positional_strings(child, errors).into_iter().next()
-                    && value != "pin_or_ref"
-                {
-                    errors.push(err(
-                        at,
-                        format!("`{value}` is not a chip-select form"),
-                        "write `cs_via \"pin_or_ref\"`",
-                    ));
+                if let Some((value, at)) = positional_strings(child, errors).into_iter().next() {
+                    match value.as_str() {
+                        "pin_or_ref" => bus.cs_less = false,
+                        "none" => bus.cs_less = true,
+                        other => errors.push(err(
+                            at,
+                            format!("`{other}` is not a chip-select form"),
+                            "write `cs_via \"pin_or_ref\"` or `cs_via \"none\"`",
+                        )),
+                    }
                 }
             }
             (BusBinding::SpiConfig, other) => errors.push(err(
@@ -1866,6 +1904,15 @@ fn parse_runtime(
                     }
                 }
             }
+            "literal" => {
+                if let Some((value, at)) = positional_strings(child, errors).into_iter().next() {
+                    if runtime.literal.is_some() {
+                        errors.push(err(at, "`literal` given twice", "keep one"));
+                    } else {
+                        runtime.literal = Some((value, at));
+                    }
+                }
+            }
             "endpoint" => {
                 if let Some((value, at)) = positional_strings(child, errors).into_iter().next() {
                     match template::first_hole(&value, HoleStyle::DRIVER) {
@@ -1924,7 +1971,7 @@ fn parse_runtime(
             other => errors.push(err(
                 node_range(child),
                 format!("unknown node `{other}` in `runtime`"),
-                "expected type, constructor, endpoint, feature, awaits or then",
+                "expected type, constructor, literal, endpoint, feature, awaits or then",
             )),
         }
     }
@@ -1935,11 +1982,17 @@ fn parse_runtime(
             "name the generated field's Rust type",
         ));
     }
-    if runtime.constructor.is_none() {
+    if runtime.constructor.is_some() && runtime.literal.is_some() {
         errors.push(err(
-            span,
+            span.clone(),
+            "`runtime` has both `constructor` and `literal`",
+            "keep one: a call path or a struct literal",
+        ));
+    } else if runtime.constructor.is_none() && runtime.literal.is_none() {
+        errors.push(err(
+            span.clone(),
             "`runtime` has no `constructor`",
-            "name the constructor call",
+            "name the constructor call or a struct `literal`",
         ));
     }
     Some(runtime)
@@ -2359,25 +2412,148 @@ fn split_call_args(text: &str) -> Option<(String, Vec<String>)> {
     Some((path, args))
 }
 
-fn path_text(path: &str) -> Option<String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() || trimmed.contains('<') || trimmed.contains('>') {
+/// Take one `<...>` generic argument group starting at `i`, returning its text.
+fn take_angle_group(chars: &[char], i: &mut usize) -> Option<String> {
+    if chars.get(*i) != Some(&'<') {
         return None;
     }
-    let mut segments = Vec::new();
-    for segment in trimmed.split("::") {
-        let segment = segment.trim();
-        if segment.is_empty()
-            || !segment
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-            || segment.starts_with(|c: char| c.is_ascii_digit())
+    let start = *i;
+    let mut depth = 0i32;
+    let mut has_type_letter = false;
+    while *i < chars.len() {
+        let ch = chars[*i];
+        match ch {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    *i += 1;
+                    if !has_type_letter {
+                        return None;
+                    }
+                    return Some(chars[start..*i].iter().collect());
+                }
+                if depth < 0 {
+                    return None;
+                }
+            }
+            c if c.is_ascii_alphanumeric() || c == '_' => {
+                if !c.is_ascii_digit() {
+                    has_type_letter = true;
+                }
+            }
+            ':' | ',' | ' ' | '\'' | '&' | '*' | '[' | ']' => {}
+            _ => return None,
+        }
+        *i += 1;
+    }
+    None
+}
+
+/// Check a constructor path: plain identifiers, with optional turbofish or
+/// generic argument groups (`Type::<Model>::new`, `Type<Model>::new`).
+fn path_text(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut i = 0usize;
+    let mut segments: Vec<String> = Vec::new();
+    loop {
+        let start = i;
+        if i >= chars.len() || !(chars[i].is_ascii_alphabetic() || chars[i] == '_') {
+            return None;
+        }
+        while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+            i += 1;
+        }
+        let mut segment: String = chars[start..i].iter().collect();
+        if i < chars.len() && chars[i] == '<' {
+            let group = take_angle_group(&chars, &mut i)?;
+            segment.push_str(&group);
+        }
+        segments.push(segment);
+        if i == chars.len() {
+            break;
+        }
+        if chars[i] == ':' && i + 1 < chars.len() && chars[i + 1] == ':' {
+            i += 2;
+            if i < chars.len() && chars[i] == '<' {
+                let group = take_angle_group(&chars, &mut i)?;
+                segments.push(group);
+                if i == chars.len() {
+                    break;
+                }
+                if !(chars[i] == ':' && i + 1 < chars.len() && chars[i + 1] == ':') {
+                    return None;
+                }
+                i += 2;
+            }
+            continue;
+        }
+        return None;
+    }
+    Some(segments.join("::"))
+}
+
+/// Split the inside of a struct literal (`field: value, ..`) into its fields.
+///
+/// Braces stay balanced so a `{hole}` inside a value is not split on.
+fn split_literal_fields(inner: &str) -> Option<Vec<(String, String)>> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut start = 0usize;
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    let mut brace = 0i32;
+    let mut angle = 0i32;
+    for (index, ch) in inner.char_indices() {
+        match ch {
+            '(' => paren += 1,
+            ')' => paren -= 1,
+            '[' => bracket += 1,
+            ']' => bracket -= 1,
+            '{' => brace += 1,
+            '}' => brace -= 1,
+            '<' => angle += 1,
+            '>' => angle -= 1,
+            ',' if paren == 0 && bracket == 0 && brace == 0 && angle <= 0 => {
+                parts.push(inner[start..index].to_string());
+                start = index + 1;
+            }
+            _ => {}
+        }
+        if paren < 0 || bracket < 0 || brace < 0 || angle < -1 {
+            return None;
+        }
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail.to_string());
+    }
+    if paren != 0 || bracket != 0 || brace != 0 || angle > 0 {
+        return None;
+    }
+    let mut fields = Vec::new();
+    for part in parts {
+        if part.trim().is_empty() {
+            return None;
+        }
+        let (name, value) = part.split_once(':')?;
+        let name = name.trim();
+        if name.is_empty()
+            || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            || name.starts_with(|c: char| c.is_ascii_digit())
         {
             return None;
         }
-        segments.push(segment.to_string());
+        let value = value.trim();
+        if value.is_empty() {
+            return None;
+        }
+        fields.push((name.to_string(), value.to_string()));
     }
-    Some(segments.join("::"))
+    Some(fields)
 }
 
 fn parse_constructor(
@@ -2385,7 +2561,7 @@ fn parse_constructor(
     span: Range<usize>,
     ctx: &ConstructorCtx<'_>,
     errors: &mut Vec<SchemaError>,
-) -> Option<(String, Vec<CtorSpec>)> {
+) -> Option<(String, Vec<CtorSpec>, bool)> {
     let busless = ctx.bus.binding == BusBinding::Busless;
     let mut allowed: Vec<String> = if busless {
         Vec::new()
@@ -2404,68 +2580,118 @@ fn parse_constructor(
         allowed.push(pin.name.clone());
         allowed.push(template::pin_alias(&pin.name));
     }
-    template::validate_placeholders(text, &allowed, span.clone(), "constructor", errors);
-    let substituted = match template::substitute(text) {
-        Ok((text, _)) => text,
-        Err((message, label)) => {
-            errors.push(err(span, message, label));
-            return None;
-        }
-    };
-    if !expression_shape_ok(&substituted) {
-        errors.push(err(
-            span,
-            "the constructor is not a Rust expression",
-            "write `Type::new({bus_device}, ..)`",
-        ));
-        return None;
-    }
-    let Some((path, raw_args)) = split_call_args(&substituted) else {
-        // Distinguish "not a call" from a broken expression.
-        if !substituted.trim().contains('(') {
+    let raw_trimmed = text.trim();
+    let literal_open = raw_trimmed.find('{').filter(|_| raw_trimmed.ends_with('}'));
+    let (new, raw_args, field_names, is_literal) = if let Some(open) = literal_open {
+        let raw_path = raw_trimmed[..open].trim();
+        let inner = &raw_trimmed[open + 1..raw_trimmed.len() - 1];
+        let Some(fields) = split_literal_fields(inner) else {
             errors.push(err(
-                span,
-                "the constructor must be a call",
-                "write `Type::new({bus_device}, ..)`",
+                span.clone(),
+                "the constructor is not a Rust struct literal",
+                "write `literal \"Type { field: {hole} }\"`",
             ));
-        } else {
+            return None;
+        };
+        let Some(new) = path_text(raw_path) else {
             errors.push(err(
-                span,
+                span.clone(),
+                "the constructor path must be plain identifiers",
+                "write `literal \"crate::Type { field: {hole} }\"`",
+            ));
+            return None;
+        };
+        let mut names = Vec::new();
+        let mut values = Vec::new();
+        for (name, raw_value) in fields {
+            template::validate_placeholders(&raw_value, &allowed, span.clone(), "literal", errors);
+            let (substituted, _) = match template::substitute(&raw_value) {
+                Ok(result) => result,
+                Err((message, label)) => {
+                    errors.push(err(span.clone(), message, label));
+                    return None;
+                }
+            };
+            if !expression_shape_ok(&substituted) {
+                errors.push(err(
+                    span.clone(),
+                    "the constructor is not a Rust expression",
+                    "write a Rust expression",
+                ));
+                return None;
+            }
+            names.push(name);
+            values.push(substituted);
+        }
+        (new, values, names, true)
+    } else {
+        template::validate_placeholders(text, &allowed, span.clone(), "constructor", errors);
+        let substituted = match template::substitute(text) {
+            Ok((text, _)) => text,
+            Err((message, label)) => {
+                errors.push(err(span, message, label));
+                return None;
+            }
+        };
+        if !expression_shape_ok(&substituted) {
+            errors.push(err(
+                span.clone(),
                 "the constructor is not a Rust expression",
                 "write `Type::new({bus_device}, ..)`",
             ));
+            return None;
         }
-        return None;
-    };
-    let path_trimmed = path.trim();
-    if path_trimmed.is_empty() {
-        errors.push(err(
-            span,
-            "the constructor must be a call",
-            "write `Type::new({bus_device}, ..)`",
-        ));
-        return None;
-    }
-    let Some(new) = path_text(path_trimmed) else {
-        if path_trimmed.split("::").any(|segment| {
-            segment
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && !segment.is_empty()
-        }) {
-            errors.push(err(
-                span,
-                "the constructor path must be plain identifiers",
-                "write `crate::Type::new`",
-            ));
-        } else {
-            errors.push(err(
-                span,
-                "the constructor must name a path",
-                "write `Type::new({bus_device}, ..)`",
-            ));
+        let trimmed_ctor = substituted.trim();
+        {
+            let Some((path, raw_args)) = split_call_args(&substituted) else {
+                // Distinguish "not a call" from a broken expression.
+                if !trimmed_ctor.contains('(') {
+                    errors.push(err(
+                        span,
+                        "the constructor must be a call",
+                        "write `Type::new({bus_device}, ..)`",
+                    ));
+                } else {
+                    errors.push(err(
+                        span,
+                        "the constructor is not a Rust expression",
+                        "write `Type::new({bus_device}, ..)`",
+                    ));
+                }
+                return None;
+            };
+            let path_trimmed = path.trim();
+            if path_trimmed.is_empty() {
+                errors.push(err(
+                    span,
+                    "the constructor must be a call",
+                    "write `Type::new({bus_device}, ..)`",
+                ));
+                return None;
+            }
+            let Some(new) = path_text(path_trimmed) else {
+                if path_trimmed.split("::").any(|segment| {
+                    segment
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && !segment.is_empty()
+                }) {
+                    errors.push(err(
+                        span,
+                        "the constructor path must be plain identifiers",
+                        "write `crate::Type::new`",
+                    ));
+                } else {
+                    errors.push(err(
+                        span,
+                        "the constructor must name a path",
+                        "write `Type::new({bus_device}, ..)`",
+                    ));
+                }
+                return None;
+            };
+            (new, raw_args, Vec::new(), false)
         }
-        return None;
     };
 
     let mut args: Vec<CtorSpec> = Vec::new();
@@ -2540,6 +2766,13 @@ fn parse_constructor(
                 "use `{bus_device}` on an I2C bus",
             ));
         }
+        if placeholder == "cs_pin" && ctx.bus.cs_less {
+            errors.push(err(
+                span.clone(),
+                "`{cs_pin}` needs a chip select, but the bus declares `cs_via \"none\"`",
+                "drop `{cs_pin}`: this bus has no chip-select line",
+            ));
+        }
         if !ctx.maps.contains_key(resolved.as_str())
             && !ctx.pins.iter().any(|pin| pin.name == resolved)
             && !matches!(
@@ -2559,8 +2792,43 @@ fn parse_constructor(
             span: span.clone(),
         });
     }
+    if is_literal {
+        let template = format!(
+            "{new} {{ {} }}",
+            field_names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| format!("{name}: __espforge_arg_{index}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let checked = if busless {
+            true
+        } else {
+            let buses = args
+                .iter()
+                .filter(|spec| spec.uses("bus_device") || spec.uses("spi_device"))
+                .count();
+            if buses == 0 {
+                errors.push(err(
+                    span,
+                    format!("`{}` constructor does not take the bus", ctx.tag),
+                    "write `{bus_device}` once, on its own or inside a wrapper",
+                ));
+            } else if buses > 1 {
+                errors.push(err(
+                    span,
+                    "the constructor takes the bus twice",
+                    "write `{bus_device}` once: one bus argument or one wrapper",
+                ));
+            }
+            buses == 1
+        };
+        let _ = checked;
+        return Some((template, args, true));
+    }
     if busless {
-        return Some((new, args));
+        return Some((new, args, false));
     }
     let buses = args
         .iter()
@@ -2579,7 +2847,7 @@ fn parse_constructor(
             "write `{bus_device}` once: one bus argument or one wrapper",
         ));
     }
-    Some((new, args))
+    Some((new, args, false))
 }
 
 fn expression_shape_ok(text: &str) -> bool {
@@ -2624,7 +2892,18 @@ fn resolve_pin<'a>(pins: &'a [PinDecl], placeholder: &str) -> Option<&'a str> {
         .find(|name| *name == placeholder || template::pin_alias(name) == placeholder)
 }
 
-fn pin_template(direction: super::schema::PinDirection, level: Level, pull: Pull) -> String {
+fn pin_template(
+    direction: super::schema::PinDirection,
+    level: Level,
+    pull: Pull,
+    irq: bool,
+) -> String {
+    if irq {
+        return format!(
+            "espforge_runtime::IrqPin::new(GPIO{{n}}, espforge_runtime::Pull::{})",
+            pull.word()
+        );
+    }
     match direction {
         super::schema::PinDirection::Output => format!(
             "espforge_runtime::output_pin(GPIO{{n}}, espforge_runtime::Level::{})",
@@ -2700,6 +2979,7 @@ fn build_recipe(
                     AsyncMode {
                         ty: Some(async_ty),
                         new: None,
+                        literal: false,
                         feature: runtime.feature.clone(),
                         endpoint: runtime.endpoint.clone(),
                         steps: Vec::new(),
@@ -2726,6 +3006,7 @@ fn build_recipe(
                     AsyncMode {
                         ty: Some(async_ty),
                         new: None,
+                        literal: false,
                         feature: runtime.feature.clone(),
                         endpoint: runtime.endpoint.clone(),
                         steps: Vec::new(),
@@ -2743,6 +3024,7 @@ fn build_recipe(
             kind: "device".into(),
             ty,
             new: "core::convert::identity".into(),
+            literal: false,
             fallible: false,
             deps: Vec::new(),
             args: Vec::new(),
@@ -2761,6 +3043,7 @@ fn build_recipe(
                         .and_then(|runtime| runtime.endpoint.clone())
                 }),
             spi_config: false,
+            cs_less: bus.cs_less,
             cs_polarity: bus.cs_polarity,
             address: bus.address,
             address_default: bus.address_default,
@@ -2923,11 +3206,14 @@ fn build_recipe(
         .as_ref()
         .or(codegen.asynchronous.as_ref())?;
     let (ty, ty_span) = primary.ty.clone()?;
-    let (constructor, ctor_span) = primary.constructor.clone()?;
+    let (constructor, ctor_span) = primary
+        .constructor
+        .clone()
+        .or_else(|| primary.literal.clone())?;
     let type_names: Vec<&str> = maps.keys().copied().collect();
     template::validate_type_template(&ty, "type", ty_span.clone(), errors);
     template::validate_placeholders(&ty, &type_names, ty_span.clone(), "type", errors);
-    let (new, ctor_args) = parse_constructor(
+    let (new, ctor_args, literal) = parse_constructor(
         &constructor,
         ctor_span.clone(),
         &ConstructorCtx {
@@ -2986,9 +3272,10 @@ fn build_recipe(
             args.push(CtorArg::Slot(DeviceArg {
                 name: pin.name.clone(),
                 map: None,
-                pin: Some(pin_template(pin.direction, pin.level, pin.pull)),
+                pin: Some(pin_template(pin.direction, pin.level, pin.pull, pin.irq)),
                 direction: pin.direction,
                 open_drain: matches!(pin.direction, super::schema::PinDirection::OpenDrain),
+                irq: pin.irq,
                 level: Some(pin.level.word()),
                 pull: Some(pin.pull.word()),
                 span: at,
@@ -3022,6 +3309,7 @@ fn build_recipe(
             pin: None,
             direction: super::schema::PinDirection::Output,
             open_drain: false,
+            irq: false,
             level: None,
             pull: None,
             span: at,
@@ -3053,21 +3341,24 @@ fn build_recipe(
                 "type",
                 errors,
             );
-            let (async_new, async_args) =
-                runtime.constructor.clone().and_then(|(ctor, span)| {
-                    parse_constructor(
-                        &ctor,
-                        span,
-                        &ConstructorCtx {
-                            tag,
-                            bus,
-                            pins,
-                            attrs,
-                            maps: &maps,
-                        },
-                        errors,
-                    )
-                })?;
+            let async_spec = runtime
+                .constructor
+                .clone()
+                .or_else(|| runtime.literal.clone());
+            let (async_new, async_args, async_literal) = async_spec.and_then(|(ctor, span)| {
+                parse_constructor(
+                    &ctor,
+                    span,
+                    &ConstructorCtx {
+                        tag,
+                        bus,
+                        pins,
+                        attrs,
+                        maps: &maps,
+                    },
+                    errors,
+                )
+            })?;
             let async_shapes: Vec<_> = async_args.iter().filter_map(CtorSpec::shape).collect();
             let blocking_shapes: Vec<_> = args.iter().filter_map(CtorArg::shape).collect();
             if blocking_shapes != async_shapes {
@@ -3085,6 +3376,7 @@ fn build_recipe(
                 AsyncMode {
                     ty: Some(async_ty),
                     new: Some(async_new),
+                    literal: async_literal,
                     feature: runtime.feature.clone(),
                     endpoint: runtime.endpoint.clone(),
                     steps: Vec::new(),
@@ -3111,6 +3403,7 @@ fn build_recipe(
                 AsyncMode {
                     ty: Some(async_ty),
                     new: Some(new.clone()),
+                    literal,
                     feature: runtime.feature.clone(),
                     endpoint: runtime.endpoint.clone(),
                     steps: Vec::new(),
@@ -3129,6 +3422,7 @@ fn build_recipe(
         kind: "device".into(),
         ty,
         new,
+        literal,
         fallible: codegen.fallible,
         deps: dependencies
             .iter()
@@ -3150,6 +3444,7 @@ fn build_recipe(
                     .and_then(|runtime| runtime.endpoint.clone())
             }),
         spi_config: bus.spi_config,
+        cs_less: bus.cs_less,
         cs_polarity: bus.cs_polarity,
         address: bus.address,
         address_default: bus.address_default,

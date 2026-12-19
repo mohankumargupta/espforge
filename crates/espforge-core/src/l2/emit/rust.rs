@@ -8,11 +8,11 @@ use crate::l2::board::{Binding, Node, ResolvedBoard};
 
 use super::config::{log_filters, logger_config, ota_on, wifi_on};
 use super::templates::{
-    self, EmitResult, RawArg, ResolvedDriver, ResolvedStep, board_text, bug, codegen_for,
-    codegen_runtime, crate_name, factory_name, fail_tokens, fill_fixed, is_device, is_embassy,
-    is_peripheral, is_service, node_exec_mode, node_param_flag, node_param_number, node_param_text,
-    node_pin, render_bus, reserve_type_name, resolve_driver, rust_ident, spelling, step_fail,
-    substitute_sentinels,
+    self, EmitResult, RawArg, ResolvedDriver, ResolvedStep, board_text, bug, build_constructor,
+    codegen_for, codegen_runtime, crate_name, factory_name, fail_tokens, fill_fixed, is_device,
+    is_embassy, is_peripheral, is_service, node_exec_mode, node_param_flag, node_param_number,
+    node_param_text, node_pin, render_bus, reserve_type_name, resolve_driver, rust_ident, spelling,
+    step_fail, substitute_sentinels,
 };
 use super::writer::rust_string;
 
@@ -569,6 +569,11 @@ fn emit_bus_driver(cx: &mut Cx<'_>, node: &Node) -> EmitResult<()> {
     } else {
         driver.new.clone()
     };
+    let literal = if async_bus {
+        driver.async_new.is_some() && driver.async_literal
+    } else {
+        driver.literal
+    };
     let steps = if async_bus {
         &driver.async_steps
     } else {
@@ -617,7 +622,7 @@ fn emit_bus_driver(cx: &mut Cx<'_>, node: &Node) -> EmitResult<()> {
         let mut fields = vec![format!("endpoint: {endpoint_ty},")];
         fields.extend(pin_fields);
         let args = constructor_args(&driver, None, true)?;
-        let mut construct = format!("{new}({})", args.join(", "));
+        let mut construct = build_constructor(&new, literal, &args);
         if async_bus && driver.awaits {
             construct.push_str(".await");
         }
@@ -683,7 +688,7 @@ fn emit_bus_driver(cx: &mut Cx<'_>, node: &Node) -> EmitResult<()> {
     }
     cx.claim_pins(node);
     let args = constructor_args(&driver, Some(&handle), false)?;
-    let construct = format!("{new}({})", args.join(", "));
+    let construct = build_constructor(&new, literal, &args);
     let constructed = if driver.fallible {
         format!("{construct}{fail}?")
     } else {
@@ -729,7 +734,7 @@ fn emit_pins_driver(cx: &mut Cx<'_>, node: &Node) -> EmitResult<()> {
         let factory = factory_name(id);
         let (pin_fields, pin_inits) = factory_fields(cx, &driver)?;
         let args = constructor_args(&driver, None, true)?;
-        let construct = format!("{new}({})", args.join(", "));
+        let construct = build_constructor(&new, driver.literal, &args);
         let local = format!("{name}_device");
         let body = if driver.steps.is_empty() {
             if driver.fallible {
@@ -775,7 +780,7 @@ fn emit_pins_driver(cx: &mut Cx<'_>, node: &Node) -> EmitResult<()> {
     }
     cx.claim_pins(node);
     let args = constructor_args(&driver, None, false)?;
-    let construct = format!("{new}({})", args.join(", "));
+    let construct = build_constructor(&new, driver.literal, &args);
     let constructed = if driver.fallible {
         format!("{construct}{fail}?")
     } else {

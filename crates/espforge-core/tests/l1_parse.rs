@@ -320,6 +320,111 @@ driver "demo" {
 }
 
 #[test]
+fn driver_accepts_turbofish_literal_csless_and_irq() {
+    let turbofish = r##"
+driver "tm_demo" {
+    format_version 2
+    summary "Turbofish constructor"
+    category "display"
+    dependency "demo" { version "0.1.0" }
+    bus "none"
+    pin "clk" direction="output"
+    codegen {
+        fallible #false
+        runtime "blocking" {
+            type "demo::Chip<4, demo::Blocking>"
+            constructor "demo::Chip::<4, demo::Blocking>::new({clk})"
+        }
+    }
+    example "minimal" #"<tm_demo id="d" clk="4" />"#
+}
+"##;
+    let loaded =
+        schema::load_all(&[CORE, SERVICES, PERIPHERALS, turbofish]).expect("turbofish loads");
+    let recipe = loaded.element("tm_demo").unwrap().driver.as_ref().unwrap();
+    assert_eq!(recipe.new, "demo::Chip::<4, demo::Blocking>::new");
+
+    let literal = turbofish.replace("tm_demo", "lit_demo").replace(
+        "constructor \"demo::Chip::<4, demo::Blocking>::new({clk})\"",
+        "literal \"demo::Chip { clk: {clk} }\"",
+    );
+    let loaded = schema::load_all(&[CORE, SERVICES, PERIPHERALS, &literal]).expect("literal loads");
+    let recipe = loaded.element("lit_demo").unwrap().driver.as_ref().unwrap();
+    assert!(recipe.literal);
+    assert_eq!(recipe.new, "demo::Chip { clk: __espforge_arg_0 }");
+
+    let csless = r##"
+driver "strip" {
+    format_version 2
+    summary "CS-less SPI"
+    category "light"
+    dependency "demo" { version "0.1.0" }
+    bus "spi" {
+        mode 0
+        frequency "1000kHz"
+        cs_via "none"
+    }
+    pin "irq" direction="input" pull="up" irq=#true
+    codegen {
+        runtime "blocking" {
+            type "demo::Strip<espforge_runtime::CslessSpiDevice, espforge_runtime::IrqPin>"
+            constructor "demo::Strip::new({bus_device}, {irq})"
+        }
+    }
+    example "minimal" #"<strip id="s" bus="$spi2" irq="5" />"#
+}
+"##;
+    let loaded = schema::load_all(&[CORE, SERVICES, PERIPHERALS, csless]).expect("csless loads");
+    let element = loaded.element("strip").unwrap();
+    assert!(element.attrs.iter().all(|attr| attr.name != "cs"));
+    let recipe = element.driver.as_ref().unwrap();
+    assert!(recipe.cs_less);
+    let pin = recipe
+        .args
+        .iter()
+        .filter_map(|arg| arg.slot())
+        .find(|arg| arg.name == "irq")
+        .unwrap();
+    assert!(pin.irq);
+    assert!(pin.pin.as_deref().unwrap().contains("IrqPin"));
+
+    let bad_cs = csless.replace("strip", "strip_bad").replace(
+        "constructor \"demo::Strip::new({bus_device}, {irq})\"",
+        "constructor \"demo::Strip::new({bus_device}, {cs_pin})\"",
+    );
+    let errors = schema::load_all(&[CORE, SERVICES, PERIPHERALS, &bad_cs]).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("`{cs_pin}` needs a chip select")),
+        "{errors:?}"
+    );
+
+    let bad_irq = csless.replace("strip", "strip_out").replace(
+        "direction=\"input\" pull=\"up\" irq=#true",
+        "direction=\"output\" irq=#true",
+    );
+    let errors = schema::load_all(&[CORE, SERVICES, PERIPHERALS, &bad_irq]).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("`irq=#true` is for an input line")),
+        "{errors:?}"
+    );
+
+    let bad_via = csless
+        .replace("strip", "strip_via")
+        .replace("cs_via \"none\"", "cs_via \"floating\"");
+    let errors = schema::load_all(&[CORE, SERVICES, PERIPHERALS, &bad_via]).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("`floating` is not a chip-select form")),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn template_hostile_inputs_never_panic() {
     use espforge_core::l1::template::{HoleStyle, hole_names, pieces, substitute_with};
     for text in [

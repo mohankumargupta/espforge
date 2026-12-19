@@ -601,3 +601,88 @@ fn emission_errors_use_e1301() {
     assert_eq!(error.code, "E1301");
     assert!(!error.message.is_empty());
 }
+
+#[test]
+fn csless_spi_literal_and_irq_pins_render() {
+    let manifest = r##"
+driver "ledstrip" {
+    format_version 2
+    summary "SPI LED strip"
+    category "light"
+    dependency "ledstrip-crate" { version "0.1.0" }
+    bus "spi" {
+        mode 0
+        frequency "1000kHz"
+        cs_via "none"
+    }
+    pin "irq" direction="input" pull="up" irq=#true
+    codegen {
+        map "delay" {
+            "runtime" { expr "espforge_runtime::Delay::new()" }
+        }
+        runtime "blocking" {
+            type "ledstrip_crate::Strip<espforge_runtime::CslessSpiDevice, espforge_runtime::IrqPin>"
+            literal "ledstrip_crate::Strip { bus: {bus_device}, irq: {irq}, delay: {delay} }"
+            endpoint "espforge_runtime::CslessSpiDevice"
+        }
+    }
+    attr "delay" kind="choice" default="runtime" { choices "runtime" }
+    attr "init" kind="choice" default="boot" { choices "boot" "deferred" }
+    example "minimal" #"<ledstrip id="strip" bus="$spi2" irq="5" />"#
+}
+"##;
+    let session = Session::compose(&[(
+        "/work/project/local/ledstrip.kdl".to_string(),
+        manifest.to_string(),
+    )])
+    .unwrap();
+    let source = minimal_source()
+        .replace(
+            "# peripherals\n",
+            "# peripherals\n  <spi id=\"spi2\" sclk=\"6\" mosi=\"7\" />\n",
+        )
+        .replace(
+            "# devices\n",
+            "# devices\n  <ledstrip id=\"strip\" bus=\"$spi2\" irq=\"5\" />\n",
+        );
+    let base = generated_with(&source, &session, None, Some("/work/project"), |_| {}).unwrap();
+    let generated_rs = artifact(&base, "src/generated.rs");
+    assert!(
+        generated_rs.contains("ledstrip_crate::Strip {"),
+        "{generated_rs}"
+    );
+    assert!(
+        generated_rs.contains("CslessSpiDevice::new("),
+        "{generated_rs}"
+    );
+    assert!(
+        !generated_rs.contains("ConfiguredSpiDevice"),
+        "{generated_rs}"
+    );
+    assert!(
+        generated_rs
+            .contains("irq: espforge_runtime::IrqPin::new(GPIO5, espforge_runtime::Pull::Up)"),
+        "{generated_rs}"
+    );
+
+    let deferred_source = source.replace("irq=\"5\"", "irq=\"5\" init=\"deferred\"");
+    let base = generated_with(
+        &deferred_source,
+        &session,
+        None,
+        Some("/work/project"),
+        |_| {},
+    )
+    .unwrap();
+    let generated_rs = artifact(&base, "src/generated.rs");
+    assert!(
+        generated_rs.contains("impl espforge_runtime::DeferredInit for StripFactory"),
+        "{generated_rs}"
+    );
+    assert!(
+        generated_rs.contains(
+            "irq: espforge_runtime::IrqPin::new(self.pin_irq, espforge_runtime::Pull::Up)"
+        ),
+        "{generated_rs}"
+    );
+}
