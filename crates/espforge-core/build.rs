@@ -228,22 +228,13 @@ fn mask(pins: &[u8]) -> u64 {
 }
 
 fn emit_chips(out: &mut String, chips: &[chips_model::ChipInfo]) {
-    // String blob for ChipDef's interned descriptions/boards/targets.
-    let mut blob = String::new();
-    let mut offsets = vec![0u32];
-    let mut intern = |text: &str| -> u32 {
-        let id = offsets.len() as u32 - 1;
-        blob.push_str(text);
-        offsets.push(blob.len() as u32);
-        id
-    };
     let mut defs = String::new();
     for chip in chips {
         let metadata = metadata_chip(&chip.name).expect("validated above");
         let target = metadata.target();
-        let desc_id = intern(&chip.description);
-        let board_id = intern(&chip.wokwi_board);
-        let target_id = intern(target);
+        let desc_id = 0u32;
+        let board_id = 0u32;
+        let target_id = 0u32;
         let pins = &chip.pins;
         let rmt_tx = chip.rmt.as_ref().map(|r| mask(&r.tx_channels)).unwrap_or(0);
         let rmt_rx = chip.rmt.as_ref().map(|r| mask(&r.rx_channels)).unwrap_or(0);
@@ -355,20 +346,6 @@ fn emit_chips(out: &mut String, chips: &[chips_model::ChipInfo]) {
         let _ = writeln!(out, "    &[{}],", list.join(", "));
     }
     let _ = writeln!(out, "];");
-    let _ = writeln!(
-        out,
-        "pub static CHIP_STR_BLOB: &[u8] = {:?}.as_bytes();",
-        blob
-    );
-    let _ = writeln!(
-        out,
-        "pub static CHIP_STR_OFFSETS: &[u32] = &[{}];",
-        offsets
-            .iter()
-            .map(|o| format!("{o}u32"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
     let _ = writeln!(
         out,
         "pub static SUPPORTED_CHIPS: &[&str] = &[{}];",

@@ -48,7 +48,7 @@ const BANNED: [&str; 12] = [
 
 /// External crate roots the compiler layers know about. Any of these that a
 /// layer is not allowed to use is a violation.
-const KNOWN_EXTERNALS: [&str; 25] = [
+const KNOWN_EXTERNALS: [&str; 24] = [
     "anyhow",
     "annotate_snippets",
     "clap",
@@ -64,7 +64,6 @@ const KNOWN_EXTERNALS: [&str; 25] = [
     "proc_macro2",
     "prettyplease",
     "quote",
-    "semver",
     "serde",
     "serde_json",
     "sha2",
@@ -434,8 +433,8 @@ fn check_layer_source(text: &str, file: &str, layer: usize, violations: &mut Vec
 
     let allowed_externals: &[&str] = match layer {
         0 => &[],
-        1 => &["semver", "annotate_snippets"],
-        2 => &["semver"],
+        1 => &["annotate_snippets"],
+        2 => &[],
         3 => &["sha2", "toml_edit"],
         _ => &[],
     };
@@ -655,7 +654,7 @@ fn check_manifests(root: &Path, violations: &mut Vec<String>) {
     let rules = [
         Rules {
             name: "espforge-core",
-            prod: &["semver", "annotate-snippets", "sha2", "toml_edit"],
+            prod: &["annotate-snippets", "sha2", "toml_edit"],
             build: &["esp-metadata-generated"],
             dev: &["proptest", "tempfile", "serde_json", "toml_edit", "sha2"],
         },

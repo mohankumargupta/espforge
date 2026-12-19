@@ -35,12 +35,3 @@ pub fn schema() -> &'static Schema {
 pub fn driver_tags() -> &'static [&'static str] {
     BUNDLED_DRIVER_TAGS
 }
-
-/// The bundled chip string table blob and offsets.
-pub fn chip_string_blob() -> &'static [u8] {
-    CHIP_STR_BLOB
-}
-
-pub fn chip_string_offsets() -> &'static [u32] {
-    CHIP_STR_OFFSETS
-}
