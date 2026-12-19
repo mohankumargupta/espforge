@@ -85,6 +85,7 @@ element "https_client" section="services" {
         config "espforge_runtime::HttpsClientConfig"
         // embedded-tls keeps crypto scratch and record buffers on the heap.
         heap_bytes 98304
+        tls_policy "unverified-only"
         field "rx_buffer_size" as="rx_buffer_size as usize" min=4096
         field "tx_buffer_size" as="tx_buffer_size as usize"
         field "timeout_ms" as="timeout_ms as u64"
@@ -156,6 +157,7 @@ element "wss_client" section="services" {
         config "espforge_runtime::WssClientConfig"
         // embedded-tls keeps crypto scratch and record buffers on the heap.
         heap_bytes 98304
+        tls_policy "unverified-only"
         field "rx_buffer_size" as="rx_buffer_size as usize" min=4096
         field "tx_buffer_size" as="tx_buffer_size as usize"
         field "timeout_ms" as="timeout_ms as u64"

@@ -12,13 +12,7 @@ use crate::l0::chip::ChipDef;
 pub const NOT_YET_SUPPORTED: [&str; 1] = ["esp32p4"];
 
 /// The chip slot tables a catalogue `slot` may name.
-pub const SLOT_TABLES: &[&str] = &[
-    "ledc_timers",
-    "ledc_channels",
-    "pcnt_units",
-    "rmt_tx_channels",
-    "rmt_rx_channels",
-];
+pub use super::schema::SLOT_TABLES;
 
 fn index_of(name: &str) -> Option<usize> {
     CHIP_NAMES.iter().position(|known| *known == name)

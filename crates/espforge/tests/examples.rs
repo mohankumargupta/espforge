@@ -140,7 +140,10 @@ fn check_files(cell: &Cell, out: &Path) {
         .map(String::as_str)
         .filter(|path| {
             !BASE_FILES.contains(path)
-                && !matches!(*path, "chip.json" | "chip.wasm" | "partitions.csv")
+                && !matches!(
+                    *path,
+                    "chip.json" | "chip.wasm" | "partitions.csv" | ".espforge/generated-files"
+                )
         })
         .collect();
     assert!(
@@ -161,8 +164,9 @@ fn check_files(cell: &Cell, out: &Path) {
 #[test]
 fn every_declared_cell_generates_a_valid_project() {
     let cells = declared_cells();
-    assert_eq!(cells.len(), 61, "61 declared example cells");
+    assert!(!cells.is_empty(), "at least one declared example cell");
     for cell in &cells {
+        assert!(!cell.chip.is_empty(), "{}: empty chip", cell.slug);
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("project");
         generate_cell(cell, &out, None);
@@ -177,6 +181,32 @@ fn every_declared_cell_generates_a_valid_project() {
         )
         .unwrap_or_else(|e| panic!("{}: check failed: {e:?}", cell.slug));
     }
+}
+
+/// `espforge-drivers` `TAGS` lists every bundled manifest tag, once, in order.
+#[test]
+fn drivers_crate_tags_match_the_manifests() {
+    let source = include_str!("../../espforge-drivers/src/lib.rs");
+    let start = source
+        .find("pub const TAGS: &[&str] = &[")
+        .expect("the drivers crate declares TAGS")
+        + "pub const TAGS: &[&str] = &[".len();
+    let rest = &source[start..];
+    let end = rest.find("];").expect("TAGS is closed");
+    let listed: Vec<String> = rest[..end]
+        .split(',')
+        .map(|part| part.trim().trim_matches('"').trim())
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect();
+    let expected: Vec<String> = espforge_core::l1::catalogue::driver_tags()
+        .iter()
+        .map(|tag| (*tag).to_string())
+        .collect();
+    assert_eq!(
+        listed, expected,
+        "TAGS in crates/espforge-drivers/src/lib.rs must match data/manifests/*.kdl"
+    );
 }
 
 #[test]

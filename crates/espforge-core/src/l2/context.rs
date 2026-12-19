@@ -12,14 +12,14 @@
 
 use std::ops::Range;
 
-use crate::l0::board::Board;
 use crate::l0::diag::codes;
 use crate::l0::diag::{DiagCode, Diagnostic};
 use crate::l0::options::Options;
 use crate::l0::pins::Pin;
 use crate::l1::espf::ParsedNode;
 use crate::l1::schema::Schema;
-use crate::l2::core::{CoreSettings, Runtime};
+use crate::l2::board::ResolvedBoard;
+use crate::l2::core::{CoreSettings, ProjectConfig, Runtime};
 use crate::l2::records::{
     BusId, ClaimedPin, Conflict, ConflictKind, Device, GpioDecl, Ident, Owner, PeripheralRefusal,
     PinUse, ReserveDecl, Resource, ResourceGraph, Service,
@@ -96,7 +96,7 @@ struct AcceptedId {
 /// A lowered sealed board and the warnings collected while lowering it.
 #[derive(Debug, Clone)]
 pub struct Lowered {
-    pub board: Board,
+    pub board: ResolvedBoard,
     pub warnings: Vec<Diagnostic>,
 }
 
@@ -719,65 +719,38 @@ impl<'s> LowerCx<'s> {
         }
     }
 
-    /// Source spans of the lowered nodes, keyed by their raw id.
-    fn node_spans(&self) -> std::collections::BTreeMap<String, Range<usize>> {
-        let mut spans = std::collections::BTreeMap::new();
-        for gpio in &self.gpios {
-            spans.insert(gpio.id.raw.clone(), gpio.span.clone());
-        }
-        for resource in self.resources.buses() {
-            spans.insert(resource.id.raw.clone(), resource.id.span.clone());
-        }
-        for device in &self.devices {
-            spans.insert(device.id().raw.clone(), device.id().span.clone());
-        }
-        for service in &self.services {
-            spans.insert(service.id().raw.clone(), service.id().span.clone());
-        }
-        spans
+    /// Finish lowering, building the config from typed core settings and the
+    /// already-resolved options. Used by internal and test callers.
+    pub fn into_board(mut self, core: CoreSettings) -> Result<Lowered, Vec<Diagnostic>> {
+        let options = std::mem::take(&mut self.options);
+        let config = ProjectConfig::from_core_and_options(core, options);
+        self.into_board_with_config(config)
     }
 
-    /// Finish lowering. Every collected problem is returned together; a board
-    /// is only built when there are none.
-    pub fn into_board(mut self, meta: CoreSettings) -> Result<Lowered, Vec<Diagnostic>> {
+    /// Finish lowering into one [`ResolvedBoard`]. Every collected problem is
+    /// returned together; a board is only built when there are none.
+    pub fn into_board_with_config(self, config: ProjectConfig) -> Result<Lowered, Vec<Diagnostic>> {
         if self.errors.is_empty() {
-            let options = std::mem::take(&mut self.options);
-            let board = crate::l2::seal::seal_board(crate::l2::seal::SealInput {
-                meta: &meta,
-                options,
-                resources: &self.resources,
-                devices: &self.devices,
-                services: &self.services,
-                gpios: &self.gpios,
-                radios: &self.radios,
-            });
+            let core = config.core();
+            let options = config.options();
+            let board = crate::l2::board::assemble::assemble_board(
+                crate::l2::board::assemble::SealInput {
+                    meta: &core,
+                    options,
+                    resources: &self.resources,
+                    devices: &self.devices,
+                    services: &self.services,
+                    gpios: &self.gpios,
+                    radios: &self.radios,
+                },
+                config,
+                self.schema,
+            );
             match board {
-                Ok(board) => {
-                    let problems = crate::l2::validate::validate_board(&board, self.schema);
-                    if !problems.is_empty() {
-                        let spans = self.node_spans();
-                        let errors = problems
-                            .into_iter()
-                            .map(|problem| {
-                                let span = spans
-                                    .get(problem.node.as_deref().unwrap_or(""))
-                                    .cloned()
-                                    .unwrap_or(0..0);
-                                Diagnostic::error(
-                                    codes::INTERNAL,
-                                    span,
-                                    format!("espforge bug: {}", problem.message),
-                                    "this is an espforge bug; please report it with the project that triggered it",
-                                )
-                            })
-                            .collect::<Vec<_>>();
-                        return Err(errors);
-                    }
-                    Ok(Lowered {
-                        board,
-                        warnings: self.warnings,
-                    })
-                }
+                Ok(board) => Ok(Lowered {
+                    board,
+                    warnings: self.warnings,
+                }),
                 Err(cycle) => {
                     let names = cycle
                         .iter()

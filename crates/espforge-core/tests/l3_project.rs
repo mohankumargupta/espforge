@@ -47,10 +47,37 @@ fn scratch_project() -> (tempfile::TempDir, source::Source) {
     (dir, src)
 }
 
+fn record_local_probe(dir: &Path) -> drivers::DriversLock {
+    let manifest_path = dir.join("drivers/fx_probe.kdl");
+    let mut lock = drivers::DriversLock::new();
+    lock.drivers.insert(
+        "fx_probe".into(),
+        drivers::LockEntry {
+            kind: "local".into(),
+            source: manifest_path.display().to_string(),
+            manifest_sha256: drivers::sha256_hex(manifest().as_bytes()),
+            ..drivers::LockEntry::default()
+        },
+    );
+    drivers::write_lock(dir, &lock).unwrap();
+    lock
+}
+
 #[test]
-fn a_local_driver_generates_records_and_verifies_its_lock() {
+fn local_driver_generation_requires_a_lock_and_never_rewrites_it() {
     let (dir, src) = scratch_project();
     let out = dir.path().join("build");
+
+    // Without a lock, `gen` refuses and points at `driver add --local`.
+    let err = project::generate(&src, &out).unwrap_err();
+    let ProjectError::User(message) = err else {
+        panic!("expected a user error, got {err:?}");
+    };
+    assert!(message.contains("DRIVER_LOCK_MISSING"), "{message}");
+    assert!(message.contains("espforge driver add --local"), "{message}");
+    assert!(!dir.path().join(".espforge/drivers.lock").exists());
+
+    let lock = record_local_probe(dir.path());
     let written = project::generate(&src, &out).expect("generation succeeds");
     assert_eq!(written.crate_name, "probe_app");
     assert!(
@@ -64,10 +91,11 @@ fn a_local_driver_generates_records_and_verifies_its_lock() {
     let cargo = std::fs::read_to_string(out.join("Cargo.toml")).unwrap();
     assert!(cargo.contains("fixture-crate"), "{cargo}");
     assert!(out.join("src/app.rs").is_file());
-
-    let lock = drivers::read_lock(dir.path()).unwrap().expect("a lock");
-    assert!(lock.drivers.contains_key("fx_probe"));
-    assert_eq!(lock.drivers["fx_probe"].kind, "local");
+    assert_eq!(
+        drivers::read_lock(dir.path()).unwrap().expect("a lock"),
+        lock,
+        "gen must not rewrite the lock"
+    );
 
     project::check(&src, &Overrides::default()).expect("check accepts the project");
 
@@ -82,6 +110,11 @@ fn a_local_driver_generates_records_and_verifies_its_lock() {
         panic!("expected a user error, got {err:?}");
     };
     assert!(message.contains("DRIVER_LOCK_STALE"), "{message}");
+    assert_eq!(
+        drivers::read_lock(dir.path()).unwrap().expect("a lock"),
+        lock,
+        "gen must not rewrite the lock even after a stale error"
+    );
 }
 
 #[test]

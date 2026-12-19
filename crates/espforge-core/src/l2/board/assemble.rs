@@ -1,4 +1,4 @@
-//! Seal lowering records into the flat `Board` arenas.
+//! Assembly: turn lowered records into one `ResolvedBoard`.
 //!
 //! This is the one conversion from the lowering sidecar (which keeps source
 //! spans and owner records for diagnostics) into the span-free `L0` board:
@@ -7,13 +7,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::l0::board::{
-    Binding, Board, Meta, Node, Param, PinEntry, ReserveDecl, Scalar, SlotEntry, SlotValue,
-};
 use crate::l0::consts::{Init, InitStage, PinLevel, PinPull};
 use crate::l0::ids::{NodeId, Slice, StrId, StringTable};
 use crate::l0::options::Options;
 use crate::l0::pins::{Direction, Pin, PinLine, PinMode, PinTarget, SlotMask};
+use crate::l2::board::{
+    Binding, Meta, Node, Param, PinEntry, ReserveDecl, ResolvedBoard, Scalar, SlotEntry, SlotValue,
+};
 use crate::l2::core::{CoreSettings, Parity, StopBits};
 use crate::l2::records::{
     AttrValue, BusDevice, BusId, BusMode, ClaimedAuxPin, ClaimedPin, Device, GpioDecl, Ident,
@@ -567,14 +567,14 @@ fn build_board(
     options: Options,
     drafts: Vec<DraftNode>,
     reserves: &[crate::l2::records::ReserveDecl],
-) -> Board {
+) -> ResolvedBoard {
     let strings = StringTable::empty();
     let meta_ids = {
         // Built below via the board's own table; placeholders are replaced.
         (0u32, None::<u32>, 0u32)
     };
     let _ = meta_ids;
-    let mut board = Board::new(
+    let mut board = ResolvedBoard::new(
         strings,
         Meta {
             name: StrId(0),
@@ -717,7 +717,7 @@ fn build_board(
     board
 }
 
-fn push_param(board: &mut Board, param: &DraftParam) {
+fn push_param(board: &mut ResolvedBoard, param: &DraftParam) {
     let key = board.intern(&param.key);
     let value = match &param.value {
         DraftScalar::Int(value) => Scalar::Int(*value),
@@ -734,7 +734,11 @@ fn push_param(board: &mut Board, param: &DraftParam) {
     board.params.push(Param { key, value });
 }
 
-pub fn seal_board(input: SealInput<'_>) -> Result<Board, Vec<String>> {
+pub fn assemble_board(
+    input: SealInput<'_>,
+    config: crate::l2::core::ProjectConfig,
+    schema: &crate::l1::schema::Schema,
+) -> Result<ResolvedBoard, Vec<String>> {
     let mut drafts = Vec::new();
     let mut provider_ids = BTreeMap::new();
 
@@ -795,10 +799,17 @@ pub fn seal_board(input: SealInput<'_>) -> Result<Board, Vec<String>> {
     let mut sorted = sort_stage(hardware)?;
     sorted.extend(sort_stage(software)?);
 
-    Ok(build_board(
+    let mut board = build_board(
         input.meta,
         input.options,
         sorted,
         input.resources.reserves(),
-    ))
+    );
+    board.config = config;
+    board.elements = schema.elements.clone();
+    board
+        .compute_dependencies()
+        .map_err(|message| vec![message])?;
+    board.compute_features();
+    Ok(board)
 }

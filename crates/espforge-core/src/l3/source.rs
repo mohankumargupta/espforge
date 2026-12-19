@@ -250,6 +250,18 @@ pub fn runtime_source(runtime_path: Option<PathBuf>) -> Result<RuntimeSource, St
     }
 }
 
+/// [`runtime_source`], plus a `note:` when `ESPFORGE_RUNTIME_PATH` chose the
+/// local path instead of the published runtime.
+pub fn runtime_source_with_note(
+    runtime_path: Option<PathBuf>,
+) -> Result<(RuntimeSource, Option<String>), String> {
+    let from_env = runtime_path.is_none() && std::env::var_os("ESPFORGE_RUNTIME_PATH").is_some();
+    let source = runtime_source(runtime_path)?;
+    let note =
+        from_env.then(|| "note: ESPFORGE_RUNTIME_PATH overrides the published runtime".to_string());
+    Ok((source, note))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

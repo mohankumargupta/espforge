@@ -406,50 +406,10 @@ options {
         help "Derived from <ota /> in # espforge."
     }
 
-    // Project-level platform settings. Each is resolved from `# espforge`
-    // elements and CLI overrides, never from `<options>` or `--option`.
-    option "runtime" kind="choice" default="blocking" derived=#true {
-        choices "blocking" "embassy"
-        help "Derived from <runtime type=\"..\" /> in # espforge."
-    }
-
-    option "console" kind="choice" default="uart" derived=#true {
-        choices "uart" "jtag-serial"
-        help "Derived from <console type=\"..\" /> in # espforge."
-    }
-
-    option "ota_flash_size" kind="choice" default="4MB" derived=#true {
-        choices "2MB" "4MB" "8MB" "16MB"
-        help "Derived from <ota flash_size=\"..\" /> in # espforge."
-    }
-
-    option "ota_rollback" default=#true derived=#true {
-        help "Derived from <ota rollback=\"..\" /> in # espforge."
-    }
-
-    option "logger" derived=#true {
-        help "Derived from <logger /> in # espforge."
-    }
-
-    option "logger_level" kind="choice" default="info" derived=#true {
-        choices "none" "error" "warn" "info" "debug" "trace"
-        help "Derived from <logger level=\"..\" /> in # espforge."
-    }
-
-    option "logger_drivers" kind="choice" default="inherit" derived=#true {
-        choices "inherit" "none" "error" "warn" "info" "debug" "trace"
-        help "Derived from <logger drivers=\"..\" /> in # espforge."
-    }
-
-    option "logger_network" kind="choice" default="inherit" derived=#true {
-        choices "inherit" "none" "error" "warn" "info" "debug" "trace"
-        help "Derived from <logger network=\"..\" /> in # espforge."
-    }
-
-    option "logger_hal" kind="choice" default="warn" derived=#true {
-        choices "inherit" "none" "error" "warn" "info" "debug" "trace"
-        help "Derived from <logger hal=\"..\" /> in # espforge."
-    }
+    // Project-level platform settings (`runtime`, `console`, `ota`, `logger`)
+    // are typed fields of `ProjectConfig`: they are read from `# espforge`
+    // elements and CLI overrides, never from `<options>` or `--option`, and
+    // never projected through option strings.
 
     option "probe-rs" display_name="Use probe-rs to flash and monitor instead of espflash." {
         requires_tools "probe-rs"

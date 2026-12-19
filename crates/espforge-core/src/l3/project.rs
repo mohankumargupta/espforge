@@ -108,7 +108,6 @@ fn render(
     let source_dir = source.dir.as_deref().unwrap_or_else(|| Path::new("."));
     let base = emit::generate(
         &checked.board,
-        checked.session.schema(),
         runtime.as_path(),
         Some(&source_dir.to_string_lossy()),
     )
@@ -163,28 +162,36 @@ pub fn generate_with(
         used,
     } = prepare::prepare(source, overrides)?;
     checked.notes.extend(manifests.warnings.iter().cloned());
-    let lock_dir = source.dir.as_deref();
-    if let Some(dir) = lock_dir {
-        verify_lock(dir, &used)?;
+    let lock_dir = source.dir.as_deref().unwrap_or_else(|| Path::new("."));
+    if !used.is_empty() {
+        verify_lock(lock_dir, &used)?;
     }
     let mut written = write_checked(source, &checked, out, runtime_path)?;
     written.drivers = used
         .iter()
         .map(|driver| format!("{} -> {}", driver.tag, driver.manifest.display()))
         .collect();
-    if let Some(dir) = lock_dir
-        && !used.is_empty()
-    {
-        let existing = drivers::read_lock(dir).map_err(ProjectError::User)?;
-        let lock = drivers::record_merged(existing, &used);
-        drivers::write_lock(dir, &lock).map_err(ProjectError::User)?;
-    }
     Ok(written)
 }
 
+/// `gen` and `check` only verify the lock; they never rewrite it.
+/// Lockfile mutation belongs to `espforge driver add|update|remove`.
 fn verify_lock(dir: &Path, used: &[UsedDriver]) -> Result<(), ProjectError> {
+    if used.is_empty() {
+        return Ok(());
+    }
     let existing = drivers::read_lock(dir).map_err(ProjectError::User)?;
-    if let Err(problems) = drivers::verify(existing.as_ref(), used) {
+    let Some(lock) = existing else {
+        let problems = used
+            .iter()
+            .map(|driver| drivers::LockProblem::MissingEntry {
+                tag: driver.tag.clone(),
+                path: driver.manifest.clone(),
+            })
+            .collect();
+        return Err(lock_problem(problems));
+    };
+    if let Err(problems) = drivers::verify(Some(&lock), used) {
         return Err(lock_problem(problems));
     }
     Ok(())
@@ -199,17 +206,18 @@ pub fn check(source: &Source, overrides: &Overrides) -> Result<CheckReport, Proj
     } = prepare::prepare(source, overrides)?;
     if !used.is_empty() {
         let dir = source.dir.as_deref().unwrap_or_else(|| Path::new("."));
-        let existing = drivers::read_lock(dir).map_err(ProjectError::User)?;
-        if let Err(problems) = drivers::verify(existing.as_ref(), &used) {
-            return Err(lock_problem(problems));
-        }
+        verify_lock(dir, &used)?;
     }
     source::app_logic(source).map_err(ProjectError::User)?;
-    let runtime = source::runtime_source(None).map_err(ProjectError::User)?;
+    let (runtime, runtime_note) =
+        source::runtime_source_with_note(None).map_err(ProjectError::User)?;
     let generated = render(source, &checked, &runtime)?;
     let summary = Summary::of(&checked.meta);
     let mut notes = checked.notes;
     notes.extend(manifests.warnings);
+    if let Some(note) = runtime_note {
+        notes.push(note);
+    }
     notes.extend(
         generated
             .warnings
@@ -226,11 +234,15 @@ pub fn write_checked(
     out: &Path,
     runtime_path: Option<PathBuf>,
 ) -> Result<Written, ProjectError> {
-    let runtime = source::runtime_source(runtime_path).map_err(ProjectError::User)?;
+    let (runtime, runtime_note) =
+        source::runtime_source_with_note(runtime_path).map_err(ProjectError::User)?;
     let generated = render(source, checked, &runtime)?;
     let app = source::app_logic(source).map_err(ProjectError::User)?;
     let files = write::write_project(out, &generated, &app, &source.text)?;
     let mut notes = checked.notes.clone();
+    if let Some(note) = runtime_note {
+        notes.push(note);
+    }
     notes.extend(
         generated
             .warnings

@@ -3,7 +3,6 @@
 //! Nothing here does I/O, uses an external crate, or knows about any layer
 //! above `l0`. Every stage reads and writes these types directly.
 
-pub mod board;
 pub mod chip;
 pub mod consts;
 pub mod diag;
@@ -11,9 +10,6 @@ pub mod ids;
 pub mod options;
 pub mod pins;
 
-pub use self::board::{
-    Binding, Board, Meta, Node, Param, PinEntry, ReserveDecl, Scalar, SlotEntry, SlotValue,
-};
 pub use self::chip::ChipDef;
 pub use self::consts::{
     BindingStyle, ConsoleKind, FlashSize, Init, InitStage, LOG_RULE_INHERIT, LOG_RULE_UNSET,

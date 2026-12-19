@@ -41,12 +41,12 @@ use driver_parse::{
 };
 use examples_scan::{FORMAT_REFERENCE, extract_title, is_banner, parse_manifest};
 use schema::{
-    AttrDef, AttrKind, AttributeDef, BindingContract, BindingStyle, CapabilityDef, Codegen,
-    CodegenMode, CodegenRuntime, Compat, CsPolarity, DeviceValue, DeviceValueKind, Direction,
-    Element, EndpointTemplate, Example, IdLimit, IdRule, Kind, OptValue, OptionDef, ParamKind,
-    PartAttr, PartSource, PeripheralDecl, PeripheralKind, PeripheralName, PeripheralParam,
-    PeripheralPin, PeripheralSlot, PinDirection, PinUsage, Recipe, Requires, Schema, Section,
-    ServiceField, ServiceRecipe, UniqueParam, ValueKind,
+    AttrDef, AttrKind, BindingContract, BindingStyle, Codegen, CodegenMode, CodegenRuntime, Compat,
+    CsPolarity, DeviceValue, DeviceValueKind, Direction, Element, EndpointTemplate, Example,
+    IdLimit, IdRule, Kind, OptValue, OptionDef, ParamKind, PartAttr, PartSource, PeripheralDecl,
+    PeripheralKind, PeripheralName, PeripheralParam, PeripheralPin, PeripheralSlot, PinDirection,
+    PinUsage, Recipe, Requires, Schema, Section, ServiceField, ServiceRecipe, TlsPolicy,
+    UniqueParam,
 };
 
 fn main() {
@@ -78,44 +78,13 @@ fn main() {
         .map(|e| e.path())
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("kdl"))
         .collect();
-    const ORDER: [&str; 22] = [
-        "ssd1306",
-        "pwm_led",
-        "ili9341",
-        "scd4x",
-        "adxl345",
-        "sht31",
-        "sht4x",
-        "ads111x",
-        "bme680",
-        "mhz19b",
-        "hx711",
-        "dht22",
-        "tm1637",
-        "rmt_tx",
-        "rmt_rx",
-        "ws2812_rmt",
-        "pulse_counter",
-        "rotary_encoder",
-        "bh1750",
-        "ds3231",
-        "nxp74hc595",
-        "sgp30",
-    ];
     entries.sort_by_key(|path| {
-        let stem = path
-            .file_stem()
+        path.file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("")
-            .to_string();
-        (
-            ORDER
-                .iter()
-                .position(|name| *name == stem)
-                .unwrap_or(ORDER.len()),
-            stem,
-        )
+            .to_string()
     });
+    let mut driver_tags: Vec<String> = Vec::new();
     for path in entries {
         let name = path
             .file_stem()
@@ -123,6 +92,7 @@ fn main() {
             .unwrap_or("manifest")
             .to_string();
         let text = std::fs::read_to_string(&path).unwrap();
+        driver_tags.push(name.clone());
         manifests.push((name, text));
     }
     let mut sources: Vec<&str> = vec![&core, &services, &peripherals];
@@ -135,10 +105,20 @@ fn main() {
     let examples = scan_examples(&examples_root);
 
     let mut out = String::new();
+    emit_bundled_driver_tags(&mut out, &driver_tags);
     emit_chips(&mut out, &chips);
     emit_schema(&mut out, &loaded_schema);
     emit_examples(&mut out, &examples, &examples_root);
     std::fs::write(out_dir.join("bundled.rs"), out).unwrap();
+}
+
+fn emit_bundled_driver_tags(out: &mut String, tags: &[String]) {
+    let items = tags
+        .iter()
+        .map(|tag| format!("\"{tag}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _ = writeln!(out, "pub const BUNDLED_DRIVER_TAGS: &[&str] = &[{items}];");
 }
 
 // ------------------------------------------------------------------ metadata
@@ -529,7 +509,7 @@ fn emit_service(r: &ServiceRecipe) -> String {
         f.range.map_or("None".into(), |(a,b)| format!("Some(({a}, {b}))")), f.non_empty, f.is_const, range_expr()
     )).collect::<Vec<_>>().join(", ");
     format!(
-        "ServiceRecipe {{ network: {}, feature: {}, ty: {}, new: {}, storage: {}, config: {}, heap_bytes: {}, requires_embassy: {}, fields: vec![{}], args: {}, span: {} }}",
+        "ServiceRecipe {{ network: {}, feature: {}, ty: {}, new: {}, storage: {}, config: {}, heap_bytes: {}, requires_embassy: {}, tls_policy: {}, fields: vec![{}], args: {}, span: {} }}",
         s(&r.network),
         s(&r.feature),
         s(&r.ty),
@@ -538,6 +518,10 @@ fn emit_service(r: &ServiceRecipe) -> String {
         os(&r.config),
         r.heap_bytes.map_or("None".into(), |h| format!("Some({h})")),
         r.requires_embassy,
+        match r.tls_policy {
+            Some(TlsPolicy::UnverifiedOnly) => "Some(TlsPolicy::UnverifiedOnly)",
+            None => "None",
+        },
         fields,
         sv(&r.args),
         range_expr()
@@ -898,59 +882,6 @@ fn emit_codegen_runtime(c: &CodegenRuntime) -> String {
     )
 }
 
-fn emit_attr_def_model(a: &AttributeDef) -> String {
-    format!(
-        "AttributeDef {{ name: {}, kind: {}, required: {}, default: {}, allowed: {}, range: {} }}",
-        s(&a.name),
-        match a.kind {
-            ValueKind::Int => "ValueKind::Int",
-            ValueKind::Text => "ValueKind::Text",
-            ValueKind::Flag => "ValueKind::Flag",
-            ValueKind::Enum => "ValueKind::Enum",
-            ValueKind::Bytes => "ValueKind::Bytes",
-        },
-        a.required,
-        os(&a.default),
-        sv(&a.allowed),
-        a.range
-            .map_or("None".into(), |(x, y)| format!("Some(({x}, {y}))"))
-    )
-}
-
-fn map_of(entries: impl Iterator<Item = (String, String)>) -> String {
-    let entries: Vec<(String, String)> = entries.collect();
-    if entries.is_empty() {
-        return "std::collections::BTreeMap::new()".to_string();
-    }
-    let mut out = String::from("{ let mut map = std::collections::BTreeMap::new(); ");
-    for (key, value) in entries {
-        let _ = write!(out, "map.insert({}, {}); ", key, value);
-    }
-    out.push_str("map }");
-    out
-}
-
-fn emit_capability(c: &CapabilityDef) -> String {
-    let attrs = map_of(
-        c.attributes
-            .iter()
-            .map(|(key, value)| (s(key), emit_attr_def_model(value))),
-    );
-    let battrs = map_of(
-        c.binding_attributes
-            .iter()
-            .map(|(key, value)| (s(key), emit_attr_def_model(value))),
-    );
-    format!(
-        "CapabilityDef {{ name: {}, attributes: {}, binding_attributes: {}, slots: {}, provides: {} }}",
-        s(&c.name),
-        attrs,
-        battrs,
-        sv(&c.slots),
-        os(&c.provides)
-    )
-}
-
 fn emit_element(e: &Element) -> String {
     let attrs = e.attrs.iter().map(emit_attr).collect::<Vec<_>>().join(", ");
     let examples = e
@@ -1068,15 +999,9 @@ fn emit_schema(out: &mut String, schema: &Schema) {
         .map(emit_peripheral_decl)
         .collect::<Vec<_>>()
         .join(", ");
-    let caps = map_of(
-        schema
-            .capabilities
-            .iter()
-            .map(|(key, cap)| (s(key), emit_capability(cap))),
-    );
     let _ = writeln!(
         out,
-        "fn build_bundled_schema() -> Schema {{\n    Schema {{ sections: vec![{sections}], elements: vec![{elements}], options: vec![{options}], peripherals: vec![{peripherals}], capabilities: {caps} }}\n}}\npub static BUNDLED_SCHEMA: LazyLock<Schema> = LazyLock::new(build_bundled_schema);"
+        "fn build_bundled_schema() -> Schema {{\n    Schema {{ sections: vec![{sections}], elements: vec![{elements}], options: vec![{options}], peripherals: vec![{peripherals}] }}\n}}\npub static BUNDLED_SCHEMA: LazyLock<Schema> = LazyLock::new(build_bundled_schema);"
     );
 }
 

@@ -6,13 +6,13 @@
 
 use std::path::Path;
 
-use crate::l0::board::Board;
 use crate::l0::diag::{Diagnostic, Diagnostics};
 use crate::l0::options::Options;
 use crate::l1::espf::{Ast, junk_diagnostics, parse_espf};
-use crate::l2::core::{CoreSettings, core_from_section};
-use crate::l2::dispatch::lower;
-use crate::l2::options::{Answers, answers_from_node, derived_inputs, resolve_with};
+use crate::l2::board::ResolvedBoard;
+use crate::l2::core::{CoreSettings, ProjectConfig, core_from_section};
+use crate::l2::dispatch::lower_with_config;
+use crate::l2::options::{Answers, answers_from_node, derived_inputs, resolve_config};
 use crate::l2::session::Session;
 
 use super::answers::Overrides;
@@ -69,12 +69,15 @@ pub struct Checked<'a> {
     pub session: Session,
     /// Core settings after flag overrides.
     pub meta: CoreSettings,
+    /// One typed project config: core settings plus resolved build flags and
+    /// provenance.
+    pub config: ProjectConfig,
     /// Option answers after flag overrides.
     pub answers: Answers,
-    /// Resolved fixed options.
+    /// Resolved fixed options, projected directly from `config`.
     pub options: Options,
-    /// The lowered hardware: pins claimed and devices built.
-    pub board: Board,
+    /// The lowered hardware: the single assembly point (`ResolvedBoard`).
+    pub board: ResolvedBoard,
     /// `note: ...` lines for flags that changed something.
     pub notes: Vec<String>,
 }
@@ -182,7 +185,8 @@ fn validate_parsed<'a>(
     }
 
     // 1b. `env:NAME` substitution, before any value is read.
-    let substitution_errors = substitutions::resolve(&mut parsed, dir, &process_env);
+    let (substitution_errors, substitution_notes) =
+        substitutions::resolve_with_notes(&mut parsed, dir, &process_env);
     if !substitution_errors.is_empty() {
         return Err(Invalid::Diagnostics(substitution_errors));
     }
@@ -195,17 +199,22 @@ fn validate_parsed<'a>(
     let derived = derived_inputs(espforge_nodes, &parsed.sections["peripherals"]);
 
     // 3. Overrides win over the file; collect a note when they change something.
-    let mut notes = Vec::new();
-    overrides.apply_core(&mut meta, &mut notes)?;
+    let mut notes = substitution_notes;
+    let mut core_provenance = std::collections::BTreeMap::new();
+    overrides.apply_core(&mut meta, &mut notes, &mut core_provenance)?;
     overrides.apply_options(session.schema(), &mut answers, &mut notes)?;
 
-    // 4. Resolve against the (possibly overridden) answers.
-    let options = resolve_with(session.schema(), &meta, &answers, &derived)?;
-
+    // 4. Resolve against the (possibly overridden) answers into one typed config.
+    let config = resolve_config(
+        session.schema(),
+        &meta,
+        &answers,
+        &derived,
+        &core_provenance,
+    )?;
     // 5. Lower the hardware onto the board, collecting every problem.
-    let lowered = lower(
-        meta.clone(),
-        options,
+    let lowered = lower_with_config(
+        config.clone(),
         &parsed.sections["peripherals"],
         &parsed.sections["devices"],
         &parsed.sections["services"],
@@ -227,6 +236,7 @@ fn validate_parsed<'a>(
         parsed,
         session,
         meta,
+        config,
         answers,
         options: lowered.board.options,
         board: lowered.board,

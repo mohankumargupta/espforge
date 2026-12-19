@@ -1,11 +1,12 @@
 //! Command-line overrides, as values rather than as clap arguments.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::l1::chips;
 use crate::l1::schema::{OptValue, Schema};
-use crate::l2::core::CoreSettings;
 pub use crate::l2::core::{Console, Runtime};
+use crate::l2::core::{CoreSettings, Priority};
 use crate::l2::options::{Answers, Origin, apply_flag};
 
 /// What a user asked for on the command line. `None` means "whatever the file
@@ -44,11 +45,13 @@ fn show_option(name: &str, v: &OptValue) -> String {
 }
 
 impl Overrides {
-    /// Override the core settings. Pushes a `note:` per value that changed.
+    /// Override the core settings. Pushes a `note:` per value that changed and
+    /// records `CliFlag` provenance for every overridden field.
     pub fn apply_core(
         &self,
         meta: &mut CoreSettings,
         notes: &mut Vec<String>,
+        provenance: &mut BTreeMap<String, Priority>,
     ) -> Result<(), String> {
         if let Some(n) = &self.name
             && *n != meta.name
@@ -58,6 +61,7 @@ impl Overrides {
                 meta.name
             ));
             meta.name = n.clone();
+            provenance.insert("name".into(), Priority::CliFlag);
         }
         if let Some(c) = &self.chip {
             chips::check_chip(c)?;
@@ -67,6 +71,7 @@ impl Overrides {
                     meta.chip
                 ));
                 meta.chip = c.clone();
+                provenance.insert("chip".into(), Priority::CliFlag);
             }
         }
         if let Some(r) = self.runtime
@@ -78,6 +83,7 @@ impl Overrides {
                 runtime_name(meta.runtime)
             ));
             meta.runtime = r;
+            provenance.insert("runtime".into(), Priority::CliFlag);
         }
         if let Some(c) = self.console
             && c != meta.console
@@ -88,6 +94,7 @@ impl Overrides {
                 console_name(meta.console)
             ));
             meta.console = c;
+            provenance.insert("console".into(), Priority::CliFlag);
         }
         Ok(())
     }
@@ -145,7 +152,9 @@ mod tests {
             ..Default::default()
         };
         let (mut m, mut notes) = (meta(), vec![]);
-        overrides.apply_core(&mut m, &mut notes).unwrap();
+        overrides
+            .apply_core(&mut m, &mut notes, &mut BTreeMap::new())
+            .unwrap();
         assert_eq!(m.chip, "esp32s3");
         assert_eq!(
             notes,
@@ -163,7 +172,9 @@ mod tests {
             ..Default::default()
         };
         let (mut m, mut notes) = (meta(), vec![]);
-        overrides.apply_core(&mut m, &mut notes).unwrap();
+        overrides
+            .apply_core(&mut m, &mut notes, &mut BTreeMap::new())
+            .unwrap();
         assert!(notes.is_empty());
     }
 

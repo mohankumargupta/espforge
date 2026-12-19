@@ -1,6 +1,5 @@
 //! The schema model, its KDL parsers and cross-source checks.
 
-use std::collections::BTreeMap;
 use std::ops::Range;
 
 use crate::l0::diag::{DiagCode, codes};
@@ -96,7 +95,6 @@ pub struct Schema {
     pub elements: Vec<Element>,
     pub options: Vec<OptionDef>,
     pub peripherals: Vec<PeripheralDecl>,
-    pub capabilities: BTreeMap<String, CapabilityDef>,
 }
 
 impl Default for Schema {
@@ -112,7 +110,6 @@ impl Schema {
             elements: Vec::new(),
             options: Vec::new(),
             peripherals: Vec::new(),
-            capabilities: BTreeMap::new(),
         }
     }
 
@@ -136,10 +133,6 @@ impl Schema {
 
     pub fn get(&self, name: &str) -> Option<&OptionDef> {
         self.options.iter().find(|option| option.name == name)
-    }
-
-    pub fn capability(&self, name: &str) -> Option<&CapabilityDef> {
-        self.capabilities.get(name)
     }
 
     pub fn extend(&mut self, other: Schema, source: &str) -> Result<(), Vec<SchemaError>> {
@@ -279,6 +272,15 @@ impl AttrKind {
 
 // ---------------------------------------------------------------- service model
 
+/// A TLS policy a service recipe opts into. Recipes stay tag-free; the policy
+/// moves the `insecure` special case out of the generic interpreter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsPolicy {
+    /// No trust store exists, so every handshake is unverified. Lowering
+    /// refuses the element unless `insecure="true"` is set, and then warns.
+    UnverifiedOnly,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceRecipe {
     pub network: String,
@@ -289,6 +291,7 @@ pub struct ServiceRecipe {
     pub config: Option<String>,
     pub heap_bytes: Option<u32>,
     pub requires_embassy: bool,
+    pub tls_policy: Option<TlsPolicy>,
     pub fields: Vec<ServiceField>,
     pub args: Vec<String>,
     pub span: Range<usize>,
@@ -546,36 +549,6 @@ impl PinDirection {
     }
 }
 
-// ----------------------------------------------------------------- capability
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ValueKind {
-    Int,
-    Text,
-    Flag,
-    Enum,
-    Bytes,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CapabilityDef {
-    pub name: String,
-    pub attributes: BTreeMap<String, AttributeDef>,
-    pub binding_attributes: BTreeMap<String, AttributeDef>,
-    pub slots: Vec<String>,
-    pub provides: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttributeDef {
-    pub name: String,
-    pub kind: ValueKind,
-    pub required: bool,
-    pub default: Option<String>,
-    pub allowed: Vec<String>,
-    pub range: Option<(u64, u64)>,
-}
-
 // ------------------------------------------------------------------- loading
 
 pub fn load(src: &str) -> Result<Schema, Vec<SchemaError>> {
@@ -589,7 +562,6 @@ pub fn load_all(sources: &[&str]) -> Result<Schema, Vec<SchemaError>> {
         parse_into(&mut schema, src, &mut errors);
     }
     attach_peripherals(&mut schema, &mut errors);
-    schema.capabilities = build_capabilities(&schema);
     check_references(&schema, &mut errors);
     check_compositions(&schema, &mut errors);
     if errors.is_empty() {
@@ -615,7 +587,6 @@ pub fn load_composed(sources: &[(String, String)]) -> Result<Schema, Vec<SchemaE
         }
     }
     attach_peripherals(&mut schema, &mut errors);
-    schema.capabilities = build_capabilities(&schema);
     check_references(&schema, &mut errors);
     check_compositions(&schema, &mut errors);
     if errors.is_empty() {
@@ -656,7 +627,6 @@ pub fn extend_composed(
     let attached_new = std::mem::take(&mut schema.peripherals);
     schema.peripherals = base_peripherals;
     schema.peripherals.extend(attached_new);
-    schema.capabilities = build_capabilities(&schema);
     check_references(&schema, &mut errors);
     check_compositions(&schema, &mut errors);
     if errors.is_empty() {
@@ -1605,6 +1575,7 @@ fn parse_service_recipe(
         "config",
         "heap_bytes",
         "requires_embassy",
+        "tls_policy",
     ] {
         if children(node)
             .iter()
@@ -1732,12 +1703,40 @@ fn parse_service_recipe(
         None => None,
     };
     let requires_embassy = child_flag(node, "requires_embassy", true, errors);
+    let tls_policy = match child_string(node, "tls_policy", errors) {
+        Some((policy, policy_span)) => match policy.as_str() {
+            "unverified-only" => {
+                if !attrs
+                    .iter()
+                    .any(|attr| attr.name == "insecure" && matches!(attr.kind, AttrKind::Bool))
+                {
+                    errors.push(err(
+                        policy_span,
+                        format!("`<{tag}>` uses `tls_policy` without an `insecure` bool attribute"),
+                        "declare `attr \"insecure\" kind=\"bool\" default=\"false\"`",
+                    ));
+                    None
+                } else {
+                    Some(TlsPolicy::UnverifiedOnly)
+                }
+            }
+            _ => {
+                errors.push(err(
+                    policy_span,
+                    format!("unknown `tls_policy` `{policy}`"),
+                    "expected `unverified-only`",
+                ));
+                None
+            }
+        },
+        None => None,
+    };
     let mut fields: Vec<ServiceField> = Vec::new();
     let mut args: Vec<String> = Vec::new();
     for child in children(node) {
         match child.name.as_str() {
             "network" | "feature" | "type" | "new" | "storage" | "config" | "heap_bytes"
-            | "requires_embassy" => {}
+            | "requires_embassy" | "tls_policy" => {}
             "field" => parse_service_field(child, tag, attrs, &mut fields, errors),
             "arg" => {
                 let mut names = positional_strings(child, errors);
@@ -1770,7 +1769,7 @@ fn parse_service_recipe(
                 node_range(child),
                 format!("unknown node `{other}` in `service_recipe` of `{tag}`"),
                 "expected network, feature, type, new, storage, config, heap_bytes, \
-                 requires_embassy, field or arg",
+                 requires_embassy, tls_policy, field or arg",
             )),
         }
     }
@@ -1807,6 +1806,7 @@ fn parse_service_recipe(
         config,
         heap_bytes,
         requires_embassy,
+        tls_policy,
         fields,
         args,
         span,
@@ -1942,7 +1942,8 @@ fn prop_flag_checked(node: &KdlNode, key: &str, errors: &mut Vec<SchemaError>) -
 
 // ---------------------------------------------------------------- peripherals
 
-const SLOT_TABLES: &[&str] = &[
+/// The chip slot tables a catalogue `slot` may name.
+pub const SLOT_TABLES: &[&str] = &[
     "ledc_timers",
     "ledc_channels",
     "pcnt_units",
@@ -3412,257 +3413,6 @@ fn literal_fits(attr: &AttrDef, value: &str) -> bool {
         AttrKind::Choice(choices) => choices.iter().any(|choice| choice == value),
         AttrKind::List(_) => false,
     }
-}
-
-// ---------------------------------------------------------------- capabilities
-
-fn build_capabilities(schema: &Schema) -> BTreeMap<String, CapabilityDef> {
-    let mut map: BTreeMap<String, CapabilityDef> = BTreeMap::new();
-    for element in &schema.elements {
-        let mut def = CapabilityDef {
-            name: element.tag.clone(),
-            attributes: BTreeMap::new(),
-            binding_attributes: BTreeMap::new(),
-            slots: Vec::new(),
-            provides: element.provides.clone(),
-        };
-        if element.section == "peripherals" {
-            match &element.peripheral {
-                Some(decl) => build_peripheral(element, decl, &mut def),
-                None => build_hand_written_peripheral(element, &mut def),
-            }
-        } else if element.recipe.is_some()
-            && matches!(element.section.as_str(), "peripherals" | "devices")
-        {
-            def.attributes.insert(
-                "runtime".into(),
-                AttributeDef {
-                    name: "runtime".into(),
-                    kind: ValueKind::Text,
-                    required: true,
-                    default: None,
-                    allowed: Vec::new(),
-                    range: None,
-                },
-            );
-            for attr in &element.attrs {
-                if matches!(attr.kind, AttrKind::Bool) {
-                    let mut sealed = sealed_attr(attr);
-                    sealed.required = attr.required;
-                    def.attributes.insert(attr.name.clone(), sealed);
-                }
-            }
-        } else if element.driver.is_some() || element.service_recipe.is_some() {
-            for attr in &element.attrs {
-                def.attributes.insert(attr.name.clone(), sealed_attr(attr));
-            }
-        } else if element.section == "services" {
-            for attr in &element.attrs {
-                if matches!(attr.kind, AttrKind::Ident | AttrKind::Ref { .. }) {
-                    continue;
-                }
-                def.attributes.insert(attr.name.clone(), sealed_attr(attr));
-            }
-        } else {
-            for attr in &element.attrs {
-                if matches!(
-                    attr.kind,
-                    AttrKind::Ident | AttrKind::Ref { .. } | AttrKind::Pin
-                ) {
-                    continue;
-                }
-                def.attributes.insert(attr.name.clone(), sealed_attr(attr));
-            }
-        }
-        def.attributes.insert(
-            "exec_mode".into(),
-            AttributeDef {
-                name: "exec_mode".into(),
-                kind: ValueKind::Enum,
-                required: true,
-                default: None,
-                allowed: vec!["blocking".into(), "async".into()],
-                range: None,
-            },
-        );
-        if let Some(decl) = &element.peripheral {
-            for slot in &decl.slots {
-                if !def.slots.contains(&slot.name) {
-                    def.slots.push(slot.name.clone());
-                }
-            }
-            if let Some(unique) = &decl.binding.unique_param {
-                let mut attr = AttributeDef::int(&unique.name).required(true);
-                attr.range = Some((0, 255));
-                def.binding_attributes.insert(unique.name.clone(), attr);
-            }
-            if let Some(codegen) = &decl.codegen {
-                for value in &codegen.device {
-                    match value.kind {
-                        DeviceValueKind::Slot => {
-                            if !def.slots.contains(&value.name) {
-                                def.slots.push(value.name.clone());
-                            }
-                        }
-                        DeviceValueKind::Pin => {}
-                        DeviceValueKind::Param => {
-                            let mut attr = AttributeDef::int(&value.name);
-                            if let Some(from) = &value.from {
-                                let source = decl
-                                    .attrs
-                                    .iter()
-                                    .chain(element.attrs.iter())
-                                    .find(|attr| attr.name == *from);
-                                if let Some(source) = source {
-                                    attr.range =
-                                        source.range.map(|(l, h)| (u64::from(l), u64::from(h)));
-                                    attr.default = source.default.clone();
-                                }
-                            }
-                            def.binding_attributes.insert(value.name.clone(), attr);
-                        }
-                        DeviceValueKind::Text => {
-                            let attr = if value.choices.is_empty() {
-                                AttributeDef::text(&value.name)
-                            } else {
-                                let mut attr = AttributeDef::text(&value.name);
-                                attr.kind = ValueKind::Enum;
-                                attr.allowed = value.choices.clone();
-                                attr
-                            };
-                            def.binding_attributes.insert(value.name.clone(), attr);
-                        }
-                        DeviceValueKind::Flag => {
-                            def.binding_attributes
-                                .insert(value.name.clone(), AttributeDef::flag(&value.name));
-                        }
-                    }
-                }
-            }
-        }
-        map.insert(element.tag.clone(), def);
-    }
-    for element in &schema.elements {
-        if let Some(interface) = &element.provides
-            && !map.contains_key(interface)
-        {
-            map.insert(
-                interface.clone(),
-                CapabilityDef {
-                    name: interface.clone(),
-                    attributes: BTreeMap::new(),
-                    binding_attributes: BTreeMap::new(),
-                    slots: Vec::new(),
-                    provides: Some(interface.clone()),
-                },
-            );
-        }
-    }
-    map
-}
-
-impl AttributeDef {
-    fn int(name: &str) -> Self {
-        Self {
-            name: name.into(),
-            kind: ValueKind::Int,
-            required: false,
-            default: None,
-            allowed: Vec::new(),
-            range: None,
-        }
-    }
-    fn text(name: &str) -> Self {
-        Self {
-            name: name.into(),
-            kind: ValueKind::Text,
-            required: false,
-            default: None,
-            allowed: Vec::new(),
-            range: None,
-        }
-    }
-    fn flag(name: &str) -> Self {
-        Self {
-            name: name.into(),
-            kind: ValueKind::Flag,
-            required: false,
-            default: None,
-            allowed: Vec::new(),
-            range: None,
-        }
-    }
-    fn required(mut self, required: bool) -> Self {
-        self.required = required;
-        self
-    }
-}
-
-fn build_peripheral(element: &Element, decl: &PeripheralDecl, def: &mut CapabilityDef) {
-    def.attributes.insert(
-        "peripheral".into(),
-        AttributeDef::text("peripheral").required(true),
-    );
-    for param in &decl.params {
-        let mut attr = AttributeDef::int(&param.name).required(true);
-        if let Some(default) = param.default {
-            attr.default = Some(default.to_string());
-        }
-        if let Some(source) = element
-            .attrs
-            .iter()
-            .find(|a| a.name == param.attr || a.name == param.name)
-        {
-            attr.range = source.range.map(|(l, h)| (u64::from(l), u64::from(h)));
-        }
-        def.attributes.insert(param.name.clone(), attr);
-    }
-}
-
-fn build_hand_written_peripheral(element: &Element, def: &mut CapabilityDef) {
-    if element.tag == "uart" {
-        def.attributes.insert(
-            "peripheral".into(),
-            AttributeDef::text("peripheral").required(true),
-        );
-        let mut baud = AttributeDef::int("baud").required(true);
-        if let Some(source) = element.attrs.iter().find(|a| a.name == "baud_rate") {
-            baud.range = source.range.map(|(l, h)| (u64::from(l), u64::from(h)));
-        }
-        def.attributes.insert("baud".into(), baud);
-        for name in ["parity", "stop_bits"] {
-            if let Some(source) = element.attrs.iter().find(|a| a.name == name)
-                && let AttrKind::Choice(choices) = &source.kind
-            {
-                let mut attr = AttributeDef::text(name).required(true);
-                attr.kind = ValueKind::Enum;
-                attr.allowed = choices.clone();
-                def.attributes.insert(name.into(), attr);
-            }
-        }
-    }
-}
-
-fn sealed_attr(attr: &AttrDef) -> AttributeDef {
-    let mut out = match &attr.kind {
-        AttrKind::Pin | AttrKind::Hex | AttrKind::U32 => AttributeDef::int(&attr.name),
-        AttrKind::Bool => AttributeDef::flag(&attr.name),
-        AttrKind::Choice(_) => AttributeDef::text(&attr.name),
-        AttrKind::Ident
-        | AttrKind::Str
-        | AttrKind::Freq
-        | AttrKind::Ref { .. }
-        | AttrKind::PinOrRef
-        | AttrKind::List(_) => AttributeDef::text(&attr.name),
-    };
-    out.required = attr.required
-        && !matches!(
-            attr.kind,
-            AttrKind::Ident | AttrKind::Ref { .. } | AttrKind::Pin
-        );
-    out.range = attr.range.map(|(l, h)| (u64::from(l), u64::from(h)));
-    out.default = attr.default.clone();
-    out
 }
 
 /// One attribute of a driver recipe's `compose` block.

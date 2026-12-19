@@ -423,6 +423,14 @@ fn crate_layer_reference(toks: &[Token], i: usize) -> Option<(&str, usize)> {
 /// Layer rules for a file under `crates/espforge-core/src/lX/`.
 fn check_layer_source(text: &str, file: &str, layer: usize, violations: &mut Vec<String>) {
     let toks = tokens(text);
+    if file.contains("l2/emit/")
+        && let Some(token) = toks.iter().find(|token| token.text == "Schema")
+    {
+        violations.push(format!(
+            "{file}:{}: `l2/emit` must not reference `Schema`; read `ResolvedBoard` instead",
+            token.line
+        ));
+    }
 
     let allowed_externals: &[&str] = match layer {
         0 => &[],
@@ -766,7 +774,6 @@ mod tests {
         let root = workspace_root();
         let mut files = Vec::new();
         collect_rs(&root.join("crates/espforge-core/src/l0"), &mut files);
-        assert!(files.iter().any(|path| path.ends_with("board.rs")));
         assert!(files.iter().any(|path| path.ends_with("chip.rs")));
         assert!(files.iter().any(|path| path.ends_with("diag.rs")));
         for file in files {
@@ -781,6 +788,27 @@ mod tests {
                 violations.join("\n")
             );
         }
+    }
+
+    #[test]
+    fn emit_sources_must_not_reference_schema() {
+        let mut violations = Vec::new();
+        check_layer_source(
+            "use crate::l1::schema::Schema;\nfn emit(schema: &Schema) {}\n",
+            "crates/espforge-core/src/l2/emit/example.rs",
+            2,
+            &mut violations,
+        );
+        let text = violations.join("\n");
+        assert!(text.contains("Schema"), "{text}");
+        let mut ok = Vec::new();
+        check_layer_source(
+            "use crate::l1::schema::Element;\nfn emit() {}\n",
+            "crates/espforge-core/src/l2/emit/example.rs",
+            2,
+            &mut ok,
+        );
+        assert!(ok.is_empty(), "{}", ok.join("\n"));
     }
 
     #[test]

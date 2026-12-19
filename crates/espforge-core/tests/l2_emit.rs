@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use espforge_core::l0::consts::LogLevel;
 use espforge_core::l0::options::Options;
-use espforge_core::l1::catalogue::schema;
 use espforge_core::l1::espf::{ParsedNode, parse_espf};
 use espforge_core::l2::core::{Console, CoreSettings, FlashSize, LoggerConfig, OtaMeta, Runtime};
 use espforge_core::l2::dispatch::lower;
@@ -65,8 +64,7 @@ fn generated_with(
         session,
     )
     .map_err(|d| format!("{d:#?}"))?;
-    generate(&lowered.board, session.schema(), runtime_path, source_dir)
-        .map_err(|error| error.to_string())
+    generate(&lowered.board, runtime_path, source_dir).map_err(|error| error.to_string())
 }
 
 fn generated(src: &str, tweak: impl FnOnce(&mut Options)) -> GeneratedBase {
@@ -190,7 +188,7 @@ fn base_file_set_matches_every_option_cell() {
             &Session::bundled(),
         )
         .unwrap();
-        let generated = generate(&lowered.board, schema(), None, None).unwrap();
+        let generated = generate(&lowered.board, None, None).unwrap();
         let expected = expected_paths(wokwi, ota);
         let actual: Vec<String> = generated.paths().into_iter().map(str::to_string).collect();
         assert_eq!(
@@ -202,7 +200,7 @@ fn base_file_set_matches_every_option_cell() {
             ".cargo/config.toml"
         );
         // Every artifact writes deterministically.
-        let again = generate(&lowered.board, schema(), None, None).unwrap();
+        let again = generate(&lowered.board, None, None).unwrap();
         assert_eq!(generated, again);
     }
 }
@@ -236,7 +234,7 @@ fn outputs_parse_as_json_and_toml_and_match_profile() {
         &Session::bundled(),
     )
     .unwrap();
-    let base = generate(&lowered.board, schema(), None, None).unwrap();
+    let base = generate(&lowered.board, None, None).unwrap();
     for path in [
         ".cargo/config.toml",
         ".cargo/esp-config.toml",
@@ -549,7 +547,7 @@ fn reserve_and_logger_and_silence_render() {
         &Session::bundled(),
     )
     .unwrap();
-    let base = generate(&lowered.board, schema(), None, None).unwrap();
+    let base = generate(&lowered.board, None, None).unwrap();
     let cargo = artifact(&base, "Cargo.toml");
     assert!(cargo.contains(
         "log = { version = \"0.4.27\", features = [\"max_level_off\", \"release_max_level_off\"] }"
@@ -580,7 +578,7 @@ fn emission_errors_use_e1301() {
     let core = base_core(Runtime::Blocking);
     let derived = derived_inputs(section("espforge"), section("peripherals"));
     let options = resolve(&core, &Answers::empty(0..0), &derived).unwrap();
-    let lowered = lower(
+    let mut lowered = lower(
         core,
         options,
         section("peripherals"),
@@ -589,15 +587,17 @@ fn emission_errors_use_e1301() {
         &Session::bundled(),
     )
     .unwrap();
-    let mut partial = schema().clone();
-    partial
-        .element_mut("i2c")
+    lowered
+        .board
+        .elements
+        .iter_mut()
+        .find(|element| element.tag == "i2c")
         .unwrap()
         .peripheral
         .as_mut()
         .unwrap()
         .codegen = None;
-    let error: EmitError = generate(&lowered.board, &partial, None, None).unwrap_err();
+    let error: EmitError = generate(&lowered.board, None, None).unwrap_err();
     assert_eq!(error.code, "E1301");
     assert!(!error.message.is_empty());
 }

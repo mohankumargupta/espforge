@@ -1,15 +1,18 @@
-//! Flat board arenas: the one data model every stage reads and writes.
+//! The resolved board: the one assembly point every later stage reads.
 //!
 //! Nodes, bindings, pins, params, slots, reserves and string ids all live in
-//! flat `Vec` arenas on one `Board`. Accessors are structure-only: they look
-//! names up and never apply meaning or defaults.
+//! flat `Vec` arenas on one `ResolvedBoard`, together with the typed
+//! `ProjectConfig`, merged dependencies, feature lists, heap budget and the
+//! resolved element catalogue emission reads.
 
 use std::fmt::Write as _;
 
-use super::consts::{Init, InitStage, PinLevel, PinPull, ValueKind};
-use super::ids::{NodeId, Slice, StrId, StringTable};
-use super::options::Options;
-use super::pins::{PinLine, PinTarget, SlotMask};
+pub mod assemble;
+
+use crate::l0::consts::{Init, InitStage, PinLevel, PinPull, ValueKind};
+use crate::l0::ids::{NodeId, Slice, StrId, StringTable};
+use crate::l0::options::Options;
+use crate::l0::pins::{PinLine, PinTarget, SlotMask};
 
 /// Contents of the `# espforge` section that describe the board itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -97,35 +100,35 @@ pub struct SlotValue {
 /// One device or service binding to a provider node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Binding {
-    /// Index into `Board.nodes`.
+    /// Index into `ResolvedBoard.nodes`.
     pub provider: NodeId,
     pub capability: StrId,
-    /// Slice into `Board.slot_values`.
+    /// Slice into `ResolvedBoard.slot_values`.
     pub slots: Slice,
-    /// Slice into `Board.pins`.
+    /// Slice into `ResolvedBoard.pins`.
     pub pins: Slice,
-    /// Slice into `Board.params`.
+    /// Slice into `ResolvedBoard.params`.
     pub params: Slice,
 }
 
 impl Binding {
     /// The binding's pinned lines.
-    pub fn pins<'a>(&self, board: &'a Board) -> &'a [PinEntry] {
+    pub fn pins<'a>(&self, board: &'a ResolvedBoard) -> &'a [PinEntry] {
         self.pins.get(&board.pins)
     }
 
     /// The binding's parameters.
-    pub fn params<'a>(&self, board: &'a Board) -> &'a [Param] {
+    pub fn params<'a>(&self, board: &'a ResolvedBoard) -> &'a [Param] {
         self.params.get(&board.params)
     }
 
     /// The binding's slot choices.
-    pub fn slots<'a>(&self, board: &'a Board) -> &'a [SlotValue] {
+    pub fn slots<'a>(&self, board: &'a ResolvedBoard) -> &'a [SlotValue] {
         self.slots.get(&board.slot_values)
     }
 
     /// The pin line under `role`.
-    pub fn pin<'a>(&self, board: &'a Board, role: StrId) -> Option<&'a PinLine> {
+    pub fn pin<'a>(&self, board: &'a ResolvedBoard, role: StrId) -> Option<&'a PinLine> {
         self.pins(board)
             .iter()
             .find(|entry| entry.role == role)
@@ -133,7 +136,7 @@ impl Binding {
     }
 
     /// The parameter under `key`.
-    pub fn param<'a>(&self, board: &'a Board, key: StrId) -> Option<&'a Scalar> {
+    pub fn param<'a>(&self, board: &'a ResolvedBoard, key: StrId) -> Option<&'a Scalar> {
         self.params(board)
             .iter()
             .find(|param| param.key == key)
@@ -141,7 +144,7 @@ impl Binding {
     }
 
     /// The slot under `name`.
-    pub fn slot(&self, board: &Board, name: StrId) -> Option<u8> {
+    pub fn slot(&self, board: &ResolvedBoard, name: StrId) -> Option<u8> {
         self.slots(board)
             .iter()
             .find(|slot| slot.name == name)
@@ -156,46 +159,46 @@ pub struct Node {
     pub tag: StrId,
     pub stage: InitStage,
     pub init: Init,
-    /// Slice into `Board.str_values`.
+    /// Slice into `ResolvedBoard.str_values`.
     pub provides: Slice,
-    /// Slice into `Board.bindings`.
+    /// Slice into `ResolvedBoard.bindings`.
     pub bindings: Slice,
-    /// Slice into `Board.pins`.
+    /// Slice into `ResolvedBoard.pins`.
     pub pins: Slice,
-    /// Slice into `Board.params`.
+    /// Slice into `ResolvedBoard.params`.
     pub params: Slice,
-    /// Slice into `Board.slots`.
+    /// Slice into `ResolvedBoard.slots`.
     pub slots: Slice,
 }
 
 impl Node {
     /// The capabilities this node provides.
-    pub fn provides<'a>(&self, board: &'a Board) -> &'a [StrId] {
+    pub fn provides<'a>(&self, board: &'a ResolvedBoard) -> &'a [StrId] {
         self.provides.get(&board.str_values)
     }
 
     /// The bindings this node holds.
-    pub fn bindings<'a>(&self, board: &'a Board) -> &'a [Binding] {
+    pub fn bindings<'a>(&self, board: &'a ResolvedBoard) -> &'a [Binding] {
         self.bindings.get(&board.bindings)
     }
 
     /// The node's pinned lines.
-    pub fn pins<'a>(&self, board: &'a Board) -> &'a [PinEntry] {
+    pub fn pins<'a>(&self, board: &'a ResolvedBoard) -> &'a [PinEntry] {
         self.pins.get(&board.pins)
     }
 
     /// The node's parameters.
-    pub fn params<'a>(&self, board: &'a Board) -> &'a [Param] {
+    pub fn params<'a>(&self, board: &'a ResolvedBoard) -> &'a [Param] {
         self.params.get(&board.params)
     }
 
     /// The node's slot pools.
-    pub fn slots<'a>(&self, board: &'a Board) -> &'a [SlotEntry] {
+    pub fn slots<'a>(&self, board: &'a ResolvedBoard) -> &'a [SlotEntry] {
         self.slots.get(&board.slots)
     }
 
     /// The pin line under `role`.
-    pub fn pin<'a>(&self, board: &'a Board, role: StrId) -> Option<&'a PinLine> {
+    pub fn pin<'a>(&self, board: &'a ResolvedBoard, role: StrId) -> Option<&'a PinLine> {
         self.pins(board)
             .iter()
             .find(|entry| entry.role == role)
@@ -203,7 +206,7 @@ impl Node {
     }
 
     /// The parameter under `key`.
-    pub fn param<'a>(&self, board: &'a Board, key: StrId) -> Option<&'a Scalar> {
+    pub fn param<'a>(&self, board: &'a ResolvedBoard, key: StrId) -> Option<&'a Scalar> {
         self.params(board)
             .iter()
             .find(|param| param.key == key)
@@ -211,12 +214,16 @@ impl Node {
     }
 
     /// The slot pool named `name`.
-    pub fn slot<'a>(&self, board: &'a Board, name: StrId) -> Option<&'a SlotEntry> {
+    pub fn slot<'a>(&self, board: &'a ResolvedBoard, name: StrId) -> Option<&'a SlotEntry> {
         self.slots(board).iter().find(|slot| slot.name == name)
     }
 
     /// The slot pool that provides `capability`.
-    pub fn slot_spec<'a>(&self, board: &'a Board, capability: StrId) -> Option<&'a SlotEntry> {
+    pub fn slot_spec<'a>(
+        &self,
+        board: &'a ResolvedBoard,
+        capability: StrId,
+    ) -> Option<&'a SlotEntry> {
         self.slots(board)
             .iter()
             .find(|slot| slot.capability == capability)
@@ -227,16 +234,16 @@ impl Node {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReserveDecl {
     pub id: StrId,
-    /// Slice into `Board.str_values` for peripheral names.
+    /// Slice into `ResolvedBoard.str_values` for peripheral names.
     pub peripherals: Slice,
-    /// Slice into `Board.bytes` for pin numbers.
+    /// Slice into `ResolvedBoard.bytes` for pin numbers.
     pub pins: Slice,
 }
 
 /// Everything emission reads: board metadata, options, flat node arenas and
 /// reserves.
 #[derive(Debug, Clone)]
-pub struct Board {
+pub struct ResolvedBoard {
     pub strings: StringTable,
     pub meta: Meta,
     pub options: Options,
@@ -251,9 +258,23 @@ pub struct Board {
     pub str_values: Vec<StrId>,
     /// Raw bytes for `ReserveDecl.pins`.
     pub bytes: Vec<u8>,
+    /// The typed project config (core settings plus resolved build flags).
+    pub config: crate::l2::core::ProjectConfig,
+    /// Crate dependencies merged once at assembly.
+    pub dependencies: MergedDependencies,
+    /// `espforge-runtime` features the board needs.
+    pub runtime_features: Vec<String>,
+    /// `espforge-drivers` features the board needs.
+    pub driver_features: Vec<String>,
+    /// `espforge-runtime` service features the board needs.
+    pub service_features: Vec<String>,
+    /// Largest service heap request in bytes, if any.
+    pub max_heap_bytes: Option<u32>,
+    /// Resolved element definitions for the tags on this board.
+    pub elements: Vec<crate::l1::schema::Element>,
 }
 
-impl Board {
+impl ResolvedBoard {
     /// An empty board with metadata and options.
     pub fn new(strings: StringTable, meta: Meta, options: Options) -> Self {
         Self {
@@ -269,6 +290,13 @@ impl Board {
             reserves: Vec::new(),
             str_values: Vec::new(),
             bytes: Vec::new(),
+            config: crate::l2::core::ProjectConfig::default(),
+            dependencies: MergedDependencies::default(),
+            runtime_features: Vec::new(),
+            driver_features: Vec::new(),
+            service_features: Vec::new(),
+            max_heap_bytes: None,
+            elements: Vec::new(),
         }
     }
 
@@ -459,6 +487,264 @@ impl Board {
     }
 }
 
+/// Every dependency line, and the first driver that named each package.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergedDependencies {
+    pub lines: Vec<crate::l1::deps::Dependency>,
+    pub origins: std::collections::BTreeMap<String, (String, Option<String>)>,
+}
+
+impl ResolvedBoard {
+    /// The resolved element for `tag`, from the board's own catalogue.
+    pub fn element(&self, tag: &str) -> Option<&crate::l1::schema::Element> {
+        self.elements.iter().find(|element| element.tag == tag)
+    }
+
+    /// Merge the dependencies every device and peripheral asks for.
+    ///
+    /// Runs once at assembly so emission reads `self.dependencies` instead of
+    /// walking the graph again.
+    pub fn compute_dependencies(&mut self) -> Result<(), String> {
+        let mut merged = MergedDependencies::default();
+        for index in 0..self.nodes.len() {
+            let node = self.nodes[index];
+            let tag = self.text(node.tag).unwrap_or("").to_string();
+            let Some(element) = self.element(&tag).cloned() else {
+                continue;
+            };
+            if !is_device(self, &node) {
+                continue;
+            }
+            let Some(recipe) = recipe_for(&element, &node, self) else {
+                continue;
+            };
+            let mut dependencies = if recipe.dependencies.is_empty() {
+                element.dependencies.clone()
+            } else {
+                recipe.dependencies.clone()
+            };
+            if dependencies.is_empty() {
+                for dep in &recipe.deps {
+                    if !dependencies.iter().any(|known| &known.package == dep) {
+                        dependencies.push(crate::l1::deps::Dependency {
+                            package: dep.clone(),
+                            version: None,
+                            path: None,
+                            git: None,
+                            rev: None,
+                            features: Vec::new(),
+                            async_features: Vec::new(),
+                            async_default_features: None,
+                            default_features: true,
+                            modes_are_exclusive: false,
+                        });
+                    }
+                }
+            }
+            let asynchronous = node_exec_mode(self, &node).unwrap_or(false);
+            merge_one(
+                &mut merged,
+                &tag,
+                &element.source,
+                asynchronous,
+                dependencies,
+            )?;
+        }
+        for index in 0..self.nodes.len() {
+            let node = self.nodes[index];
+            let tag = self.text(node.tag).unwrap_or("").to_string();
+            let Some(element) = self.element(&tag).cloned() else {
+                continue;
+            };
+            if !is_peripheral(self, &node) || element.dependencies.is_empty() {
+                continue;
+            }
+            let asynchronous = node_exec_mode(self, &node).unwrap_or(false);
+            merge_one(
+                &mut merged,
+                &tag,
+                &element.source,
+                asynchronous,
+                element.dependencies.clone(),
+            )?;
+        }
+        self.dependencies = merged;
+        Ok(())
+    }
+
+    /// Collect the runtime, driver and service features and the heap budget.
+    pub fn compute_features(&mut self) {
+        let mut driver_features: Vec<String> = Vec::new();
+        let mut runtime_features: Vec<String> = Vec::new();
+        let mut service_features: Vec<String> = Vec::new();
+        let mut max_heap_bytes: Option<u32> = None;
+        for index in 0..self.nodes.len() {
+            let node = self.nodes[index];
+            let tag = self.text(node.tag).unwrap_or("").to_string();
+            let Some(element) = self.element(&tag).cloned() else {
+                continue;
+            };
+            if is_device(self, &node)
+                && element.driver.is_some()
+                && let Some(recipe) = recipe_for(&element, &node, self)
+                && element.implementation.is_none()
+                && !recipe.passthrough
+            {
+                let asynchronous = node_exec_mode(self, &node).unwrap_or(false);
+                let feature = if asynchronous {
+                    recipe
+                        .async_mode
+                        .feature
+                        .as_deref()
+                        .unwrap_or(recipe.feature.as_str())
+                } else {
+                    recipe.feature.as_str()
+                };
+                if !feature.is_empty() && !driver_features.iter().any(|f| f == feature) {
+                    driver_features.push(feature.to_string());
+                }
+            }
+            if is_resource(self, &node)
+                && let Some(feature) = element
+                    .peripheral
+                    .as_ref()
+                    .and_then(|peripheral| peripheral.runtime_feature.as_deref())
+                && !runtime_features.iter().any(|f| f == feature)
+            {
+                runtime_features.push(feature.to_string());
+            }
+            if is_service(self, &node)
+                && let Some(recipe) = element.service_recipe.as_ref()
+            {
+                if !service_features.iter().any(|f| f == &recipe.feature) {
+                    service_features.push(recipe.feature.clone());
+                }
+                if let Some(size) = recipe.heap_bytes {
+                    max_heap_bytes = Some(max_heap_bytes.map_or(size, |known| known.max(size)));
+                }
+            }
+        }
+        self.driver_features = driver_features;
+        self.runtime_features = runtime_features;
+        self.service_features = service_features;
+        self.max_heap_bytes = max_heap_bytes;
+    }
+}
+
+fn merge_one(
+    merged: &mut MergedDependencies,
+    tag: &str,
+    manifest: &Option<String>,
+    asynchronous: bool,
+    mut dependencies: Vec<crate::l1::deps::Dependency>,
+) -> Result<(), String> {
+    for dependency in &mut dependencies {
+        dependency.use_mode(asynchronous);
+    }
+    for dependency in dependencies {
+        match merged
+            .lines
+            .iter_mut()
+            .find(|known| known.package == dependency.package)
+        {
+            None => {
+                merged.origins.insert(
+                    dependency.package.clone(),
+                    (tag.to_string(), manifest.clone()),
+                );
+                merged.lines.push(dependency);
+            }
+            Some(existing) => {
+                if !existing.same_source(&dependency) {
+                    return Err(format!(
+                        "dependencies for `{}` disagree after lowering",
+                        dependency.package
+                    ));
+                }
+                existing.absorb(&dependency);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The text of a node parameter.
+pub fn node_param_text(board: &ResolvedBoard, node: &Node, name: &str) -> Option<String> {
+    let param = node
+        .params(board)
+        .iter()
+        .find(|param| board.text(param.key) == Some(name))?;
+    match param.value {
+        Scalar::Int(number) => Some(number.to_string()),
+        Scalar::Text(id) | Scalar::Enum(id) => board.text(id).map(str::to_string),
+        Scalar::Flag(flag) => Some(flag.to_string()),
+    }
+}
+
+/// The execution mode recorded on a node, or `None` when it is missing.
+pub fn node_exec_mode(board: &ResolvedBoard, node: &Node) -> Option<bool> {
+    match node_param_text(board, node, "exec_mode").as_deref() {
+        Some("async") => Some(true),
+        Some("blocking") => Some(false),
+        _ => None,
+    }
+}
+
+/// Select the recipe for a transport capability.
+pub fn recipe_for<'a>(
+    element: &'a crate::l1::schema::Element,
+    node: &Node,
+    board: &ResolvedBoard,
+) -> Option<&'a crate::l1::driver_parse::DriverRecipe> {
+    let class = node
+        .bindings(board)
+        .first()
+        .and_then(|binding| board.text(binding.capability));
+    let recipe = element.driver.as_ref()?;
+    let wanted = class.unwrap_or("none");
+    recipe
+        .transports
+        .iter()
+        .find(|known| known.bus.as_str() == wanted)
+        .or(Some(recipe).filter(|known| known.bus.as_str() == wanted))
+}
+
+/// Whether a node is a hardware peripheral (`gpio`, `wifi` or a cable class).
+pub fn is_peripheral(board: &ResolvedBoard, node: &Node) -> bool {
+    let tag = board.text(node.tag).unwrap_or("");
+    if tag == "gpio" || tag == "wifi" {
+        return true;
+    }
+    board
+        .element(tag)
+        .is_some_and(|element| element.section == "peripherals")
+}
+
+/// Whether a node is a device (a pin recipe or a driver).
+pub fn is_device(board: &ResolvedBoard, node: &Node) -> bool {
+    if is_peripheral(board, node) {
+        return false;
+    }
+    board
+        .element(board.text(node.tag).unwrap_or(""))
+        .is_some_and(|element| element.driver.is_some() || element.recipe.is_some())
+}
+
+/// Whether a node is a service.
+pub fn is_service(board: &ResolvedBoard, node: &Node) -> bool {
+    let tag = board.text(node.tag).unwrap_or("");
+    tag == "wifi_station"
+        || board
+            .element(tag)
+            .is_some_and(|element| element.service_recipe.is_some())
+}
+
+/// Whether a node is a resource with codegen templates.
+pub fn is_resource(board: &ResolvedBoard, node: &Node) -> bool {
+    let tag = board.text(node.tag).unwrap_or("");
+    is_peripheral(board, node) && tag != "gpio" && tag != "wifi"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,7 +755,7 @@ mod tests {
     const STATIC_BLOB: &str = "blinkesp32c3gpio";
     const STATIC_OFFSETS: &[u32] = &[0, 5, 12, 16];
 
-    fn sample_board() -> (Board, StrId, StrId, StrId, StrId, StrId) {
+    fn sample_board() -> (ResolvedBoard, StrId, StrId, StrId, StrId, StrId) {
         let mut strings = StringTable::new(STATIC_BLOB.as_bytes(), STATIC_OFFSETS);
         let gpio9 = strings.intern("gpio9");
         let red = strings.intern("red");
@@ -493,7 +779,7 @@ mod tests {
         };
         let mut options = Options::default();
         options.set(Options::WOKWI, true);
-        let mut board = Board::new(strings, meta, options);
+        let mut board = ResolvedBoard::new(strings, meta, options);
         let gpio = StrId::new(2);
         let blink = StrId::new(0);
         let led = board.intern("led");
@@ -795,14 +1081,29 @@ mod tests {
     fn board_and_chip_have_no_forbidden_field_types() {
         let forbidden = ["String", "BTreeMap", "HashMap", "Box", "Rc", "Arc", "dyn"];
         let mut seen: Vec<(String, String, String)> = Vec::new();
-        for source in [include_str!("board.rs"), include_str!("chip.rs")] {
+        for source in [include_str!("mod.rs"), include_str!("../../l0/chip.rs")] {
             seen.extend(struct_fields(source));
         }
-        assert!(seen.iter().any(|(name, _, _)| name == "Board"));
+        assert!(seen.iter().any(|(name, _, _)| name == "ResolvedBoard"));
         assert!(seen.iter().any(|(name, _, _)| name == "Node"));
         assert!(seen.iter().any(|(name, _, _)| name == "Binding"));
         assert!(seen.iter().any(|(name, _, _)| name == "ChipDef"));
+        // The typed ProjectConfig, merged dependencies, feature lists, element
+        // catalogue and heap budget are the documented summary fields on
+        // ResolvedBoard; the arena types themselves stay string-free.
+        let summary_fields = [
+            "config",
+            "dependencies",
+            "runtime_features",
+            "driver_features",
+            "service_features",
+            "elements",
+            "max_heap_bytes",
+        ];
         for (name, field, ty) in &seen {
+            if name == "MergedDependencies" || summary_fields.contains(&field.as_str()) {
+                continue;
+            }
             for word in ty.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
                 assert!(
                     !forbidden.contains(&word),

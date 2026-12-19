@@ -25,7 +25,7 @@ In `crates/espforge-core/src/l2/dispatch.rs`, lowering currently runs
 **top-down in one pass**:
 
 ```text
-# peripherals  ──►  # devices  ──►  # services  ──►  seal_board  ──►  l2/emit
+# peripherals  ──►  # devices  ──►  # services  ──►  assemble_board  ──►  l2/emit
 ```
 
 The trouble is that hardware parameters in `espforge` do **not** flow in one
@@ -123,18 +123,22 @@ Inside `l2`, build `ResolvedBoard` in three short sub-steps:
      topological order.
 
 3. **Result (`ResolvedBoard`):**
-   Every node in `ResolvedBoard` now carries **settled, ready-to-emit fields**
-   (concrete Rust type, constructor args, steps, endpoint type, claimed `GPIO`
-   tokens, active Cargo features).
+   `ResolvedBoard` lives in `l2/board/` and carries the settled project facts:
+   `config: ProjectConfig`, `dependencies: MergedDependencies`,
+   `runtime_features`, `driver_features`, `service_features`,
+   `max_heap_bytes`, the flat node/binding/pin/slot arenas and the cloned
+   `elements` catalogue. Emission reads those fields and `board.element(tag)`.
 
 ### Phase 2: Mechanical Emission (`l2/emit`)
 
-- `l2/emit` takes `&ResolvedBoard` alone—**no `&Schema` parameter**.
+- `l2/emit` takes `&ResolvedBoard` alone—**no `&Schema` parameter**; `xtask
+  layers` enforces zero `Schema` references under `l2/emit/`.
 - `rust.rs` prints `Devices`, `Services`, `Reserved*`, and `main()` directly
-  from the settled plans on `ResolvedBoard`.
-- `manifest.rs` prints `Cargo.toml` directly from `ResolvedBoard.dependencies`
-  and `ResolvedBoard.features`.
-- `espforge check` runs Phase 1 (`ResolvedBoard`) + overlay/app checks and stops.
+  from `ResolvedBoard` and its `element(tag)` catalogue.
+- `manifest.rs` prints `Cargo.toml` from `ResolvedBoard.dependencies` and the
+  `runtime_features` / `driver_features` / `service_features` vectors.
+- `espforge check` runs Phase 1 (`ResolvedBoard`) + lock verification, overlay
+  and app checks, and stops.
 
 ---
 

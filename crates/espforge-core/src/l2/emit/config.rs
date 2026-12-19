@@ -1,14 +1,14 @@
 //! `.cargo/config.toml`, `.cargo/esp-config.toml`, `rust-toolchain.toml` and logger filters.
 
-use crate::l0::board::Board;
 use crate::l0::consts::{LOG_RULE_INHERIT, LOG_RULE_UNSET, LogLevel};
 use crate::l1::chips;
+use crate::l2::board::ResolvedBoard;
 
 use super::templates::{EmitResult, board_text, bug, is_embassy};
 use super::writer::{toml_array, toml_string};
 
 /// The chip name of the board.
-pub fn chip_name(board: &Board) -> EmitResult<&str> {
+pub fn chip_name(board: &ResolvedBoard) -> EmitResult<&str> {
     let chip = board_text(board, board.meta.chip);
     if chip.is_empty() {
         return Err(bug("the board has no chip name"));
@@ -17,12 +17,12 @@ pub fn chip_name(board: &Board) -> EmitResult<&str> {
 }
 
 /// The Rust target triple of the board's chip.
-pub fn target(board: &Board) -> EmitResult<&'static str> {
+pub fn target(board: &ResolvedBoard) -> EmitResult<&'static str> {
     chips::target(chip_name(board)?).ok_or_else(|| bug("the chip has no catalogued target"))
 }
 
 /// The emitted `.cargo/config.toml`.
-pub fn cargo_config(board: &Board) -> EmitResult<String> {
+pub fn cargo_config(board: &ResolvedBoard) -> EmitResult<String> {
     let chip = chip_name(board)?;
     let target = target(board)?;
     let options = &board.options;
@@ -72,7 +72,7 @@ pub fn cargo_config(board: &Board) -> EmitResult<String> {
 }
 
 /// The emitted `.cargo/esp-config.toml`.
-pub fn esp_config(board: &Board) -> String {
+pub fn esp_config(board: &ResolvedBoard) -> String {
     let level = match logger_config(board) {
         Some(config) => esp_log(&config),
         None => "info".to_string(),
@@ -81,7 +81,7 @@ pub fn esp_config(board: &Board) -> String {
 }
 
 /// The emitted `rust-toolchain.toml`.
-pub fn toolchain(board: &Board) -> EmitResult<String> {
+pub fn toolchain(board: &ResolvedBoard) -> EmitResult<String> {
     let chip = chip_name(board)?;
     let mut out = String::from("[toolchain]\n");
     if chips::is_xtensa(chip) {
@@ -95,7 +95,7 @@ pub fn toolchain(board: &Board) -> EmitResult<String> {
 }
 
 /// The logger configuration from the resolved options.
-pub fn logger_config(board: &Board) -> Option<crate::l2::core::LoggerConfig> {
+pub fn logger_config(board: &ResolvedBoard) -> Option<crate::l2::core::LoggerConfig> {
     let options = &board.options;
     if !options.has(crate::l0::options::Options::LOGGER) {
         return None;
@@ -167,16 +167,16 @@ pub fn esp_log(config: &crate::l2::core::LoggerConfig) -> String {
 }
 
 /// Whether the board derives OTA support.
-pub fn ota_on(board: &Board) -> bool {
+pub fn ota_on(board: &ResolvedBoard) -> bool {
     board.options.has(crate::l0::options::Options::OTA)
 }
 
 /// Whether the board derives Wi-Fi support.
-pub fn wifi_on(board: &Board) -> bool {
+pub fn wifi_on(board: &ResolvedBoard) -> bool {
     board.options.has(crate::l0::options::Options::WIFI)
 }
 
 /// Whether the board is on the embassy runtime.
-pub fn embassy(board: &Board) -> bool {
+pub fn embassy(board: &ResolvedBoard) -> bool {
     is_embassy(board)
 }

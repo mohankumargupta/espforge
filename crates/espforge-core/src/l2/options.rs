@@ -18,13 +18,12 @@
 //! Derived option names come from `derived=#true` in the schema; there is no
 //! hand-kept list.
 
-use crate::l0::consts::{ConsoleKind, FlashSize, LOG_RULE_INHERIT, LogLevel, RuntimeKind};
 use crate::l0::diag::{Diagnostic, codes};
 use crate::l0::options::Options;
 use crate::l1::chips;
 use crate::l1::espf::{ParsedNode, node_span};
 use crate::l1::schema::{Kind, OptValue, OptionDef, Schema};
-use crate::l2::core::{Console, CoreSettings, Runtime};
+use crate::l2::core::{Console, CoreSettings, Priority, ProjectConfig, Runtime};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -315,17 +314,12 @@ pub fn derived_inputs(espforge: &[ParsedNode], peripherals: &[ParsedNode]) -> De
 /// A derived option's value, or that the option is absent for this project.
 enum Derived {
     Value(OptValue, Option<Range<usize>>, String),
-    Absent,
 }
 
 /// The value of a derived option, from the facts it is computed from.
 ///
 /// `None` means this slice has no rule for that derived name.
 fn derived_value(name: &str, core: &CoreSettings, derived: &DerivedInputs) -> Option<Derived> {
-    let logger_rule = |rule: Option<LogLevel>| match rule {
-        None => "inherit".to_string(),
-        Some(level) => level.choice().to_string(),
-    };
     Some(match name {
         "embassy" => {
             let on = core.runtime == Runtime::Embassy;
@@ -363,64 +357,6 @@ fn derived_value(name: &str, core: &CoreSettings, derived: &DerivedInputs) -> Op
                 },
             )
         }
-        "runtime" => Derived::Value(
-            OptValue::Str(core.runtime.as_str().into()),
-            None,
-            "derived from <runtime> in # espforge".into(),
-        ),
-        "console" => Derived::Value(
-            OptValue::Str(core.console.as_str().into()),
-            None,
-            "derived from <console> in # espforge".into(),
-        ),
-        "ota_flash_size" => match core.ota {
-            Some(ota) => Derived::Value(
-                OptValue::Str(ota.flash_size.choice().into()),
-                None,
-                "derived from <ota> in # espforge".into(),
-            ),
-            None => Derived::Absent,
-        },
-        "ota_rollback" => match core.ota {
-            Some(ota) => Derived::Value(
-                OptValue::Bool(ota.rollback),
-                None,
-                "derived from <ota> in # espforge".into(),
-            ),
-            None => Derived::Absent,
-        },
-        "logger" => Derived::Value(
-            OptValue::Bool(core.logger.is_some()),
-            None,
-            if core.logger.is_some() {
-                "derived from <logger> in # espforge".into()
-            } else {
-                "off because there is no <logger /> in # espforge".into()
-            },
-        ),
-        "logger_level" => match core.logger {
-            Some(config) => Derived::Value(
-                OptValue::Str(config.level.choice().into()),
-                None,
-                "derived from <logger> in # espforge".into(),
-            ),
-            None => Derived::Absent,
-        },
-        "logger_drivers" | "logger_network" | "logger_hal" => match core.logger {
-            Some(config) => {
-                let level = match name {
-                    "logger_drivers" => config.drivers,
-                    "logger_network" => config.network,
-                    _ => config.hal,
-                };
-                Derived::Value(
-                    OptValue::Str(logger_rule(level)),
-                    None,
-                    "derived from <logger> in # espforge".into(),
-                )
-            }
-            None => Derived::Absent,
-        },
         _ => return None,
     })
 }
@@ -443,75 +379,69 @@ pub fn resolve_with(
     answers: &Answers,
     derived: &DerivedInputs,
 ) -> Result<Options, Vec<Diagnostic>> {
-    let detailed = resolve_detailed_with(schema, core, answers, derived)?;
-    Ok(project_options(&detailed, core, answers))
+    let none = BTreeMap::new();
+    Ok(resolve_config(schema, core, answers, derived, &none)?.options())
 }
 
-/// Project resolved named options into the fixed-size `Options` value.
-fn project_options(
-    map: &BTreeMap<String, Resolved>,
+/// Resolve against a schema into one typed [`ProjectConfig`] with provenance.
+///
+/// `core_provenance` records which core fields a command-line flag set; every
+/// other core field is `Spec` when it came from `# espforge` and `Default`
+/// when the element is absent.
+pub fn resolve_config(
+    schema: &Schema,
     core: &CoreSettings,
     answers: &Answers,
-) -> Options {
-    let mut options = Options::default();
-    options.set(Options::DEFAULTS, answers.defaults);
-    let flag_bits: [(&str, u32); 10] = [
-        ("unstable-hal", Options::UNSTABLE_HAL),
-        ("alloc", Options::ALLOC),
-        ("embassy", Options::EMBASSY),
-        ("wifi", Options::WIFI),
-        ("ota", Options::OTA),
-        ("probe-rs", Options::PROBE_RS),
-        (
-            "stack-smashing-protection",
-            Options::STACK_SMASHING_PROTECTION,
-        ),
-        ("wokwi", Options::WOKWI),
-        ("keep-zig-source", Options::KEEP_ZIG_SOURCE),
-        ("logger", Options::LOGGER),
-    ];
-    for (name, bit) in flag_bits {
-        if let Some(resolved) = map.get(name) {
-            options.set(bit, resolved.value.is_on());
-        }
+    derived: &DerivedInputs,
+    core_provenance: &BTreeMap<String, Priority>,
+) -> Result<ProjectConfig, Vec<Diagnostic>> {
+    let detailed = resolve_detailed_with(schema, core, answers, derived)?;
+    let flag = |name: &str| detailed.get(name).is_some_and(Resolved::is_on);
+    let mut provenance: BTreeMap<String, Priority> = BTreeMap::new();
+    for (name, resolved) in &detailed {
+        let priority = match &resolved.why {
+            Why::Explicit(Origin::Flag) => Priority::CliFlag,
+            Why::Explicit(Origin::Espf(_)) => Priority::Spec,
+            Why::Default => Priority::Default,
+            Why::Derived(..) | Why::Implied(_) => Priority::Derived,
+        };
+        provenance.insert(name.clone(), priority);
     }
-    let text = |name: &str| match map.get(name).map(|r| &r.value) {
-        Some(OptValue::Str(text)) => Some(text.as_str()),
-        _ => None,
-    };
-    options.runtime = text("runtime")
-        .and_then(RuntimeKind::parse)
-        .unwrap_or(core.runtime) as u8;
-    options.console = text("console")
-        .and_then(ConsoleKind::parse)
-        .unwrap_or(core.console) as u8;
-    if let Some(size) = text("ota_flash_size").and_then(FlashSize::parse) {
-        options.flash_size = size as u8;
-    }
-    if let Some(resolved) = map.get("ota_rollback") {
-        options.ota_rollback = resolved.value.is_on();
-    }
-    if let Some(level) = text("logger_level").and_then(LogLevel::parse) {
-        options.logger_level = level as u8;
-    }
-    let rule = |name: &str| -> Option<u8> {
-        let value = text(name)?;
-        if value == "inherit" {
-            Some(LOG_RULE_INHERIT)
+    let record_core = |provenance: &mut BTreeMap<String, Priority>, field: &str, present: bool| {
+        let priority = core_provenance.get(field).copied().unwrap_or(if present {
+            Priority::Spec
         } else {
-            LogLevel::parse(value).map(|level| level as u8)
-        }
+            Priority::Default
+        });
+        provenance.insert(field.to_string(), priority);
     };
-    if let Some(value) = rule("logger_drivers") {
-        options.logger_drivers = value;
-    }
-    if let Some(value) = rule("logger_network") {
-        options.logger_network = value;
-    }
-    if let Some(value) = rule("logger_hal") {
-        options.logger_hal = value;
-    }
-    options
+    record_core(&mut provenance, "name", true);
+    record_core(&mut provenance, "description", core.description.is_some());
+    record_core(&mut provenance, "chip", true);
+    record_core(&mut provenance, "runtime", true);
+    record_core(&mut provenance, "console", core.console != Console::Uart);
+    record_core(&mut provenance, "ota", core.ota.is_some());
+    record_core(&mut provenance, "logger", core.logger.is_some());
+    Ok(ProjectConfig {
+        name: core.name.clone(),
+        description: core.description.clone(),
+        chip: core.chip.clone(),
+        runtime: core.runtime,
+        console: core.console,
+        ota: core.ota,
+        logger: core.logger,
+        defaults: answers.defaults,
+        unstable_hal: flag("unstable-hal"),
+        alloc: flag("alloc"),
+        embassy: flag("embassy"),
+        wifi: flag("wifi"),
+        ota_enabled: flag("ota"),
+        probe_rs: flag("probe-rs"),
+        stack_smashing_protection: flag("stack-smashing-protection"),
+        wokwi: flag("wokwi"),
+        keep_zig_source: flag("keep-zig-source"),
+        provenance,
+    })
 }
 
 /// Resolve and keep the reason/state metadata.
@@ -635,21 +565,15 @@ fn apply_derived(res: &mut Resolution<'_>) {
                 "it is derived, not chosen: derived from # espforge elements; remove it",
             ));
         }
-        match outcome {
-            Derived::Value(value, span, reason) => {
-                map.insert(
-                    def.name.clone(),
-                    Resolved {
-                        value,
-                        why: Why::Derived(span, reason),
-                        state: OptionValueState::Derived,
-                    },
-                );
-            }
-            Derived::Absent => {
-                map.remove(&def.name);
-            }
-        }
+        let Derived::Value(value, span, reason) = outcome;
+        map.insert(
+            def.name.clone(),
+            Resolved {
+                value,
+                why: Why::Derived(span, reason),
+                state: OptionValueState::Derived,
+            },
+        );
     }
 }
 

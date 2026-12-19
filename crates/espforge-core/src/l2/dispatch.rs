@@ -9,7 +9,7 @@ use crate::l0::options::Options;
 use crate::l1::deps::Dependency;
 use crate::l1::espf::{ParsedNode, node_span};
 use crate::l2::context::{LowerCx, Lowered, Reported};
-use crate::l2::core::{Console, CoreSettings, Runtime};
+use crate::l2::core::{Console, CoreSettings, ProjectConfig, Runtime};
 use crate::l2::records::GpioDecl;
 use crate::l2::session::Session;
 
@@ -28,25 +28,31 @@ pub fn lower(
     services: &[ParsedNode<'_>],
     session: &Session,
 ) -> Result<Lowered, Vec<Diagnostic>> {
-    let cx = lower_cx(
-        core.clone(),
-        options,
-        peripherals,
-        devices,
-        services,
-        session,
-    );
-    cx.into_board(core)
+    let config = ProjectConfig::from_core_and_options(core, options);
+    lower_with_config(config, peripherals, devices, services, session)
+}
+
+/// Lower with the typed project config from option resolution.
+pub fn lower_with_config(
+    config: ProjectConfig,
+    peripherals: &[ParsedNode<'_>],
+    devices: &[ParsedNode<'_>],
+    services: &[ParsedNode<'_>],
+    session: &Session,
+) -> Result<Lowered, Vec<Diagnostic>> {
+    let cx = lower_cx(config.clone(), peripherals, devices, services, session);
+    cx.into_board_with_config(config)
 }
 
 fn lower_cx<'s>(
-    core: CoreSettings,
-    options: Options,
+    config: ProjectConfig,
     peripherals: &[ParsedNode<'_>],
     devices: &[ParsedNode<'_>],
     services: &[ParsedNode<'_>],
     session: &'s Session,
 ) -> LowerCx<'s> {
+    let core = config.core();
+    let options = config.options();
     let mut cx = LowerCx::with_schema(session.schema());
     cx.set_core(&core);
     cx.set_options(options);
@@ -134,14 +140,8 @@ pub(crate) fn lower_raw(
     services: &[ParsedNode<'_>],
     session: &Session,
 ) -> Result<RawLowered, Vec<Diagnostic>> {
-    let cx = lower_cx(
-        meta.clone(),
-        options,
-        peripherals,
-        devices,
-        services,
-        session,
-    );
+    let config = ProjectConfig::from_core_and_options(meta.clone(), options);
+    let cx = lower_cx(config, peripherals, devices, services, session);
     if cx.has_errors() {
         return Err(cx.into_board(meta).expect_err("errors were reported"));
     }

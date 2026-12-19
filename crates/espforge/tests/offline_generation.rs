@@ -251,6 +251,25 @@ fn stage_external_peripheral(root: &Path) {
     write_minimal_app(root);
 }
 
+/// Write a local lock for every manifest beside `root/project.espf`, as
+/// `espforge driver add --local` does.
+fn record_local_locks(root: &Path, manifests: &[(&str, &str, &str)]) {
+    let mut lock = espforge_core::drivers::DriversLock::new();
+    for (tag, file, text) in manifests {
+        let path = root.join("drivers").join(file);
+        lock.drivers.insert(
+            (*tag).into(),
+            espforge_core::drivers::LockEntry {
+                kind: "local".into(),
+                source: path.display().to_string(),
+                manifest_sha256: espforge_core::drivers::sha256_hex(text.as_bytes()),
+                ..espforge_core::drivers::LockEntry::default()
+            },
+        );
+    }
+    espforge_core::drivers::write_lock(root, &lock).expect("write the local driver lock");
+}
+
 /// Generate `root/project.espf` into `out` with every network path dead.
 fn generate_offline(root: &Path, out: &Path) {
     let output = Command::new(env!("CARGO_BIN_EXE_espforge"))
@@ -279,13 +298,15 @@ fn generation_does_not_touch_the_network() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
     stage_local_driver(root);
+    record_local_locks(root, &[("fx_accel", "accel.kdl", ACCEL_MANIFEST)]);
 
     let out = root.join("out");
     generate_offline(root, &out);
     let generated = std::fs::read_to_string(out.join("src/generated.rs")).unwrap();
     assert!(generated.contains("FxAccel"), "{generated}");
 
-    // The lock is beside the spec, next to the project's `drivers/`.
+    // The lock is beside the spec, next to the project's `drivers/`, and `gen`
+    // verifies it without rewriting it.
     let lock_path = root.join(".espforge/drivers.lock");
     let lock = std::fs::read_to_string(&lock_path).unwrap();
     assert!(lock.contains("\"version\": 2"), "{lock}");
@@ -298,7 +319,7 @@ fn generation_does_not_touch_the_network() {
     assert_eq!(
         std::fs::read_to_string(&lock_path).unwrap(),
         lock,
-        "the root lock is verified and rewritten unchanged"
+        "the root lock is verified and left unchanged"
     );
 }
 
@@ -307,6 +328,17 @@ fn external_peripheral_package_generates_offline() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
     stage_external_peripheral(root);
+    record_local_locks(
+        root,
+        &[
+            ("fx_link", "fx_link.kdl", FX_LINK_MANIFEST),
+            (
+                "fx_link_sensor",
+                "fx_link_sensor.kdl",
+                FX_LINK_SENSOR_MANIFEST,
+            ),
+        ],
+    );
 
     let out = root.join("out");
     generate_offline(root, &out);
@@ -325,6 +357,6 @@ fn external_peripheral_package_generates_offline() {
     assert_eq!(
         std::fs::read_to_string(root.join(".espforge/drivers.lock")).unwrap(),
         lock,
-        "the lock is verified and rewritten unchanged"
+        "the lock is verified and left unchanged"
     );
 }

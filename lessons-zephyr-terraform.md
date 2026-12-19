@@ -233,3 +233,25 @@ keeps Rust parsing (`syn`) completely out of `espforge-core`.
 | **Assembly Point** | `edtlib.EDT` (resolved, typed graph) | `Plan` (validated DAG + actions) | **One `ResolvedBoard`** (collapse `records.rs` + `seal.rs` + `l0::Board` + `validate.rs`) |
 | **Codegen / Output** | `gen_defines.py` (reads `EDT` only) | `apply` (runs `Plan` only) | `l2/emit` (reads `ResolvedBoard` only; no second `Schema` lookup) |
 | **App boundary** | C application compiles against `devicetree_generated.h` | Workload runs on provisioned infra | `src/app.rs` copied verbatim; `cargo build` checks it against `generated.rs` |
+
+---
+
+## Implemented state
+
+The plan described above is now in the tree:
+
+- `l2/board/mod.rs` holds `ResolvedBoard` (arenas, `ProjectConfig`, merged
+  `dependencies`, feature vectors, `max_heap_bytes`, cloned `elements`).
+  `l2/board/assemble.rs::assemble_board` is the former seal step; `l2/seal.rs`,
+  `l2/validate.rs`, `l2/arbiter.rs` and `l0/board.rs` are gone.
+- `ProjectConfig` in `l2/core.rs` owns typed options and provenance; the
+  schema capability model (`CapabilityDef`/`AttributeDef`/`ValueKind`) is gone.
+- `l2/emit::generate(&ResolvedBoard, runtime_path, source_dir)` has no
+  `Schema` parameter, and `xtask layers` rejects `Schema` under `l2/emit/`.
+- `l3/write.rs` tracks generated files in `.espforge/generated-files` and
+  prunes anything the next generation does not write (except `target/`).
+- `l3/drivers.rs` has the shared `payload_hash`; `verify` checks both
+  `manifest_sha256` and cached `payload_sha256`.
+- `gen`/`check` only verify `.espforge/drivers.lock`; they never rewrite it.
+  A missing lock is `DRIVER_LOCK_MISSING` and points to
+  `espforge driver add --local`; only `driver` commands mutate the lock.

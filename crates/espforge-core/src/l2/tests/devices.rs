@@ -6,10 +6,10 @@ use super::support::*;
 fn text(src: &str, span: crate::l0::ids::Span) -> &str {
     &src[span.start as usize..span.end as usize]
 }
-use crate::l0::board::Scalar;
 use crate::l0::diag::codes;
 use crate::l0::pins::Pin;
 use crate::l1::espf::parse_espf;
+use crate::l2::board::Scalar;
 use crate::l2::context::LowerCx;
 use crate::l2::core::Runtime;
 use crate::l2::dispatch::{check_bus_modes, lower_raw};
@@ -1147,7 +1147,10 @@ driver "test_cap" {
     assert_eq!(board.text(bindings[0].capability), Some("i2c"));
 }
 
-fn node_named<'a>(board: &'a crate::l0::Board, name: &str) -> &'a crate::l0::Node {
+fn node_named<'a>(
+    board: &'a crate::l2::board::ResolvedBoard,
+    name: &str,
+) -> &'a crate::l2::board::Node {
     board
         .nodes
         .iter()

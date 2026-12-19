@@ -11,10 +11,13 @@
 //! given; the options themselves are interpreted by `Answers::from_node`.
 //! Console-vs-chip rules live in `resolve`, not here.
 
+use std::collections::BTreeMap;
+
 pub use crate::l0::consts::FlashSize;
-use crate::l0::consts::LogLevel;
 pub use crate::l0::consts::{ConsoleKind as Console, RuntimeKind as Runtime};
+use crate::l0::consts::{LOG_RULE_INHERIT, LogLevel};
 use crate::l0::diag::{Diagnostic, codes};
+use crate::l0::options::Options;
 use crate::l1::chips;
 use crate::l1::espf::ParsedNode;
 use crate::l1::espf::{attr_span, key_span, node_span};
@@ -88,54 +91,198 @@ pub struct CoreSettings {
     pub logger: Option<LoggerConfig>,
 }
 
-fn schema_choice(name: &str) -> Option<String> {
-    match crate::l1::catalogue::schema().get(name)?.default.as_ref()? {
-        crate::l1::schema::OptValue::Str(text) => Some(text.clone()),
-        _ => None,
-    }
-}
-
-fn schema_flag(name: &str) -> Option<bool> {
-    match crate::l1::catalogue::schema().get(name)?.default.as_ref()? {
-        crate::l1::schema::OptValue::Bool(flag) => Some(*flag),
-        _ => None,
-    }
-}
-
+/// Default `<logger level>` when the element leaves it out.
 fn logger_defaults() -> LoggerConfig {
-    let level = schema_choice("logger_level")
-        .and_then(|text| LogLevel::parse(&text))
-        .unwrap_or(LogLevel::Off);
-    let rule = |name: &str| {
-        let text = schema_choice(name)?;
-        match LogRule::parse(&text) {
-            Some(LogRule::Inherit) => Some(None),
-            Some(LogRule::Filter(level)) => Some(Some(level)),
-            None => None,
-        }
-    };
     LoggerConfig {
-        level,
-        drivers: rule("logger_drivers").flatten(),
-        network: rule("logger_network").flatten(),
-        hal: rule("logger_hal").flatten(),
+        level: LogLevel::Info,
+        drivers: None,
+        network: None,
+        hal: Some(LogLevel::Warn),
     }
 }
 
 fn console_default() -> Console {
-    schema_choice("console")
-        .and_then(|text| Console::parse(&text))
-        .unwrap_or_default()
+    Console::Uart
 }
 
 fn flash_size_default() -> FlashSize {
-    schema_choice("ota_flash_size")
-        .and_then(|text| FlashSize::parse(&text))
-        .unwrap_or_default()
+    FlashSize::Mb4
 }
 
 fn rollback_default() -> bool {
-    schema_flag("ota_rollback").unwrap_or(false)
+    true
+}
+
+/// Precedence order for project settings, lowest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Priority {
+    Default,
+    Spec,
+    Derived,
+    CliFlag,
+}
+
+/// One fully resolved project: typed core settings, build flags and provenance.
+///
+/// The typed fields are the only input to emission. Build flags are never
+/// converted to option strings and parsed back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectConfig {
+    pub name: String,
+    pub description: Option<String>,
+    pub chip: String,
+    pub runtime: Runtime,
+    pub console: Console,
+    pub ota: Option<OtaMeta>,
+    pub logger: Option<LoggerConfig>,
+    /// Whether `<options defaults="true" />` was asked for.
+    pub defaults: bool,
+    pub unstable_hal: bool,
+    pub alloc: bool,
+    pub embassy: bool,
+    pub wifi: bool,
+    pub ota_enabled: bool,
+    pub probe_rs: bool,
+    pub stack_smashing_protection: bool,
+    pub wokwi: bool,
+    pub keep_zig_source: bool,
+    /// Where each field or option came from, keyed by field or option name.
+    pub provenance: BTreeMap<String, Priority>,
+}
+
+impl Default for ProjectConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            description: None,
+            chip: String::new(),
+            runtime: Runtime::Blocking,
+            console: Console::Uart,
+            ota: None,
+            logger: None,
+            defaults: true,
+            unstable_hal: false,
+            alloc: false,
+            embassy: false,
+            wifi: false,
+            ota_enabled: false,
+            probe_rs: false,
+            stack_smashing_protection: false,
+            wokwi: false,
+            keep_zig_source: false,
+            provenance: BTreeMap::new(),
+        }
+    }
+}
+
+impl ProjectConfig {
+    /// Build a config from typed core settings and already-resolved options.
+    ///
+    /// Used by internal and test callers that do not go through
+    /// [`resolve_config`](crate::l2::options::resolve_config).
+    pub fn from_core_and_options(core: CoreSettings, options: Options) -> Self {
+        let mut provenance = BTreeMap::new();
+        for field in ["name", "chip", "runtime"] {
+            provenance.insert(field.to_string(), Priority::Spec);
+        }
+        provenance.insert(
+            "console".to_string(),
+            if core.console == Console::Uart {
+                Priority::Default
+            } else {
+                Priority::Spec
+            },
+        );
+        provenance.insert(
+            "ota".to_string(),
+            if core.ota.is_some() {
+                Priority::Spec
+            } else {
+                Priority::Default
+            },
+        );
+        provenance.insert(
+            "logger".to_string(),
+            if core.logger.is_some() {
+                Priority::Spec
+            } else {
+                Priority::Default
+            },
+        );
+        Self {
+            name: core.name,
+            description: core.description,
+            chip: core.chip,
+            runtime: core.runtime,
+            console: core.console,
+            ota: core.ota,
+            logger: core.logger,
+            defaults: options.has(Options::DEFAULTS),
+            unstable_hal: options.has(Options::UNSTABLE_HAL),
+            alloc: options.has(Options::ALLOC),
+            embassy: options.has(Options::EMBASSY),
+            wifi: options.has(Options::WIFI),
+            ota_enabled: options.has(Options::OTA),
+            probe_rs: options.has(Options::PROBE_RS),
+            stack_smashing_protection: options.has(Options::STACK_SMASHING_PROTECTION),
+            wokwi: options.has(Options::WOKWI),
+            keep_zig_source: options.has(Options::KEEP_ZIG_SOURCE),
+            provenance,
+        }
+    }
+
+    /// The typed core settings (the `# espforge` values after overrides).
+    pub fn core(&self) -> CoreSettings {
+        CoreSettings {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            chip: self.chip.clone(),
+            runtime: self.runtime,
+            console: self.console,
+            ota: self.ota,
+            logger: self.logger,
+        }
+    }
+
+    /// The fixed-size resolved options, projected directly from typed fields.
+    pub fn options(&self) -> Options {
+        let mut options = Options::default();
+        options.set(Options::DEFAULTS, self.defaults);
+        options.set(Options::UNSTABLE_HAL, self.unstable_hal);
+        options.set(Options::ALLOC, self.alloc);
+        options.set(Options::EMBASSY, self.embassy);
+        options.set(Options::WIFI, self.wifi);
+        options.set(Options::OTA, self.ota_enabled);
+        options.set(Options::PROBE_RS, self.probe_rs);
+        options.set(
+            Options::STACK_SMASHING_PROTECTION,
+            self.stack_smashing_protection,
+        );
+        options.set(Options::WOKWI, self.wokwi);
+        options.set(Options::KEEP_ZIG_SOURCE, self.keep_zig_source);
+        options.runtime = self.runtime as u8;
+        options.console = self.console as u8;
+        if let Some(ota) = &self.ota {
+            options.flash_size = ota.flash_size as u8;
+            options.ota_rollback = ota.rollback;
+        }
+        if let Some(logger) = &self.logger {
+            options.set(Options::LOGGER, true);
+            options.logger_level = logger.level as u8;
+            options.logger_drivers = logger.drivers.map_or(LOG_RULE_INHERIT, |level| level as u8);
+            options.logger_network = logger.network.map_or(LOG_RULE_INHERIT, |level| level as u8);
+            options.logger_hal = logger.hal.map_or(LOG_RULE_INHERIT, |level| level as u8);
+        }
+        options
+    }
+
+    /// Where `field` came from.
+    pub fn priority(&self, field: &str) -> Priority {
+        self.provenance
+            .get(field)
+            .copied()
+            .unwrap_or(Priority::Default)
+    }
 }
 
 /// Every value a category attribute (`drivers`, `network`, `hal`) accepts: a

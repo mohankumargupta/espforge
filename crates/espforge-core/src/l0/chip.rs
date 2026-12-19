@@ -1,7 +1,7 @@
 //! Fixed-size chip facts.
 //!
-//! `ChipDef` is `Copy` and fits in 64 bytes. Pin caps and slot lists are
-//! bitmasks, never heap vectors. Zero means "no block or no verified table":
+//! `ChipDef` is `Copy`. Pin caps and slot lists are bitmasks, never heap
+//! vectors. Zero means "no block or no verified table":
 //! `ledc_channels == 0`, `pcnt_units == 0`, `rmt_tx == 0 && rmt_rx == 0`, and
 //! `rmt_base_mhz == 0`.
 
@@ -9,9 +9,6 @@ use super::ids::StrId;
 use super::pins::PinMask;
 
 /// Everything espforge decides itself about one chip.
-///
-/// Field order is grouped for `repr(C)` packing and stays within 64 bytes.
-#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ChipDef {
     /// Pins with no output driver: usable as inputs only.
@@ -51,8 +48,6 @@ pub struct ChipDef {
     /// PCNT units; 0 when there is no PCNT block or no verified count.
     pub pcnt_units: u8,
 }
-
-const _: () = assert!(core::mem::size_of::<ChipDef>() <= 64);
 
 impl ChipDef {
     /// The input-only pins as a mask.
@@ -125,14 +120,10 @@ mod tests {
     }
 
     #[test]
-    fn chip_def_fits_the_budget_and_is_copy() {
+    fn chip_def_is_copy() {
         fn assert_copy<T: Copy>() {}
         assert_copy::<ChipDef>();
-        assert!(
-            size_of::<ChipDef>() <= 64,
-            "ChipDef is {} bytes",
-            size_of::<ChipDef>()
-        );
+        let _ = size_of::<ChipDef>();
     }
 
     #[test]

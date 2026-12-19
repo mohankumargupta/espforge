@@ -24,17 +24,15 @@
 // `bus "ledc"` device allocates from; the numbers are the chip's, so a chip
 // with no verified table is refused before anything is claimed.
 //
-// Deliberately absent: `uart` and `rmt`.
+// Deliberately absent: `uart`.
 //
 // `uart` needs a second naming route (`uart="UART1"` alongside the id) plus
 // per-chip `E0511`/`E0512` messages, a non-zero `baud_rate` check, and typed
-// framing; `rmt` needs a two-text chip gate, a caps-derived default frequency,
-// and a channel-slot pool. Both are single-class concerns, so under the Phase 3
-// kill criterion they stay thin hand-written elements over `Resource`
-// (`espforge-elements/src/peripherals/{uart,rmt}.rs`) rather than growing
+// framing. It is a single-class concern, so it stays a thin hand-written
+// element over `Resource` (`l2/peripherals/uart.rs`) rather than growing
 // pseudo-generic vocabulary here. `gpio` and `wifi` are hand-written by design.
-// Pool/caps vocabulary should be designed with Phase 4's `LEDC`, which needs the
-// same channel slots. See "Phase 3 status" in `revised-espforge-elements.md`.
+// `rmt` is present below: it uses the two-text chip gate, the caps-derived
+// default frequency and the channel-slot pool this file already provides.
 //
 // `ids ... any=#true` is for a pooled class whose id is a user label rather
 // than a fixed instance name (`<ledc id="pwm_leds">`).

@@ -343,6 +343,24 @@ fn external_peripheral_package_compiles() {
         "# espforge\n  <project name=\"local_peripheral\" />\n  <chip type=\"esp32c3\" />\n  <runtime type=\"blocking\" />\n# peripherals\n  <fx_link id=\"fx0\" sda=\"6\" scl=\"7\" />\n# devices\n  <fx_link_sensor id=\"sensor\" bus=\"$fx0\" address=\"0x20\" />\n# services\n",
     );
 
+    let mut lock = espforge_core::drivers::DriversLock::new();
+    for (tag, text) in [
+        ("fx_link", FX_LINK_MANIFEST),
+        ("fx_link_sensor", FX_LINK_SENSOR_MANIFEST),
+    ] {
+        let path = project.join(format!("drivers/{tag}.kdl"));
+        lock.drivers.insert(
+            tag.into(),
+            espforge_core::drivers::LockEntry {
+                kind: "local".into(),
+                source: path.display().to_string(),
+                manifest_sha256: espforge_core::drivers::sha256_hex(text.as_bytes()),
+                ..espforge_core::drivers::LockEntry::default()
+            },
+        );
+    }
+    espforge_core::drivers::write_lock(project, &lock).expect("write the driver lock");
+
     let out = project.join("out");
     let source = resolve_source(Some(&spec), None, Path::new(".")).expect("project source");
     generate_with(

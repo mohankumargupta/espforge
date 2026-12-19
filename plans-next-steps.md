@@ -24,6 +24,8 @@ examples stay intact.
 6. **Do not introduce lazy/recursive evaluation** (avoid NixOS `lib.mkIf`-style
    fixpoints or Diplomacy Scala lazy thunks). Evaluation stays eager and ordered
    so diagnostics keep exact byte spans.
+7. **Run `cargo xtask ci` after every phase and after every Phase 3 slice.**
+   Phase 6 is the final full check, not the first check.
 
 ## Target pipeline (4 checkpoints)
 
@@ -58,6 +60,15 @@ examples stay intact.
       `just check-target`.
 - [ ] Run `cargo test -p espforge --test compile_examples -- --ignored` and
       record which chip targets compiled or skipped in this environment.
+- [ ] **Save a byte-level output baseline for all 34 examples before any code
+      change.** Phase 3 refactors emission; `cargo xtask ci` alone does not
+      prove the generated files are unchanged.
+  - Choose one command that generates an example, for example
+    `espforge gen` or the `compile_examples` test. Record the exact command.
+  - For each example, copy every file in `build/` except `target/` to a folder
+    outside the repo (for example `/tmp/espforge-baseline/<example>/`).
+  - Save a hash list (`path` + sha256). After every Phase 3 slice, regenerate
+    and compare. Any difference is a regression.
 - [ ] Confirm `git diff -- README.md` is empty and `Cargo.toml` is `0.9.10`.
 
 ---
@@ -168,11 +179,15 @@ Collapse the double IR (`l2/records.rs` → `seal_board` → `l0::Board` →
 topologically ordered `ResolvedBoard`** produced by explicit two-way
 negotiation. After this phase, `l2/emit` never imports `Schema`.
 
-### Work items
+This phase is the largest one. Do it in four slices. After each slice, run
+`cargo xtask ci` and compare the example output hashes with the Phase 0
+baseline. Stop and fix any difference before the next slice.
 
-#### 3.1 Expose `ResolvedBoard` in `l2`
-- [ ] Define `ResolvedBoard` in `crates/espforge-core/src/l2/board.rs` (evolving
-      `l2/records.rs`):
+### Slice 3A: Publish the typed board (no behavior change)
+
+- [ ] Define `ResolvedBoard` in `crates/espforge-core/src/l2/board.rs` (or
+      re-export it from `l2/records.rs`), built from the existing lowering
+      records:
   - `config: ProjectConfig`
   - `gpios: Vec<GpioDecl>`
   - `buses: Vec<ResolvedBus>` (topologically ordered)
@@ -184,11 +199,17 @@ negotiation. After this phase, `l2/emit` never imports `Schema`.
   - `driver_features: Vec<String>`
   - `service_features: Vec<String>`
   - `max_heap_bytes: Option<u32>`
+- [ ] Keep `seal_board` and `l2/emit` working as they are. Do not change any
+      generated output in this slice.
+
+**Acceptance for 3A:** `cargo xtask ci` passes and the example output hashes
+match the Phase 0 baseline.
+
+### Slice 3B: Negotiation and `EmitPlan`
+
 - [ ] Move topological sorting and cycle detection (`sort_stage` from
       `l2/seal.rs`) into `LowerCx::finish()` so `ResolvedBoard` preserves exact
       provider-before-consumer ordering.
-
-#### 3.2 Explicit two-way negotiation pass (Diplomacy pattern)
 - [ ] Split `l2/dispatch.rs` into two explicit sub-phases inside `lower`:
   1. **Wire & claim:** Lower `# peripherals`, `# devices`, `# services`, claim
      pins/peripherals/holds with transactional rollback (`checkpoint`/`rollback`),
@@ -207,21 +228,43 @@ negotiation. After this phase, `l2/emit` never imports `Schema`.
        materialize each node's concrete **`EmitPlan`** (resolved Rust type,
        constructor call, steps, factory fields, peripheral/pin claims, and
        active Cargo features).
+- [ ] `EmitPlan` is a new type. Emission can still read `Board` in this slice.
+      The goal is that every value emission needs is already on
+      `ResolvedBoard` when the slice ends.
 
-#### 3.3 Migrate `l2/emit/*` and `l3/*` to read `&ResolvedBoard` only
+**Acceptance for 3B:** `cargo xtask ci` passes and the example output hashes
+match the Phase 0 baseline.
+
+### Slice 3C: Switch `emit` and `l3` to `ResolvedBoard`, one file at a time
+
 - [ ] Update `l2/emit/mod.rs::generate` signature to take
       `(&ResolvedBoard, runtime_path: Option<&str>, source_dir: Option<&str>)`
       with **no `&Schema` parameter**.
-- [ ] Update `l2/emit/rust.rs`, `l2/emit/templates.rs`, `l2/emit/manifest.rs`,
-      `l2/emit/deps.rs`, `l2/emit/config.rs`, and `l2/emit/diagram.rs` to read
-      `ResolvedBoard` and each node's `EmitPlan` directly.
+- [ ] Switch the emit files in this order, removing each file's `Schema`
+      lookups and `Board` lookups as you go:
+      `deps.rs` → `config.rs` → `diagram.rs` → `manifest.rs` → `templates.rs` →
+      `rust.rs`. After each file, run `cargo xtask ci` and compare the example
+      output hashes.
 - [ ] Update `l3/prepare.rs` (`Checked::board: ResolvedBoard`), `l3/project.rs`,
       `l3/drivers.rs::used` (explicitly matching both `Device::Bus` and
       `Device::Pins` alongside active peripherals), and
       `l3/overlays.rs::render_placeholders` (pin lookups directly over
       `ResolvedBoard`).
+- [ ] **Migrate the tests that read `l0::Board`.** They break when
+      `l0/board.rs` is deleted:
+  - `crates/espforge-core/src/l2/tests/support.rs`:
+    `lower_sealed`, `lower_sealed_with`.
+  - `crates/espforge-core/src/l2/tests/devices.rs`: `node_named` and the
+    tests that use it (blink, oled, wifi + http, custom capability).
+  - `crates/espforge-core/src/l2/dispatch.rs`: `TestBoard`.
+  - Change these helpers and assertions to read `ResolvedBoard`. Keep the same
+    test intent and assertions.
 
-#### 3.4 Delete the obsolete EAV sealing & double-validation layer
+**Acceptance for 3C:** `cargo xtask ci` passes, the example output hashes
+match the baseline, and `l2/emit` has zero `Schema` imports.
+
+### Slice 3D: Delete the obsolete EAV sealing and double-validation layer
+
 - [ ] Delete `crates/espforge-core/src/l2/seal.rs`.
 - [ ] Delete `crates/espforge-core/src/l2/validate.rs`.
 - [ ] Delete `CapabilityDef`, `AttributeDef`, `ValueKind`, and
@@ -233,9 +276,10 @@ negotiation. After this phase, `l2/emit` never imports `Schema`.
 - [ ] Add a check in `xtask/src/layers.rs` (or an integration test) asserting
       that `crates/espforge-core/src/l2/emit/` never imports `Schema`.
 
-### Acceptance
+**Acceptance for 3D:**
 
-- `cargo xtask ci` and `cargo xtask layers` pass.
+- `cargo xtask ci` and `cargo xtask layers` pass, and the example output hashes
+  still match the Phase 0 baseline.
 - `E1301` post-seal capability-drift errors no longer have a second schema copy
   to drift against.
 - `l2/emit` compiles with zero references to `l1::schema::Schema`.
@@ -249,9 +293,12 @@ negotiation. After this phase, `l2/emit` never imports `Schema`.
 Ensure `espforge gen` never leaves stale overlay/chip files in `build/` and
 treat `.espforge/drivers.lock` with Terraform-grade predictability.
 
+Do this phase as three items. Each item has its own check, so run
+`cargo xtask ci` after each one.
+
 ### Work items
 
-- [ ] **Manifest-tracked output pruning (`l3/write.rs`):**
+- [ ] **Item 4.1 — Manifest-tracked output pruning (`l3/write.rs`):**
   - Replace hardcoded `OPTIONAL_OUTPUTS = &["diagram.json", "partitions.csv", "wokwi.toml"]`
     with `.espforge/generated-files.json` (or newline-delimited
     `.espforge/generated-files`), listing every relative path written by the
@@ -260,29 +307,50 @@ treat `.espforge/drivers.lock` with Terraform-grade predictability.
     directories such as `chip/`) that is absent from the new `Rendered` set.
   - Keep Cargo's `target/` directory untouched so incremental firmware builds
     stay fast.
-- [ ] **Verify `payload_sha256` on cached packages (`l3/drivers.rs`):**
+- [ ] **Item 4.2 — Verify `payload_sha256` on cached packages (`l3/drivers.rs`):**
   - In `drivers::verify`, verify both `manifest_sha256` and (for cached remote
     packages) `payload_sha256` using the shared tree-hashing logic moved from
     `espforge-pkg/src/fetch.rs::payload_hash` into `l3/drivers.rs`.
-- [ ] **Separate lockfile verification (`gen`/`check`) from lockfile mutation (`driver`):**
-  - Evaluate whether `generate_with` (`l3/project.rs`) should stop silently
-    rewriting `.espforge/drivers.lock` on `gen` for unlocked local drivers, or
-    emit a clear error/prompt directing users to `espforge driver add --local`
-    when `.espforge/drivers.lock` exists vs doesn't exist. *(Check
-    `offline_generation.rs` and `l3_project.rs` expectations carefully and
-    update those tests deliberately if tightening this rule.)*
+- [ ] **Item 4.3 — Separate lockfile verification (`gen`/`check`) from lockfile mutation (`driver`):**
+  - **Decide first, then code.** This is a behavior change, so write the answer
+    at the top of the item before you change anything.
+  - The question: should `generate_with` (`l3/project.rs`) stop silently
+    rewriting `.espforge/drivers.lock` on `gen` for unlocked local drivers?
+    If yes, should `gen` emit a clear error that points users to
+    `espforge driver add --local`, both when `.espforge/drivers.lock` exists
+    and when it does not?
+  - **Decision (implemented): Yes.** `gen` and `check` verify the lock
+    read-only and never rewrite it. When local/used drivers have no lock or a
+    missing/stale entry, they fail with `DRIVER_LOCK_MISSING` /
+    `DRIVER_LOCK_STALE` and the missing-entry fix line
+    `espforge driver add --local '<path>'`. Only `driver add|update|remove`
+    mutate the lock. `l3_project.rs`, `offline_generation.rs` and
+    `compile_examples.rs` were updated to record local locks explicitly.
+  - Check `offline_generation.rs` and `l3_project.rs` carefully. Update those
+    tests on purpose if you tighten this rule.
+  - If the answer is no, keep the current behavior and close the item with a
+    short note that says why.
 
 ### Acceptance
 
-- Generating with `chip.json` + `chip.wasm` + `chip/` (`keep-zig-source`),
-  then deleting those overlay files and re-running `espforge gen`, cleanly
-  removes them from `build/`.
-- Tampering with a cached driver's crate `.rs` file (not just `driver.kdl`) is
-  caught offline by `espforge check` / `espforge gen` as `DRIVER_LOCK_STALE`.
+- Item 4.1: Generating with `chip.json` + `chip.wasm` + `chip/`
+  (`keep-zig-source`), then deleting those overlay files and re-running
+  `espforge gen`, cleanly removes them from `build/`.
+- Item 4.2: Tampering with a cached driver's crate `.rs` file (not just
+  `driver.kdl`) is caught offline by `espforge check` / `espforge gen` as
+  `DRIVER_LOCK_STALE`.
+- Item 4.3: The decision is written down, and the code and tests match it.
 
 ---
 
 ## Phase 5: Cleanly separate bundled silicon from extensible drivers (Zephyr + Terraform)
+
+### When to do this phase
+
+Do this phase last. Do it when you add the next peripheral or service, or
+when a KDL hook gets in the way. Do not do it as cleanup after Phase 4.
+Before you delete any KDL hook, add a test that proves no bundled or external
+package uses it.
 
 ### Goal
 
@@ -300,9 +368,9 @@ drivers.
   - For bundled silicon peripherals whose lowering/codegen has non-trivial rules
     (`ledc`, `pcnt`, `rmt`, `uart`, and future `adc`/`i2s`/`twai`), prefer
     small, dedicated Rust modules in `l2/peripherals/` that produce `ResolvedBus`
-    and `EmitPlan` directly—removing one-off KDL hooks such as
-    `whole_block_mode`, `default_from`, `shared_storage`, `shared_prelude`, and
-    `when=` if no external peripheral package relies on them.
+    and `EmitPlan` directly. Remove one-off KDL hooks such as `whole_block_mode`,
+    `default_from`, `shared_storage`, `shared_prelude`, and `when=` only after a
+    test proves no external peripheral package relies on them.
   - Keep external `peripheral "<tag>"` manifest support (`fx_link` in
     `compile_examples.rs` / `offline_generation.rs`) working for the existing
     contract.
@@ -336,9 +404,9 @@ drivers.
 - [ ] Update `docs/architecture.md` to document the 4-checkpoint pipeline
       (`Catalog → ParsedProject → ResolvedBoard → EmittedProject`), Diplomacy
       upward/downward negotiation, and manifest-tracked pruning.
-- [ ] Keep `docs/lessons-from-zephyr-terraform.md` and
-      `docs/lessons-from-diplomacy.md` aligned with the implemented `ResolvedBoard`
-      symbols.
+- [ ] Keep `lessons-from-zephyr-terraform.md` and
+      `lessons-from-diplomacy.md` (both at the repo root, not under `docs/`)
+      aligned with the implemented `ResolvedBoard` symbols.
 - [ ] Run the full verification suite:
   ```sh
   cargo fmt --all -- --check

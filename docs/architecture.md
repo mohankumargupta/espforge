@@ -33,10 +33,10 @@ layers` checks every import and manifest entry.
 
 | Layer | Location | Contents | Rules |
 |---|---|---|---|
-| L0 | `crates/espforge-core/src/l0` | Flat board model, IDs/spans, pin and slot bitmasks, chip/option definitions, diagnostics, error types | No external crates, no I/O, no process/env/network |
+| L0 | `crates/espforge-core/src/l0` | IDs/spans and string table, pin and slot bitmasks, chip/option definitions, diagnostics, error types | No external crates, no I/O, no process/env/network |
 | L1 | `crates/espforge-core/src/l1` | Hand-written ESPF scanner and KDL v2 reader, template scanner, schema/driver parsing, baked catalogue accessors, diagnostic renderer | Pure; uses L0 only; no filesystem at runtime for bundled data |
-| L2 | `crates/espforge-core/src/l2` | Shared sequence, option resolution, validation, lowering, arbitration, sealing, direct emission | Pure; uses L0+L1; no I/O, no `syn`/`quote`/parser/codegen crates |
-| L3 | `crates/espforge-core/src/l3` | Source discovery, manifest collection and lock, overlays, project write/prune, `check`/`gen`/`build`/`new`, `driver`, `doctor`, JSON envelopes | Only layer touching filesystem, process or environment |
+| L2 | `crates/espforge-core/src/l2` | Shared sequence, `ProjectConfig` option resolution, lowering, `ResolvedBoard` assembly, direct emission | Pure; uses L0+L1; no I/O, no `syn`/`quote`/parser/codegen crates; `l2/emit` never references `Schema` |
+| L3 | `crates/espforge-core/src/l3` | Source discovery, manifest collection and lock, overlays, manifest-tracked project write/prune, `check`/`gen`/`build`/`new`, `driver`, `doctor`, JSON envelopes | Only layer touching filesystem, process or environment; `gen`/`check` verify the lock, `driver` mutates it |
 | L4 | `crates/espforge/src` | Argument parsing, prompts, rendering, and the stdio MCP adapter (`mcp`) | Uses the re-exported L3 API only; `clap`/`cliclack` |
 
 `espforge-pkg` depends on `espforge-core` public types and owns the network and
@@ -63,16 +63,40 @@ from every production graph. `toml_edit` is used only in L3 overlays;
    `examples/` is baked into static example data. `espforge check`/`gen` never
    parse bundled KDL at runtime. Chip entries are validated against
    `esp-metadata-generated` at build time.
-4. **Lowering** (`l2`): options are resolved, the ESPF tree is validated
-   against the schema, and the result is lowered into one flat, sealed `Board`
-   with pin/slot masks and resolved bindings. Arbitration checks conflicts and
-   bus/device sharing once.
-5. **Emission** (`l2/emit`): files are written directly with `fmt::Write`.
-   No intermediate `EmitPlan` or proc-macro codegen crate exists. Emission
-   reads the sealed board; it does not re-run lowering rules.
-6. **Output and packaging** (`l3`): overlays are layered, stale optional files
-   are pruned, files and digests are returned, and the driver lock is verified
-   and recorded. JSON output is one `schema: 1` envelope rendered in L3.
+4. **Checkpoints** (`l2`): the pipeline has four checkpoints:
+   `Catalog → ParsedProject → ResolvedBoard → EmittedProject`.
+   - `Catalog` is the baked schema/chip/example data in L1.
+   - `ParsedProject` is `l3/prepare.rs::Checked`: parsed ESPF, substitution and
+     answer resolution into one typed `ProjectConfig` (with provenance), and
+     the driver manifests this run reads.
+   - `ResolvedBoard` is the single assembly point in `l2/board/`
+     (`mod.rs` + `assemble.rs::assemble_board`). It owns the flat node,
+     binding, pin, parameter, slot, reserve and string arenas, plus the typed
+     `config`, merged `dependencies`, `runtime_features`, `driver_features`,
+     `service_features`, `max_heap_bytes` and the element catalogue cloned
+     from the schema. `LowerCx::finish`/`into_board_with_config` produces it.
+     The Diplomacy-style negotiation is eager: devices/services vote upward
+     (bus mode, unique addresses, slots, crate dependencies, heap and
+     features), the provider settles one mode/slot/type, and the settled
+     values are pushed down into each node before assembly ends.
+   - `EmittedProject` is the file set from `l2/emit::generate(&ResolvedBoard,
+     runtime_path, source_dir)`. It formats directly with `fmt::Write` and has
+     no `Schema` parameter or lookup.
+5. **Emission** (`l2/emit`): `config.rs`, `diagram.rs`, `manifest.rs`,
+   `templates.rs` and `rust.rs` read only the `ResolvedBoard` fields, its
+   `element(tag)` catalogue and its predicates (`is_peripheral`, `is_device`,
+   `is_service`, `is_resource`). `xtask layers` fails if any file under
+   `l2/emit/` references `Schema`.
+6. **Output and packaging** (`l3`): overlays are layered; the previous
+   generation's file list is read from `.espforge/generated-files` and any
+   file that is absent from the new `Rendered` set is removed (empty
+   directories such as `chip/` are cleaned; `target/` is never touched). The
+   new list is written after every artifact, asset, `src/app.rs` and
+   `.espforge/source.espf.txt`. `gen`/`check` verify `.espforge/drivers.lock`
+   read-only: both `manifest_sha256` and cached `payload_sha256` are checked,
+   and a missing/stale lock is an error that points to
+   `espforge driver add --local`. Only `espforge driver add|update|remove`
+   mutate the lock. JSON output is one `schema: 1` envelope rendered in L3.
 
 ## Automation surface (`espforge mcp`)
 
@@ -90,8 +114,10 @@ arguments or methods return JSON-RPC error codes (`-32700`, `-32600`,
    examples, bus, attrs, codegen). See `docs/002-external-driver-manifest.md`.
 2. If it uses a crates.io dependency, declare it with `dependency` in the
    manifest; no Rust code is needed in `espforge-drivers`.
-3. Add its tag to `TAGS` in `crates/espforge-drivers/src/lib.rs` and its `ORDER`
-   entry in `crates/espforge-core/build.rs`; add it to the test manifest list.
+3. Add its tag to `TAGS` in `crates/espforge-drivers/src/lib.rs`. The build
+   script discovers every `data/manifests/*.kdl` in sorted file-stem order; a
+   test in `crates/espforge/tests/examples.rs` checks that `TAGS` matches the
+   manifests exactly.
 4. Add its fixture/example coverage and run `cargo test --workspace` and
    `just check-full`.
 

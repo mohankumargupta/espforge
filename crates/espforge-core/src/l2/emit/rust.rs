@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use crate::l0::board::{Board, Node};
 use crate::l0::consts::{Init, RuntimeKind};
-use crate::l1::schema::{AttrKind, Element, Schema, ServiceRecipe};
+use crate::l1::schema::{AttrKind, Element, ServiceRecipe};
+use crate::l2::board::{Binding, Node, ResolvedBoard};
 
 use super::config::{log_filters, logger_config, ota_on, wifi_on};
 use super::templates::{
@@ -39,8 +39,7 @@ struct Parts {
 }
 
 struct Cx<'a> {
-    board: &'a Board,
-    schema: &'a Schema,
+    board: &'a ResolvedBoard,
     parts: Parts,
     seen: BTreeSet<String>,
     once: BTreeSet<String>,
@@ -55,10 +54,9 @@ type BusState = (
 );
 
 impl<'a> Cx<'a> {
-    fn new(board: &'a Board, schema: &'a Schema) -> Self {
+    fn new(board: &'a ResolvedBoard) -> Self {
         Self {
             board,
-            schema,
             parts: Parts::default(),
             seen: BTreeSet::new(),
             once: BTreeSet::new(),
@@ -112,7 +110,7 @@ impl<'a> Cx<'a> {
         self.parts.claims = claims;
     }
 
-    fn catalogue_endpoint(&mut self, binding: &crate::l0::board::Binding) -> EmitResult<String> {
+    fn catalogue_endpoint(&mut self, binding: &Binding) -> EmitResult<String> {
         let provider = binding.provider;
         let resource = self
             .board
@@ -120,21 +118,20 @@ impl<'a> Cx<'a> {
             .ok_or_else(|| bug("a binding names a missing provider node"))?;
         let tag = board_text(self.board, resource.tag);
         let element = self
-            .schema
+            .board
             .element(tag)
             .ok_or_else(|| bug(format!("the provider `<{tag}>` is not in the schema")))?;
-        if codegen_for(self.schema, element).is_none() {
+        if codegen_for(element).is_none() {
             return Err(bug(format!(
                 "`<{tag}>` declares no `codegen` templates to emit from"
             )));
         }
         let asynchronous = node_exec_mode(self.board, resource)?;
-        let runtime = codegen_runtime(self.schema, element, asynchronous)?;
+        let runtime = codegen_runtime(element, asynchronous)?;
         let (mut module_items, mut device_prelude, mut seen, mut once, mut claims) =
             self.bus_state();
         render_bus(
             self.board,
-            self.schema,
             resource,
             runtime,
             &mut claims,
@@ -153,7 +150,6 @@ impl<'a> Cx<'a> {
             }
             if let Some(endpoint) = templates::render_catalogue(
                 self.board,
-                self.schema,
                 resource,
                 Some(binding),
                 &template.template,
@@ -169,25 +165,20 @@ impl<'a> Cx<'a> {
 
     fn catalogue_raw(&mut self, resource: &Node) -> EmitResult<Option<(String, String)>> {
         let tag = board_text(self.board, resource.tag);
-        let Some(element) = self.schema.element(tag) else {
+        let Some(element) = self.board.element(tag) else {
             return Ok(None);
         };
-        if codegen_for(self.schema, element).is_none() {
+        if codegen_for(element).is_none() {
             return Ok(None);
         }
         let asynchronous = node_exec_mode(self.board, resource)?;
-        let runtime = codegen_runtime(self.schema, element, asynchronous)?;
+        let runtime = codegen_runtime(element, asynchronous)?;
         let Some(raw) = runtime.raw.as_deref() else {
             return Ok(None);
         };
-        let Some(value) = templates::render_catalogue(
-            self.board,
-            self.schema,
-            resource,
-            None,
-            raw,
-            &mut self.parts.claims,
-        ) else {
+        let Some(value) =
+            templates::render_catalogue(self.board, resource, None, raw, &mut self.parts.claims)
+        else {
             return Ok(None);
         };
         let Some(raw_type) = runtime.raw_type.as_deref() else {
@@ -195,7 +186,6 @@ impl<'a> Cx<'a> {
         };
         let ty = templates::render_catalogue(
             self.board,
-            self.schema,
             resource,
             None,
             raw_type,
@@ -210,7 +200,6 @@ impl<'a> Cx<'a> {
             self.bus_state();
         render_bus(
             self.board,
-            self.schema,
             resource,
             runtime,
             &mut claims,
@@ -335,11 +324,11 @@ impl<'a> Cx<'a> {
 }
 
 /// Emit all four Rust files.
-pub fn generate(board: &Board, schema: &Schema) -> EmitResult<RustOutput> {
-    let mut cx = Cx::new(board, schema);
+pub fn generate(board: &ResolvedBoard) -> EmitResult<RustOutput> {
+    let mut cx = Cx::new(board);
     let mut bound: BTreeSet<u32> = BTreeSet::new();
     for node in &board.nodes {
-        if is_device(schema, board, node)
+        if is_device(board, node)
             && let Some(binding) = node.bindings(board).first()
         {
             bound.insert(binding.provider.0);
@@ -347,14 +336,14 @@ pub fn generate(board: &Board, schema: &Schema) -> EmitResult<RustOutput> {
     }
     for (index, node) in board.nodes.iter().enumerate() {
         let tag = board_text(board, node.tag);
-        if is_peripheral(schema, board, node) {
+        if is_peripheral(board, node) {
             if tag != "gpio" && tag != "wifi" && !bound.contains(&(index as u32)) {
                 cx.emit_raw_bus(node)?;
             }
             continue;
         }
-        if is_device(schema, board, node) {
-            let element = schema.element(tag);
+        if is_device(board, node) {
+            let element = board.element(tag);
             if element.and_then(|e| e.recipe.as_ref()).is_some() {
                 emit_pin_device(&mut cx, node)?;
             } else if element.and_then(|e| e.driver.as_ref()).is_some()
@@ -366,10 +355,10 @@ pub fn generate(board: &Board, schema: &Schema) -> EmitResult<RustOutput> {
             }
             continue;
         }
-        if is_service(schema, board, node) {
+        if is_service(board, node) {
             if tag == "wifi_station" {
                 emit_wifi(&mut cx, node)?;
-            } else if schema
+            } else if board
                 .element(tag)
                 .and_then(|e| e.service_recipe.as_ref())
                 .is_some()
@@ -379,9 +368,9 @@ pub fn generate(board: &Board, schema: &Schema) -> EmitResult<RustOutput> {
         }
     }
     let parts = cx.parts;
-    let generated = render_generated(board, schema, &parts)?;
+    let generated = render_generated(board, &parts)?;
     let lib = render_lib(board, &parts);
-    let main = render_main(board, schema, &parts)?;
+    let main = render_main(board, &parts)?;
     let build = render_build();
     Ok(RustOutput {
         generated,
@@ -563,7 +552,7 @@ fn factory_fields(
 }
 
 fn emit_bus_driver(cx: &mut Cx<'_>, node: &Node) -> EmitResult<()> {
-    let driver = resolve_driver(cx.board, cx.schema, node)?;
+    let driver = resolve_driver(cx.board, node)?;
     let id = board_text(cx.board, node.id);
     let name = rust_ident(id);
     let async_bus = node_exec_mode(cx.board, node)?;
@@ -623,7 +612,7 @@ fn emit_bus_driver(cx: &mut Cx<'_>, node: &Node) -> EmitResult<()> {
     };
     if deferred {
         let factory = factory_name(id);
-        let endpoint_ty = templates::endpoint_type(cx.board, cx.schema, node, async_bus)?;
+        let endpoint_ty = templates::endpoint_type(cx.board, node, async_bus)?;
         let (pin_fields, pin_inits) = factory_fields(cx, &driver)?;
         let mut fields = vec![format!("endpoint: {endpoint_ty},")];
         fields.extend(pin_fields);
@@ -726,7 +715,7 @@ fn emit_bus_driver(cx: &mut Cx<'_>, node: &Node) -> EmitResult<()> {
 }
 
 fn emit_pins_driver(cx: &mut Cx<'_>, node: &Node) -> EmitResult<()> {
-    let driver = resolve_driver(cx.board, cx.schema, node)?;
+    let driver = resolve_driver(cx.board, node)?;
     let id = board_text(cx.board, node.id);
     let name = rust_ident(id);
     let ty = driver.ty.clone();
@@ -845,7 +834,7 @@ fn emit_wifi(cx: &mut Cx<'_>, node: &Node) -> EmitResult<()> {
 fn emit_protocol(cx: &mut Cx<'_>, node: &Node) -> EmitResult<()> {
     let tag = board_text(cx.board, node.tag);
     let element = cx
-        .schema
+        .board
         .element(tag)
         .ok_or_else(|| bug(format!("the service `<{tag}>` is not in the schema")))?;
     let recipe = element
@@ -908,7 +897,7 @@ struct ServicePlan {
 }
 
 fn resolve_service(
-    board: &Board,
+    board: &ResolvedBoard,
     element: &Element,
     recipe: &ServiceRecipe,
     node: &Node,
@@ -1041,7 +1030,7 @@ fn replace_identifier(expression: &str, name: &str, replacement: &str) -> String
     out
 }
 
-fn render_generated(board: &Board, schema: &Schema, parts: &Parts) -> EmitResult<String> {
+fn render_generated(board: &ResolvedBoard, parts: &Parts) -> EmitResult<String> {
     let mut out = String::new();
     out.push_str("#![allow(dead_code, unused_variables)]\n\n");
     for item in &parts.module_items {
@@ -1161,7 +1150,6 @@ fn render_generated(board: &Board, schema: &Schema, parts: &Parts) -> EmitResult
         out.push_str("    }\n");
         out.push_str("}\n");
     }
-    let _ = schema;
     Ok(out)
 }
 
@@ -1188,7 +1176,7 @@ fn slice_bytes(values: &[u8], slice: crate::l0::ids::Slice) -> &[u8] {
     }
 }
 
-fn render_lib(board: &Board, parts: &Parts) -> String {
+fn render_lib(board: &ResolvedBoard, parts: &Parts) -> String {
     let runtime = board.options.runtime_kind();
     let has_devices = !parts.device_fields.is_empty();
     let mut out = String::from("#![no_std]\n\npub mod generated;\n\n");
@@ -1247,7 +1235,7 @@ fn render_lib(board: &Board, parts: &Parts) -> String {
     out
 }
 
-fn render_main(board: &Board, schema: &Schema, parts: &Parts) -> EmitResult<String> {
+fn render_main(board: &ResolvedBoard, parts: &Parts) -> EmitResult<String> {
     let runtime = board.options.runtime_kind();
     let crate_name = crate_name(board_text(board, board.meta.name));
     let embassy = runtime == RuntimeKind::Embassy;
@@ -1415,7 +1403,7 @@ fn render_main(board: &Board, schema: &Schema, parts: &Parts) -> EmitResult<Stri
         out.push_str(&format!(
             "    let {init_binding} = esp_hal::init(esp_hal::Config::default());\n"
         ));
-        let heap = heap_line(board, schema);
+        let heap = heap_line(board);
         if let Some(heap) = heap {
             out.push_str(&format!("    {heap}\n"));
         }
@@ -1461,19 +1449,10 @@ fn render_main(board: &Board, schema: &Schema, parts: &Parts) -> EmitResult<Stri
     Ok(out)
 }
 
-fn heap_line(board: &Board, schema: &Schema) -> Option<String> {
+fn heap_line(board: &ResolvedBoard) -> Option<String> {
     let heap_size = board
-        .nodes
-        .iter()
-        .filter(|node| is_service(schema, board, node))
-        .filter_map(|node| {
-            let tag = board_text(board, node.tag);
-            schema
-                .element(tag)
-                .and_then(|element| element.service_recipe.as_ref())
-                .and_then(|recipe| recipe.heap_bytes)
-        })
-        .max();
+        .max_heap_bytes
+        .or_else(|| wifi_on(board).then_some(72 * 1024));
     if let Some(size) = heap_size {
         if size % 1024 == 0 {
             Some(format!(
@@ -1483,8 +1462,6 @@ fn heap_line(board: &Board, schema: &Schema) -> Option<String> {
         } else {
             Some(format!("esp_alloc::heap_allocator!(size: {size});"))
         }
-    } else if wifi_on(board) {
-        Some("esp_alloc::heap_allocator!(size: 72 * 1024);".to_string())
     } else {
         None
     }

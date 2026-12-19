@@ -343,8 +343,7 @@ enum BusBinding {
     Rmt,
 }
 
-const HAND_WRITTEN_BINDINGS: &[(&str, BusBinding)] =
-    &[("uart", BusBinding::Handle), ("rmt", BusBinding::Rmt)];
+const HAND_WRITTEN_BINDINGS: &[(&str, BusBinding)] = &[("uart", BusBinding::Handle)];
 
 fn binding_for(schema: &Schema, kind: &str) -> Option<BusBinding> {
     if kind == "none" {
