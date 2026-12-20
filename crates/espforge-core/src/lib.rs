@@ -15,6 +15,8 @@ pub mod l2;
 /// Layer 3: session and workspace I/O.
 pub mod l3;
 
+pub mod chips;
+
 pub use crate::l0::diag::ProjectError;
 pub use l3::answers::{self, Console, Overrides, Runtime};
 pub use l3::build::{self, BuildOptions, cargo_build};
