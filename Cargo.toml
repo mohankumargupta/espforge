@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.9.10"
+version = "0.9.11"
 edition = "2024"
 license = "MIT"
 description = "a scaffolding++ tool for creating esp32 no_std esphal without the hassle"
