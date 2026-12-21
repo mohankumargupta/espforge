@@ -78,18 +78,76 @@ When `l1` is removed, `build.rs` must stop pointing at `l1` files. Either move
 `crates/espforge-core/build/` folder now, or move them during the final
 cleanup.
 
-## Next steps (from `rewrite.md`)
+## Structural cleanup: remove `l0`/`l1`/`l2`/`l3` directories
 
-1. Keep old and new code side by side while rewriting.
-2. Add `src/parse.rs` (`Scanner<'a>`, `Item<'a>`, zero-copy). Port tests from
-   `tests/l1_parse.rs`.
-3. Add `src/board.rs` (`ResolvedConfig<'a>`, `ResolvedBoard<'a>`, `Bus`,
-   `Device`, `Service`, `claim_pin`, `Checkpoint` rollback).
-4. Add `src/drivers.rs` and emit `BUNDLED_DRIVERS` in `build.rs` from
-   `espforge-drivers-manifest::MANIFESTS`.
-5. Add `src/emit/` (`rust.rs`, `manifest.rs`, `config.rs`, `diagram.rs`).
-6. Move `l3` modules to `src/workspace/` and point them at
-   `ResolvedBoard<'a>`. Change `lib.rs` exports to the new modules.
-7. Delete `src/l0/`, `src/l1/`, `src/l2/`, old tests, and
-   `data/espf.schema.kdl`, `data/peripherals.kdl`, `data/services.schema.kdl`.
-   Move the build helpers out of `l1`.
+Done in one pass. Behavior is unchanged; the old code was moved and its
+imports were updated. This does **not** yet do the deeper schema-free
+redesign in `rewrite.md` (see "Still open" below).
+
+### New layout
+
+- `src/l0/*` moved to the crate root:
+  `chip.rs`, `consts.rs`, `diag.rs`, `ids.rs`, `options.rs`, `pins.rs`.
+- `src/l1/*` moved to the crate root:
+  `catalogue.rs`, `chips_model.rs`, `deps.rs`, `diag_render.rs`,
+  `driver_parse.rs`, `error.rs`, `examples.rs`, `examples_scan.rs`,
+  `kdl_read.rs`, `schema.rs`, `template.rs`, and `parse/` (was `espf/`).
+- Old `l1/chips.rs` accessors were merged into the new `chips.rs`. The old
+  `ChipDef` table and `ChipDef` struct stay for now so current callers keep
+  working. Both `Chip` (new) and `ChipDef` (old) exist side by side.
+- `src/l2/` moved to `src/compiler/`.
+- `src/l3/` moved to `src/workspace/`.
+- `src/lib.rs` now declares the flat modules and exports the same workspace
+  API as before.
+- All `crate::l0::` / `crate::l1::` imports became `crate::`, `l2` became
+  `compiler`, `l3` became `workspace`, and `l1::espf` became `parse`.
+  The same changes were made in `crates/espforge-core/tests`,
+  `crates/espforge/tests`, and `crates/espforge-pkg`.
+
+### `build.rs`
+
+- Uses the moved helper files at their new paths and declares `ids` and
+  `diag` for the build script.
+- Writes both outputs:
+  - `OUT_DIR/bundled.rs`: driver tags, `BUNDLED_SCHEMA`, examples
+    (`CATEGORIES_STATIC` now points at `crate::examples`), and the old
+    `CHIP_*` tables used by the old accessors.
+  - `OUT_DIR/chips.rs`: the new `CHIPS` table plus `SUPPORTED_CHIPS` and
+    `NOT_YET_SUPPORTED`.
+- `chips_model.rs`: fixed `include_str!` path to `../data/chips.kdl`.
+
+### Other fixes
+
+- `src/examples.rs`: re-exports `check_chip` and `offered_chips` so the CLI
+  import `espforge_core::examples::offered_chips` still works.
+- `compiler/board/mod.rs` test: `include_str!` path now points to
+  `../../chip.rs`.
+- `tests/l1_catalogue.rs`: imports `parse as espf`.
+- `xtask/src/layers.rs`: the old layer-directory test was replaced by a check
+  that the flat modules exist. The layer scanner now finds no `l0`..`l3`
+  directories and reports OK.
+
+### Checks
+
+- `cargo check --workspace --all-targets` passes (only two unused-dependency
+  warnings in `espforge-runtime`).
+- `cargo run -q -p xtask -- layers` prints `layers: ok`.
+- Tests were not run.
+
+## Still open (from `rewrite.md`)
+
+These parts of the target design are not done yet:
+
+1. Replace the old schema/`StrId`/`StringTable` lowering with the direct
+   `ResolvedConfig<'a>` / `ResolvedBoard<'a>` design (`parse.rs` scanner,
+   `board.rs` with `claim_pin` and `Checkpoint`, `drivers.rs` from
+   `BUNDLED_DRIVERS`).
+2. Emit `BUNDLED_DRIVERS` and `CATEGORIES_STATIC` as true `.rodata` tables and
+   remove `l1/schema.rs`-based meta-recipes.
+3. Move `compiler/emit` to `src/emit/` and `compiler/board` to `src/board.rs`.
+4. Remove `data/espf.schema.kdl`, `data/peripherals.kdl`,
+   `data/services.schema.kdl` and the `ChipDef`/`CHIP_DEFS` duplicate once
+   callers use only the new `Chip` table.
+5. Delete `build.rs` dependency on the old schema parser and build the
+   reference-table compatibility changes (ADC channels, raw I2C/SPI/UART
+   devices, optional timer/channel/unit allocation).

@@ -23,10 +23,10 @@ use espforge_core::drivers::{
     LOCK_VERSION, LockCrate, LockDependency, LockEntry, SourceMeta, cache_root, read_lock,
     sha256_hex, write_lock, write_source_meta,
 };
-pub use espforge_core::l0::diag::PkgError;
-pub use espforge_core::l0::diag::PkgError as Error;
-use espforge_core::l1::catalogue;
-use espforge_core::l1::schema::{Element, extend_composed};
+pub use espforge_core::diag::PkgError;
+pub use espforge_core::diag::PkgError as Error;
+use espforge_core::catalogue;
+use espforge_core::schema::{Element, extend_composed};
 
 fn user(message: impl Into<String>) -> PkgError {
     PkgError::User(message.into())

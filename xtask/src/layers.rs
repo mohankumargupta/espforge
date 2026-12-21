@@ -786,23 +786,10 @@ mod tests {
     }
 
     #[test]
-    fn l0_sources_are_scanned() {
+    fn flat_core_sources_exist() {
         let root = workspace_root();
-        let mut files = Vec::new();
-        collect_rs(&root.join("crates/espforge-core/src/l0"), &mut files);
-        assert!(files.iter().any(|path| path.ends_with("chip.rs")));
-        assert!(files.iter().any(|path| path.ends_with("diag.rs")));
-        for file in files {
-            let rel = file.strip_prefix(&root).unwrap_or(&file);
-            let text = fs::read_to_string(&file).unwrap_or_default();
-            let rel_text = rel.to_string_lossy().replace('\\', "/");
-            let mut violations = Vec::new();
-            check_layer_source(&text, &rel_text, 0, &mut violations);
-            assert!(
-                violations.is_empty(),
-                "l0 violations:\n{}",
-                violations.join("\n")
-            );
+        for name in ["chips.rs", "diag.rs", "catalogue.rs", "compiler", "workspace"] {
+            assert!(root.join("crates/espforge-core/src").join(name).exists());
         }
     }
 

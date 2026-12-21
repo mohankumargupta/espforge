@@ -1,6 +1,6 @@
 //! Phase 2 gate tests for the L1 schema loaders and scanners.
 
-use espforge_core::l1::schema;
+use espforge_core::schema;
 
 const CORE: &str = include_str!("../data/espf.schema.kdl");
 const SERVICES: &str = include_str!("../data/services.schema.kdl");
@@ -405,7 +405,7 @@ driver "strip" {
 
 #[test]
 fn template_hostile_inputs_never_panic() {
-    use espforge_core::l1::template::{HoleStyle, hole_names, pieces, substitute_with};
+    use espforge_core::template::{HoleStyle, hole_names, pieces, substitute_with};
     for text in [
         "",
         "{",
@@ -426,9 +426,9 @@ fn template_hostile_inputs_never_panic() {
 
 #[test]
 fn tls_policy_is_declared_only_by_the_tls_clients() {
-    use espforge_core::l1::schema::TlsPolicy;
+    use espforge_core::schema::TlsPolicy;
 
-    let schema = espforge_core::l1::catalogue::schema();
+    let schema = espforge_core::catalogue::schema();
     let mut tags: Vec<&str> = schema
         .elements
         .iter()
@@ -446,7 +446,7 @@ fn tls_policy_is_declared_only_by_the_tls_clients() {
         let element = schema.element(tag).expect("the element exists");
         assert!(
             element.attrs.iter().any(|attr| attr.name == "insecure"
-                && matches!(attr.kind, espforge_core::l1::schema::AttrKind::Bool)),
+                && matches!(attr.kind, espforge_core::schema::AttrKind::Bool)),
             "`{tag}` declares tls_policy without an insecure bool attribute"
         );
     }

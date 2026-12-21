@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use espforge_core::json::Json;
-use espforge_core::l0::diag::PkgError;
+use espforge_core::diag::PkgError;
 
 /// The largest archive `driver add` will download.
 pub const DOWNLOAD_CAP: u64 = 32 * 1024 * 1024;

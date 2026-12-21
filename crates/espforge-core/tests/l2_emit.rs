@@ -3,14 +3,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use espforge_core::l0::consts::LogLevel;
-use espforge_core::l0::options::Options;
-use espforge_core::l1::espf::{ParsedNode, parse_espf};
-use espforge_core::l2::core::{Console, CoreSettings, FlashSize, LoggerConfig, OtaMeta, Runtime};
-use espforge_core::l2::dispatch::lower;
-use espforge_core::l2::emit::{EmitError, GeneratedBase, generate};
-use espforge_core::l2::options::{Answers, answers_from_node, derived_inputs, resolve};
-use espforge_core::l2::session::Session;
+use espforge_core::consts::LogLevel;
+use espforge_core::options::Options;
+use espforge_core::parse::{ParsedNode, parse_espf};
+use espforge_core::compiler::core::{Console, CoreSettings, FlashSize, LoggerConfig, OtaMeta, Runtime};
+use espforge_core::compiler::dispatch::lower;
+use espforge_core::compiler::emit::{EmitError, GeneratedBase, generate};
+use espforge_core::compiler::options::{Answers, answers_from_node, derived_inputs, resolve};
+use espforge_core::compiler::session::Session;
 
 const FIXED_PATHS: [&str; 8] = [
     ".cargo/config.toml",
@@ -49,7 +49,7 @@ fn generated_with(
     let espforge = section("espforge");
     let peripherals = section("peripherals");
     let (core, options_node) =
-        espforge_core::l2::core::core_from_section(0, espforge).map_err(|d| format!("{d:#?}"))?;
+        espforge_core::compiler::core::core_from_section(0, espforge).map_err(|d| format!("{d:#?}"))?;
     let answers =
         answers_from_node(session.schema(), options_node, 0..0).map_err(|d| format!("{d:#?}"))?;
     let derived = derived_inputs(espforge, peripherals);

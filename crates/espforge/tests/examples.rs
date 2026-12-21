@@ -189,8 +189,8 @@ fn every_declared_cell_generates_a_valid_project() {
 fn driver_manifest_features_exist_in_the_drivers_crate() {
     let manifest = include_str!("../../espforge-drivers/Cargo.toml");
     let features = cargo_features(manifest);
-    let schema = espforge_core::l1::catalogue::schema();
-    for tag in espforge_core::l1::catalogue::driver_tags() {
+    let schema = espforge_core::catalogue::schema();
+    for tag in espforge_core::catalogue::driver_tags() {
         let Some(element) = schema.element(tag) else {
             panic!("bundled manifest `{tag}` is missing from the baked schema");
         };
@@ -212,7 +212,7 @@ fn driver_manifest_features_exist_in_the_drivers_crate() {
     }
 }
 
-fn recipe_features(driver: &espforge_core::l1::driver_parse::DriverRecipe) -> Vec<String> {
+fn recipe_features(driver: &espforge_core::driver_parse::DriverRecipe) -> Vec<String> {
     let mut out = Vec::new();
     if !driver.feature.is_empty() {
         out.push(driver.feature.clone());

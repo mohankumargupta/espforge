@@ -1,12 +1,12 @@
 //! Phase 2 gate tests for the baked catalogue, examples, ESPF parser and
 //! human diagnostic renderer.
 
-use espforge_core::l0::diag::{Diagnostic, Span, codes};
-use espforge_core::l1::catalogue;
-use espforge_core::l1::chips;
-use espforge_core::l1::diag_render::{to_human, to_human_with};
-use espforge_core::l1::espf;
-use espforge_core::l1::examples;
+use espforge_core::diag::{Diagnostic, Span, codes};
+use espforge_core::catalogue;
+use espforge_core::chips;
+use espforge_core::diag_render::{to_human, to_human_with};
+use espforge_core::parse as espf;
+use espforge_core::examples;
 
 #[test]
 fn baked_schema_matches_the_source_load() {
@@ -160,7 +160,7 @@ fn project_spec_keeps_banner_and_drops_format_reference() {
 
     let with_appendix =
         "====\nTITLE\n====\n# espforge\n====\nESPF FILE FORMAT\nsome reference text\n";
-    let projected = espforge_core::l1::examples_scan::project_spec_from(with_appendix);
+    let projected = espforge_core::examples_scan::project_spec_from(with_appendix);
     assert!(!projected.contains("ESPF FILE FORMAT"));
     assert!(projected.contains("# espforge"));
 }
