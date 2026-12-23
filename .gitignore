@@ -2,3 +2,6 @@ __pycache__
 debug
 target
 .agents
+/.potetos
+/commitmsg.txt
+/macos.txt

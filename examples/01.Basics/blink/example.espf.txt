@@ -1,0 +1,16 @@
+====================
+BLINK EXAMPLE
+====================
+
+# espforge
+  <project name="blink" />
+  <chip type="esp32c3" />
+  <runtime type="blocking" />
+
+# peripherals
+  <gpio id="gpio2" pin="2" direction="output" />
+
+# devices
+  <led id="red_led" gpio="$gpio2" />
+
+# services

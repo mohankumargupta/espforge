@@ -3,8 +3,9 @@
 Goal
 
 Implement Stage 1 of the espforge compiler frontend: parsing .espf.txt 
-source files (starting with blink.espf.txt) into an untyped RawProject 
-representation with annotate-snippets source-span diagnostics.
+source files (starting with minimal example from examples folder) into 
+an untyped AST RawProject representation with 
+source-span diagnostics.
 
 Explore the existing codebase, AGENTS.md first 
 so your AST types, error handling, and module layout fit naturally 
@@ -29,3 +30,9 @@ Done Criteria
 Prove your design works before finishing:
 • cargo clippy --all-targets and cargo test -- --test-threads=1 pass cleanly.
 • Tests demonstrate blink.espf.txt parsing into RawProject, duplicate attribute preservation, accurate span slicing against the raw input, and readable Renderer::plain() annotate-snippets error output on broken syntax.
+
+Before Starting
+
+if you need clarification or you want me to make more explicit choices 
+rather than implicit ones or dont agree with certain decisions, 
+stop and let me know.
