@@ -1,0 +1,15 @@
+set shell:= ["bash", "-c"]
+
+minimal:
+    esp-generate --headless -o esp32c3 -o unstable-hal -o log -o esp-backtrace minimal
+
+async:
+    esp-generate --headless -o esp32c3 -o unstable-hal -o log -o esp-backtrace -o embassy embassy
+
+wifi:
+    esp-generate --headless -o esp32c3 -o unstable-hal -o log -o esp-backtrace -o embassy -o alloc -o wifi wifi 
+max:
+    esp-generate --headless -o esp32c3 -o unstable-hal -o log -o esp-backtrace -o embassy -o alloc -o wifi -o ble-trouble max
+
+       
+

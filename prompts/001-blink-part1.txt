@@ -1,0 +1,31 @@
+/poteto-mode
+
+Goal
+
+Implement Stage 1 of the espforge compiler frontend: parsing .espf.txt 
+source files (starting with blink.espf.txt) into an untyped RawProject 
+representation with annotate-snippets source-span diagnostics.
+
+Explore the existing codebase, AGENTS.md first 
+so your AST types, error handling, and module layout fit naturally 
+with the rest of the project.
+
+Architectural Contract & Invariants
+
+You have full freedom over internal data structures, combinator decomposition, and module organization, provided the design satisfies these invariants:
+1. Strict Stage 1 / Stage 2 Separation: Stage 1 is purely syntactic. Do not validate GPIO pins, component schemas, or semantic uniqueness here.
+2. Lossless Source Fidelity: Preserve original attribute ordering and duplicate keys (e.g., <led pin="2" pin="4" /> must parse cleanly into RawProject with both attributes intact so Stage 2 can report the conflict).
+3. Accurate Span Tracking: Retain source byte spans across sections, tags, and attributes using winnow (LocatingSlice) so downstream passes and syntax errors can point to exact source ranges.
+4. Total / Panic-Free Parsing: Malformed syntax or non-ASCII UTF-8 input must produce clean annotate-snippets diagnostics (Level::ERROR + Snippet::source)—never .unwrap(), .expect(), or unchecked slice panics.
+5. Lightweight Dependencies: Stick to winnow and annotate-snippets 
+   to keep compile times fast on ARM64.
+
+Execution Environment
+
+• Respect AGENTS.md: execute all exploration, builds, and tests sequentially in the main thread without spawning parallel subagents (running on an 8GB Raspberry Pi 4).
+
+Done Criteria
+
+Prove your design works before finishing:
+• cargo clippy --all-targets and cargo test -- --test-threads=1 pass cleanly.
+• Tests demonstrate blink.espf.txt parsing into RawProject, duplicate attribute preservation, accurate span slicing against the raw input, and readable Renderer::plain() annotate-snippets error output on broken syntax.
