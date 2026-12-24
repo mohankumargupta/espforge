@@ -8,9 +8,8 @@ BLINK EXAMPLE
   <runtime type="blocking" />
 
 # peripherals
-  <gpio id="gpio2" pin="2" direction="output" />
 
 # devices
-  <led id="red_led" gpio="$gpio2" />
+  <led id="red_led" gpio="gpio6" active_low="false" />
 
 # services

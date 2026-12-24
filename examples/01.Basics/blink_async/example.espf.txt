@@ -1,0 +1,15 @@
+======================
+BLINK EMBASSY EXAMPLE
+======================
+
+# espforge
+  <project name="blink" />
+  <chip type="esp32c3" />
+  <runtime type="embassy" />
+
+# peripherals
+
+# devices
+  <led id="red_led" gpio="gpio6" active_low="false" />
+
+# services

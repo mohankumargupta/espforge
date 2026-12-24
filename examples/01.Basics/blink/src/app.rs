@@ -3,7 +3,8 @@
 use crate::Context;
 
 pub fn setup(ctx: &mut Context) {
-    ctx.logger.info("blink example");
+    let logger = ctx.logger;
+    logger.info("blink example");
 }
 
 pub fn forever(ctx: &mut Context) {

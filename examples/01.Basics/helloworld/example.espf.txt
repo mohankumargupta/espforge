@@ -1,0 +1,14 @@
+====================
+HELLO WORLD EXAMPLE
+====================
+
+# espforge
+  <project name="hello_world" />
+  <chip type="esp32c3" />
+  <runtime type="blocking" />
+
+# peripherals
+
+# devices
+
+# services
