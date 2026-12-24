@@ -1,3 +1,47 @@
 [workspace]
 members = ["crates/espforge-core"]
 resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "deny"
+missing_debug_implementations = "deny"
+unused_must_use = "deny"
+rust_2018_idioms = { level = "deny", priority = -1 }
+
+[workspace.lints.clippy]
+# Prevent silent bypasses of lints.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+
+# Panic-free compiler frontend.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+panic_in_result_fn = "deny"
+unwrap_in_result = "deny"
+
+# No swallowed errors or debug leftovers.
+let_underscore_must_use = "deny"
+unused_result_ok = "deny"
+map_err_ignore = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+
+# Lasting types and exhaustive compiler logic.
+wildcard_enum_match_arm = "deny"
+struct_excessive_bools = "deny"
+fn_params_excessive_bools = "deny"
+large_enum_variant = "deny"
+large_types_passed_by_value = "deny"
+redundant_clone = "deny"
+str_to_string = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"

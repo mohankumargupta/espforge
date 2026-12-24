@@ -13,7 +13,7 @@ setup-environment-dev: binstall
 check:
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
-    cargo test -- --test-threads=1
+    INSTA_UPDATE=no cargo test -- --test-threads=1
 
 snap:
     INSTA_UPDATE=no cargo test --test snapshots -- --test-threads=1

@@ -1,4 +1,7 @@
-use espforge_core::parse::{parse, render_plain};
+#![expect(clippy::expect_used, reason = "integration test harness")]
+
+use espforge_core::diagnostic::render_plain;
+use espforge_core::parse::parse;
 
 fn render_broken(source: &str) -> String {
     let diagnostics = parse(source).expect_err("source must fail");

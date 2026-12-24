@@ -1,0 +1,26 @@
+msrv = "1.100"
+max-struct-bools = 1
+max-fn-params-bools = 1
+
+# Exempt #[test] functions and #[cfg(test)] modules from panic/slicing lints.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+
+# Keep diagnostics and emitted Rust code deterministic.
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "HashMap iteration order is randomized; use BTreeMap or Vec to keep diagnostics and emitted Rust code deterministic." },
+    { path = "std::collections::HashSet", reason = "HashSet iteration order is randomized; use BTreeSet or Vec to keep diagnostics and emitted Rust code deterministic." },
+]
+
+# Keep espforge-core pure: no env, filesystem, or subprocess access.
+disallowed-methods = [
+    { path = "std::env::var", reason = "Do not read process env inside compiler stages; pass an explicit EnvSource/map into resolve for determinism and testability." },
+    { path = "std::env::var_os", reason = "Do not read process env inside compiler stages; pass an explicit EnvSource/map into resolve." },
+    { path = "std::env::vars", reason = "Do not read process env inside compiler stages; pass an explicit EnvSource/map into resolve." },
+    { path = "std::fs::read", reason = "Keep espforge-core pure; pass source text in and return emitted file structs out." },
+    { path = "std::fs::read_to_string", reason = "Keep espforge-core pure; pass source text in and return emitted file structs out." },
+    { path = "std::fs::write", reason = "Keep espforge-core pure; return emitted file structs and write them in the CLI layer." },
+    { path = "std::process::Command::new", reason = "Compiler frontend/codegen crates must not spawn subprocesses." },
+]

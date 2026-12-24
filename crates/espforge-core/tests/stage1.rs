@@ -1,9 +1,15 @@
+#![expect(
+    clippy::disallowed_methods,
+    clippy::expect_used,
+    clippy::string_slice,
+    reason = "integration test harness"
+)]
+
 use std::fs;
 use std::path::PathBuf;
 
-use espforge_core::parse::{
-    AttrOperator, RawProject, SectionKind, parse, render_plain, render_plain_with_path,
-};
+use espforge_core::diagnostic::{render_plain, render_plain_with_path};
+use espforge_core::parse::{AttrOperator, RawProject, SectionKind, parse};
 
 fn example(name: &str) -> String {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -164,7 +170,7 @@ fn reports_broken_syntax_with_plain_diagnostics() {
     let source = "# espforge\n\n# peripherals\n\n# devices\n  <led pin=\"2\" >\n# services\n";
     let diagnostics = parse(source).expect_err("broken tag must fail");
     assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].code, "E0101");
+    assert_eq!(diagnostics[0].code.as_str(), "E0101");
     assert_eq!(
         &source[diagnostics[0].span.clone()].to_owned(),
         "  <led pin=\"2\" >"
@@ -186,7 +192,7 @@ fn reports_broken_syntax_with_plain_diagnostics() {
 fn reports_non_ascii_syntax_error_without_panic() {
     let source = valid_document("  <led namé=\"x\" />\n");
     let diagnostics = parse(&source).expect_err("invalid identifier must fail");
-    assert_eq!(diagnostics[0].code, "E0101");
+    assert_eq!(diagnostics[0].code.as_str(), "E0101");
 
     let rendered = render_plain(&source, &diagnostics);
     assert!(rendered.contains("error[E0101]"), "{rendered}");
@@ -197,18 +203,18 @@ fn reports_non_ascii_syntax_error_without_panic() {
 fn reports_section_structure_diagnostics() {
     let duplicates = "# espforge\n# espforge\n# peripherals\n# devices\n# services\n";
     let diagnostics = parse(duplicates).expect_err("duplicate section must fail");
-    assert_eq!(diagnostics[0].code, "E0103");
+    assert_eq!(diagnostics[0].code.as_str(), "E0103");
     assert_eq!(&duplicates[diagnostics[0].span.clone()], "# espforge");
 
     let unknown = "# espforge\n# peripherals\n# devices\n# services\n# components\n";
     let diagnostics = parse(unknown).expect_err("unknown section must fail");
-    assert_eq!(diagnostics[0].code, "E0105");
+    assert_eq!(diagnostics[0].code.as_str(), "E0105");
     assert_eq!(&unknown[diagnostics[0].span.clone()], "# components");
 
     let missing = "# espforge\n# peripherals\n# devices\n";
     let diagnostics = parse(missing).expect_err("missing section must fail");
     assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].code, "E0104");
+    assert_eq!(diagnostics[0].code.as_str(), "E0104");
     assert!(diagnostics[0].message.contains("# services"));
 
     let rendered = render_plain(missing, &diagnostics);
@@ -219,7 +225,7 @@ fn reports_section_structure_diagnostics() {
 fn reports_line_before_first_section() {
     let source = "  <led />\n# espforge\n# peripherals\n# devices\n# services\n";
     let diagnostics = parse(source).expect_err("element before section must fail");
-    assert_eq!(diagnostics[0].code, "E0102");
+    assert_eq!(diagnostics[0].code.as_str(), "E0102");
     assert_eq!(&source[diagnostics[0].span.clone()], "  <led />");
 
     let rendered = render_plain(source, &diagnostics);

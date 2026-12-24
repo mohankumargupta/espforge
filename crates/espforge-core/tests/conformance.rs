@@ -1,3 +1,5 @@
+#![expect(clippy::str_to_string, clippy::string_slice, reason = "test fixtures")]
+
 use espforge_core::parse::parse;
 
 fn valid_with(body: &str) -> String {
@@ -53,7 +55,7 @@ fn rejects_with_expected_diagnostic_code() {
 
     for (source, want) in cases {
         let diagnostics = parse(source).expect_err("must reject");
-        assert_eq!(diagnostics[0].code, *want, "source: {source:?}");
+        assert_eq!(diagnostics[0].code.as_str(), *want, "source: {source:?}");
     }
 }
 
@@ -70,7 +72,7 @@ fn rejects_malformed_lines_with_e0101() {
 
     for source in cases {
         let diagnostics = parse(&source).expect_err("must reject");
-        assert_eq!(diagnostics[0].code, "E0101", "source: {source:?}");
+        assert_eq!(diagnostics[0].code.as_str(), "E0101", "source: {source:?}");
     }
 }
 
@@ -78,12 +80,12 @@ fn rejects_malformed_lines_with_e0101() {
 fn unclosed_comment_block_points_at_opening_line() {
     let source = "====\nbody\n# espforge\n# peripherals\n# devices\n# services\n";
     let diagnostics = parse(source).expect_err("must reject");
-    assert_eq!(diagnostics[0].code, "E0106");
+    assert_eq!(diagnostics[0].code.as_str(), "E0106");
     assert_eq!(&source[diagnostics[0].span.clone()], "====");
 
     let indented = "===\nnote\n  ===\n# espforge\n# peripherals\n# devices\n# services\n";
     let diagnostics = parse(indented).expect_err("must reject");
-    assert_eq!(diagnostics[0].code, "E0106");
+    assert_eq!(diagnostics[0].code.as_str(), "E0106");
     assert_eq!(&indented[diagnostics[0].span.clone()], "===");
 }
 
@@ -91,7 +93,7 @@ fn unclosed_comment_block_points_at_opening_line() {
 fn multiline_tag_error_points_at_failing_line() {
     let source = valid_with("  <gpio\n    name=\"led\"\n    pin = 2\n  />\n");
     let diagnostics = parse(&source).expect_err("must reject");
-    assert_eq!(diagnostics[0].code, "E0101");
+    assert_eq!(diagnostics[0].code.as_str(), "E0101");
     assert_eq!(&source[diagnostics[0].span.clone()], "    pin = 2");
 }
 
@@ -99,6 +101,6 @@ fn multiline_tag_error_points_at_failing_line() {
 fn missing_close_points_at_tag_start() {
     let source = valid_with("  <led pin=\"2\"\n");
     let diagnostics = parse(&source).expect_err("must reject");
-    assert_eq!(diagnostics[0].code, "E0101");
+    assert_eq!(diagnostics[0].code.as_str(), "E0101");
     assert_eq!(&source[diagnostics[0].span.clone()], "  <led pin=\"2\"");
 }

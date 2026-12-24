@@ -1,11 +1,35 @@
 use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
 
-use super::ast::Span;
+use crate::parse::Span;
+use crate::source::clamp_span;
+
+/// Stable diagnostic codes from `docs/001-espf-format.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticCode {
+    E0101,
+    E0102,
+    E0103,
+    E0104,
+    E0105,
+    E0106,
+}
+
+impl DiagnosticCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DiagnosticCode::E0101 => "E0101",
+            DiagnosticCode::E0102 => "E0102",
+            DiagnosticCode::E0103 => "E0103",
+            DiagnosticCode::E0104 => "E0104",
+            DiagnosticCode::E0105 => "E0105",
+            DiagnosticCode::E0106 => "E0106",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
-    /// Stable diagnostic code, for example `E0101`.
-    pub code: &'static str,
+    pub code: DiagnosticCode,
     pub message: String,
     pub label: String,
     pub span: Span,
@@ -13,7 +37,7 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     pub(crate) fn new(
-        code: &'static str,
+        code: DiagnosticCode,
         message: impl Into<String>,
         label: impl Into<String>,
         span: Span,
@@ -53,28 +77,10 @@ pub fn render_plain_with_path(
             );
             Level::ERROR
                 .primary_title(diagnostic.message.as_str())
-                .id(diagnostic.code)
+                .id(diagnostic.code.as_str())
                 .element(snippet)
         })
         .collect();
 
     Renderer::plain().render(&groups)
-}
-
-fn clamp_span(source: &str, span: &Span) -> Span {
-    let len = source.len();
-    let start = clamp_boundary(source, span.start.min(len));
-    let end = clamp_boundary(source, span.end.min(len));
-    if end < start {
-        start..start
-    } else {
-        start..end
-    }
-}
-
-fn clamp_boundary(source: &str, mut index: usize) -> usize {
-    while index > 0 && !source.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
 }

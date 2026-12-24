@@ -1,4 +1,7 @@
-use espforge_core::parse::{Diagnostic, RawProject, parse, render_plain};
+#![expect(clippy::string_slice, reason = "integration test harness")]
+
+use espforge_core::diagnostic::{Diagnostic, render_plain};
+use espforge_core::parse::{RawProject, parse};
 use proptest::prelude::*;
 
 fn assert_diagnostics(source: &str, diagnostics: &[Diagnostic]) {

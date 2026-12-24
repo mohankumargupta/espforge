@@ -6,7 +6,8 @@ use winnow::token::{literal, one_of, take_while};
 use super::ast::{
     AttrOperator, RawAttribute, RawElement, RawProject, RawSection, SectionKind, Span,
 };
-use super::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, DiagnosticCode};
+use crate::source::{line_span_at, slice};
 
 type Input<'i> = LocatingSlice<&'i str>;
 
@@ -56,7 +57,7 @@ pub fn parse(source: &str) -> Result<RawProject, Vec<Diagnostic>> {
         if builders.is_empty() {
             let span = line_span_at(source, line_start);
             return Err(vec![Diagnostic::new(
-                "E0102",
+                DiagnosticCode::E0102,
                 "expected a section header",
                 "expected `# espforge`, `# peripherals`, `# devices`, or `# services`",
                 span,
@@ -76,13 +77,13 @@ pub fn parse(source: &str) -> Result<RawProject, Vec<Diagnostic>> {
                 if span.is_empty() {
                     span = start_line;
                 } else if span.start > start_line.start {
-                    let trimmed = source[span.clone()].trim_start();
+                    let trimmed = slice(source, &span).trim_start();
                     if trimmed.starts_with('#') || trimmed.starts_with('<') {
                         span = start_line;
                     }
                 }
                 return Err(vec![Diagnostic::new(
-                    "E0101",
+                    DiagnosticCode::E0101,
                     "invalid line inside section",
                     "expected a self-closing element or a section header",
                     span,
@@ -111,14 +112,33 @@ struct ParsedHeader {
     header_span: Span,
 }
 
+#[derive(Default)]
+struct FoundSections {
+    espforge: Option<RawSection>,
+    peripherals: Option<RawSection>,
+    devices: Option<RawSection>,
+    services: Option<RawSection>,
+}
+
+impl FoundSections {
+    fn slot(&mut self, kind: SectionKind) -> &mut Option<RawSection> {
+        match kind {
+            SectionKind::Espforge => &mut self.espforge,
+            SectionKind::Peripherals => &mut self.peripherals,
+            SectionKind::Devices => &mut self.devices,
+            SectionKind::Services => &mut self.services,
+        }
+    }
+}
+
 fn finish(builders: Vec<SectionBuilder>) -> Result<RawProject, Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
-    let mut found: [Option<RawSection>; 4] = [None, None, None, None];
+    let mut found = FoundSections::default();
 
     for builder in builders {
         let Some(kind) = SectionKind::from_name(&builder.name) else {
             diagnostics.push(Diagnostic::new(
-                "E0105",
+                DiagnosticCode::E0105,
                 format!("unknown section `# {}`", builder.name),
                 "expected espforge, peripherals, devices, or services",
                 builder.header_span,
@@ -132,10 +152,10 @@ fn finish(builders: Vec<SectionBuilder>) -> Result<RawProject, Vec<Diagnostic>> 
             span: builder.span,
             elements: builder.elements,
         };
-        let slot = &mut found[kind_index(kind)];
+        let slot = found.slot(kind);
         if slot.is_some() {
             diagnostics.push(Diagnostic::new(
-                "E0103",
+                DiagnosticCode::E0103,
                 format!("duplicate section `# {}`", kind.as_str()),
                 "the first definition wins; remove this duplicate",
                 section.header_span,
@@ -146,9 +166,9 @@ fn finish(builders: Vec<SectionBuilder>) -> Result<RawProject, Vec<Diagnostic>> 
     }
 
     for kind in SectionKind::ALL {
-        if found[kind_index(kind)].is_none() {
+        if found.slot(kind).is_none() {
             diagnostics.push(Diagnostic::new(
-                "E0104",
+                DiagnosticCode::E0104,
                 format!("missing required section `# {}`", kind.as_str()),
                 "add this section; it may be empty",
                 0..0,
@@ -160,15 +180,15 @@ fn finish(builders: Vec<SectionBuilder>) -> Result<RawProject, Vec<Diagnostic>> 
         return Err(diagnostics);
     }
 
-    let [
-        Some(espforge),
-        Some(peripherals),
-        Some(devices),
-        Some(services),
-    ] = found
+    let FoundSections {
+        espforge: Some(espforge),
+        peripherals: Some(peripherals),
+        devices: Some(devices),
+        services: Some(services),
+    } = found
     else {
         return Err(vec![Diagnostic::new(
-            "E0104",
+            DiagnosticCode::E0104,
             "missing required section",
             "add all four required sections",
             0..0,
@@ -181,15 +201,6 @@ fn finish(builders: Vec<SectionBuilder>) -> Result<RawProject, Vec<Diagnostic>> 
         devices,
         services,
     })
-}
-
-fn kind_index(kind: SectionKind) -> usize {
-    match kind {
-        SectionKind::Espforge => 0,
-        SectionKind::Peripherals => 1,
-        SectionKind::Devices => 2,
-        SectionKind::Services => 3,
-    }
 }
 
 fn skip_trivia(input: &mut Input<'_>, source: &str) -> Result<(), Vec<Diagnostic>> {
@@ -206,7 +217,7 @@ fn skip_trivia(input: &mut Input<'_>, source: &str) -> Result<(), Vec<Diagnostic
             Ok(CommentEnd::Unclosed) => {
                 let span = line_span_at(source, block_start);
                 return Err(vec![Diagnostic::new(
-                    "E0106",
+                    DiagnosticCode::E0106,
                     "unclosed comment block",
                     "add a closing line of `=` characters in column 1",
                     span,
@@ -423,30 +434,8 @@ fn element_line<'i>(input: &mut Input<'i>) -> winnow::ModalResult<RawElement> {
     element.span = span;
 
     hspace(input)?;
-    let _ = opt(inline_comment).parse_next(input)?;
+    let _inline_comment = opt(inline_comment).parse_next(input)?;
     line_end(input)?;
 
     Ok(element)
-}
-
-fn line_span_at(source: &str, offset: usize) -> Span {
-    let mut position = offset.min(source.len());
-    while position > 0 && !source.is_char_boundary(position) {
-        position -= 1;
-    }
-
-    let bytes = source.as_bytes();
-    let mut start = position;
-    while start > 0 && !is_newline_byte(bytes[start - 1]) {
-        start -= 1;
-    }
-    let mut end = position;
-    while end < bytes.len() && !is_newline_byte(bytes[end]) {
-        end += 1;
-    }
-    start..end
-}
-
-fn is_newline_byte(byte: u8) -> bool {
-    byte == b'\n' || byte == b'\r'
 }
