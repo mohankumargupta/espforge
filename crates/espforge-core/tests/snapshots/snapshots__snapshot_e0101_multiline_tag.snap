@@ -4,5 +4,5 @@ expression: render_broken(source)
 ---
 error[E0101]: invalid line inside section
   |
-6 |     pin = 2
-  | ^^^^^^^^^^^ expected a self-closing element or a section header
+6 |     gpio = gpio2
+  | ^^^^^^^^^^^^^^^^ expected a self-closing element or a section header

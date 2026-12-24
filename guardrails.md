@@ -115,8 +115,8 @@ Right now, `parse::Diagnostic` lives inside `crates/espforge-core/src/parse/diag
 
 1. **Unidirectional "Parse, Don't Validate" Pipeline**:
    - `parse` (`RawProject`): syntax only, raw strings, lossless spans.
-   - `resolve` (`ResolvedProject`): consumes `RawProject` + an explicit `EnvSource` (for single-pass `env:NAME` substitution), validates against the tag catalogue, resolves `$id` references to typed handles/indices, parses pin numbers/frequencies/I2C addresses/enums into domain newtypes (`Pin`, `FrequencyHz`, `I2cAddress`, `Chip`, `Runtime`), and enforces value-shape rules (`=` vs `+=`, no scalar+object collisions).
-   - `emit`: takes `&ResolvedProject` **only** (never `RawProject` or raw attribute strings) and returns `Vec<EmittedFile>` **infallibly**. If `emit` ever needs to parse `"400kHz"` or `"$gpio2"`, Stage 2 has a gap.
+   - `resolve` (`ResolvedProject`): consumes `RawProject` + an explicit `EnvSource` (for single-pass `env:NAME` substitution), validates against the tag catalogue, resolves `$id` references to typed handles/indices, parses GPIO names/frequencies/I2C addresses/enums into domain newtypes (`Gpio`, `FrequencyHz`, `I2cAddress`, `Chip`, `Runtime`), and enforces value-shape rules (`=` vs `+=`, no scalar+object collisions).
+   - `emit`: takes `&ResolvedProject` **only** (never `RawProject` or raw attribute strings) and returns `Vec<EmittedFile>` **infallibly**. If `emit` ever needs to parse `"400kHz"` or `"gpio2"`, Stage 2 has a gap.
 2. **Promote `Diagnostic` + Introduce a `DiagnosticCode` Enum**:
    - Move `diagnostic.rs` from `parse::diagnostic` to `crate::diagnostic` now, and replace `pub code: &'static str` with a `DiagnosticCode` enum (`E0101`..`E0106`, `E0201`, `E0311`..`E0316`, etc.) so codes cannot be typoed, duplicated, or fall out of sync with `docs/001-espf-format.md`.
 3. **Single Source of Truth for the Tag Catalogue**:

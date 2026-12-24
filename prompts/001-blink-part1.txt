@@ -14,8 +14,8 @@ with the rest of the project.
 Architectural Contract & Invariants
 
 You have full freedom over internal data structures, combinator decomposition, and module organization, provided the design satisfies these invariants:
-1. Strict Stage 1 / Stage 2 Separation: Stage 1 is purely syntactic. Do not validate GPIO pins, component schemas, or semantic uniqueness here.
-2. Lossless Source Fidelity: Preserve original attribute ordering and duplicate keys (e.g., <led pin="2" pin="4" /> must parse cleanly into RawProject with both attributes intact so Stage 2 can report the conflict).
+1. Strict Stage 1 / Stage 2 Separation: Stage 1 is purely syntactic. Do not validate GPIO assignments, component schemas, or semantic uniqueness here.
+2. Lossless Source Fidelity: Preserve original attribute ordering and duplicate keys (e.g., <led gpio="gpio2" gpio="gpio4" /> must parse cleanly into RawProject with both attributes intact so Stage 2 can report the conflict).
 3. Accurate Span Tracking: Retain source byte spans across sections, tags, and attributes using winnow (LocatingSlice) so downstream passes and syntax errors can point to exact source ranges.
 4. Total / Panic-Free Parsing: Malformed syntax or non-ASCII UTF-8 input must produce clean annotate-snippets diagnostics (Level::ERROR + Snippet::source)—never .unwrap(), .expect(), or unchecked slice panics.
 5. Lightweight Dependencies: Stick to winnow and annotate-snippets 

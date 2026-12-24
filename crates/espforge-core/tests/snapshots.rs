@@ -10,13 +10,13 @@ fn render_broken(source: &str) -> String {
 
 #[test]
 fn snapshot_e0101_single_line() {
-    let source = "# espforge\n# peripherals\n# devices\n  <led pin=\"2\" >\n# services\n";
+    let source = "# espforge\n# peripherals\n# devices\n  <led gpio=\"gpio6\" >\n# services\n";
     insta::assert_snapshot!(render_broken(source));
 }
 
 #[test]
 fn snapshot_e0101_multiline_tag() {
-    let source = "# espforge\n# peripherals\n# devices\n  <gpio\n    name=\"led\"\n    pin = 2\n  />\n# services\n";
+    let source = "# espforge\n# peripherals\n# devices\n  <gpio\n    name=\"led\"\n    gpio = gpio2\n  />\n# services\n";
     insta::assert_snapshot!(render_broken(source));
 }
 

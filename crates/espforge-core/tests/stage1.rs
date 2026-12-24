@@ -52,10 +52,7 @@ fn parses_blink_example() {
     assert_eq!(project.espforge.elements[0].attributes[0].key, "name");
     assert_eq!(project.espforge.elements[0].attributes[0].value, "blink");
 
-    let gpio = &project.peripherals.elements[0];
-    assert_eq!(gpio.name, "gpio");
-    assert_eq!(gpio.attributes[0].value, "gpio2");
-    assert_eq!(gpio.attributes[1].value, "2");
+    assert_eq!(project.peripherals.elements.len(), 0);
 
     let led = &project.devices.elements[0];
     assert_eq!(led.name, "led");
@@ -64,25 +61,26 @@ fn parses_blink_example() {
         .iter()
         .map(|attribute| attribute.key.as_str())
         .collect();
-    assert_eq!(keys, ["id", "gpio"]);
-    assert_eq!(led.attributes[1].value, "$gpio2");
+    assert_eq!(keys, ["id", "gpio", "active_low"]);
+    assert_eq!(led.attributes[1].value, "gpio6");
 }
 
 #[test]
 fn preserves_attribute_order_and_duplicate_keys() {
-    let source = valid_document("  <led pin=\"2\" pin=\"4\" active_low=\"true\" />\n");
+    let source =
+        valid_document("  <led gpio=\"gpio2\" gpio=\"gpio4\" active_low=\"true\" />\n");
     let project = parse(&source).expect("duplicate keys are syntactically valid");
 
     let attributes = &project.devices.elements[0].attributes;
     assert_eq!(attributes.len(), 3);
-    assert_eq!(attributes[0].key, "pin");
-    assert_eq!(attributes[0].value, "2");
-    assert_eq!(attributes[1].key, "pin");
-    assert_eq!(attributes[1].value, "4");
+    assert_eq!(attributes[0].key, "gpio");
+    assert_eq!(attributes[0].value, "gpio2");
+    assert_eq!(attributes[1].key, "gpio");
+    assert_eq!(attributes[1].value, "gpio4");
     assert_eq!(attributes[2].key, "active_low");
     assert_eq!(attributes[2].value, "true");
-    assert_eq!(&source[attributes[0].span.clone()], "pin=\"2\"");
-    assert_eq!(&source[attributes[1].span.clone()], "pin=\"4\"");
+    assert_eq!(&source[attributes[0].span.clone()], "gpio=\"gpio2\"");
+    assert_eq!(&source[attributes[1].span.clone()], "gpio=\"gpio4\"");
 }
 
 #[test]
@@ -106,32 +104,32 @@ fn spans_slice_the_original_source() {
     let source = example("01.Basics/blink/example.espf.txt");
     let project = parse(&source).expect("document must parse");
 
-    let section = &project.peripherals;
-    assert_eq!(&source[section.header_span.clone()], "# peripherals");
+    let section = &project.devices;
+    assert_eq!(&source[section.header_span.clone()], "# devices");
     let section_text = &source[section.span.clone()];
-    assert!(section_text.starts_with("# peripherals"));
-    assert!(section_text.contains("<gpio id=\"gpio2\" pin=\"2\" direction=\"output\" />"));
+    assert!(section_text.starts_with("# devices"));
+    assert!(section_text.contains("<led id=\"red_led\" gpio=\"gpio6\" active_low=\"false\" />"));
 
     let element = &section.elements[0];
     assert_eq!(
         &source[element.span.clone()],
-        "<gpio id=\"gpio2\" pin=\"2\" direction=\"output\" />"
+        "<led id=\"red_led\" gpio=\"gpio6\" active_low=\"false\" />"
     );
-    assert_eq!(&source[element.name_span.clone()], "gpio");
+    assert_eq!(&source[element.name_span.clone()], "led");
 
-    let pin = &element.attributes[1];
-    assert_eq!(&source[pin.span.clone()], "pin=\"2\"");
-    assert_eq!(&source[pin.key_span.clone()], "pin");
-    assert_eq!(&source[pin.value_span.clone()], "2");
+    let gpio = &element.attributes[1];
+    assert_eq!(&source[gpio.span.clone()], "gpio=\"gpio6\"");
+    assert_eq!(&source[gpio.key_span.clone()], "gpio");
+    assert_eq!(&source[gpio.value_span.clone()], "gpio6");
 
     for span in [
         section.header_span.clone(),
         section.span.clone(),
         element.span.clone(),
         element.name_span.clone(),
-        pin.span.clone(),
-        pin.key_span.clone(),
-        pin.value_span.clone(),
+        gpio.span.clone(),
+        gpio.key_span.clone(),
+        gpio.value_span.clone(),
     ] {
         assert!(span.start <= span.end);
         assert!(span.end <= source.len());
@@ -167,13 +165,13 @@ fn accepts_non_ascii_inside_values() {
 
 #[test]
 fn reports_broken_syntax_with_plain_diagnostics() {
-    let source = "# espforge\n\n# peripherals\n\n# devices\n  <led pin=\"2\" >\n# services\n";
+    let source = "# espforge\n\n# peripherals\n\n# devices\n  <led gpio=\"gpio6\" >\n# services\n";
     let diagnostics = parse(source).expect_err("broken tag must fail");
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].code.as_str(), "E0101");
     assert_eq!(
         &source[diagnostics[0].span.clone()].to_owned(),
-        "  <led pin=\"2\" >"
+        "  <led gpio=\"gpio6\" >"
     );
 
     let rendered = render_plain(source, &diagnostics);
@@ -182,7 +180,7 @@ fn reports_broken_syntax_with_plain_diagnostics() {
         rendered.contains("invalid line inside section"),
         "{rendered}"
     );
-    assert!(rendered.contains("<led pin="), "{rendered}");
+    assert!(rendered.contains("<led gpio="), "{rendered}");
 
     let with_path = render_plain_with_path(source, &diagnostics, Some("broken.espf.txt"));
     assert!(with_path.contains("broken.espf.txt"), "{with_path}");

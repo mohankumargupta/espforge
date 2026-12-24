@@ -24,13 +24,13 @@ ILI9341 TFT EXAMPLE
   <runtime type="blocking" />
 
 # peripherals
-  <spi id="spi2" sclk="8" mosi="7" mode="0" frequency="40000kHz" />
-  <gpio id="gpio4" pin="4" direction="output" />
-  <gpio id="gpio5" pin="5" direction="output" />
-  <gpio id="gpio6" pin="6" direction="output" />
+  <spi id="spi2" sclk="gpio8" mosi="gpio7" mode="0" frequency="40000kHz" />
+  <gpio id="gpio4" direction="output" />
+  <gpio id="gpio5" direction="output" />
+  <gpio id="gpio6" direction="output" />
 
 # devices
-  <ili9341 id="tft" bus="$spi2" cs="9" dc="$gpio4" reset="$gpio5" backlight="$gpio6" rotation="90" /> // optional trailing comment
+  <ili9341 id="tft" bus="$spi2" cs="gpio9" dc="gpio4" reset="gpio5" backlight="gpio6" rotation="90" /> // optional trailing comment
 
 # services
 ```
@@ -73,7 +73,7 @@ An element is a self-closing tag and must be the only thing on its line
 (indentation is ignored):
 
 ```xml
-  <gpio id="gpio4" pin="4" direction="output" />
+  <gpio id="gpio4" direction="output" />
 ```
 
 * Leading whitespace is fine; blanks lines between elements are fine.
@@ -98,7 +98,7 @@ identifiers joined by dots; `=` or `+=` must follow the key immediately, and the
 value must be double-quoted:
 
 ```xml
-<uart id="uart1" tx="20" rx="21" baud_rate="9600" />
+<uart id="uart1" tx="gpio20" rx="gpio21" baud_rate="9600" />
 <ntp id="ntp" timezone="Melbourne/Australia"
      servers+="0.pool.ntp.org"
      servers+="1.pool.ntp.org" />
@@ -115,14 +115,14 @@ Values are raw text between the quotes:
 * `//` inside a value is not a comment; comments are recognised only after
   `/>`.
 * Every attribute is a string. The schema then reads it as a number
-  (`pin="4"`), a boolean (exactly `"true"` or `"false"`), a frequency
-  (`frequency="400kHz"`), an enum choice, a pin, or a `$` reference.
+  (`gpio="gpio6"`), a boolean (exactly `"true"` or `"false"`), a frequency
+  (`frequency="400kHz"`), an enum choice, a GPIO name, or a `$` reference.
 
 ### Value shapes
 
 | Written as | Becomes | Example |
 |---|---|---|
-| `key="v"` | string | `pin="18"` |
+| `key="v"` | string | `gpio="gpio18"` |
 | `key+="v"` | array of strings | `servers+="0.pool.ntp.org"` |
 | `a.b="v"` | nested object `{ a: { b: "v" } }` | `network1.ssid="boo"` |
 
@@ -131,7 +131,7 @@ The dotted form nests to any depth (`a.b.c="v"`). Rules:
 * An array must use `+=` on **every** entry, including the first. Starting with
   `servers="x"` and continuing with `servers+="y"` is an error: at one path,
   `=` and `+=` cannot be mixed.
-* A scalar key may be set only once. Repeating `pin="4"` twice is an error;
+* A scalar key may be set only once. Repeating `gpio="gpio4"` twice is an error;
   repeating an array entry is legal.
 * A name cannot be both a scalar and an object: `a="1"` together with
   `a.b="2"` is an error.
@@ -175,11 +175,11 @@ own is **not** a comment.
 ## References
 
 An element can be referenced by its `id` from anywhere in the document, using
-`$id`:
+`$id`. References are for buses, devices, and services — not for GPIOs.
 
 ```xml
 # peripherals
-  <i2c id="i2c0" sda="6" scl="7" />
+  <i2c id="i2c0" sda="gpio6" scl="gpio7" />
 
 # devices
   <scd4x id="air" bus="$i2c0" address="0x62" />
@@ -188,10 +188,12 @@ An element can be referenced by its `id` from anywhere in the document, using
 * `id` is an ordinary attribute; the schema marks it required on elements that
   other elements refer to. Give each element a distinct id.
 * The reference is checked against the target element: it must exist, and some
-  attributes also check its kind or direction (a `<led gpio="$gpio18">` needs a
-  `<gpio>`; a bus attribute needs a bus of the declared type).
-* Some attributes accept either a raw pin number or a reference — for example
-  `cs="9"` or `cs="$gpio9"`, and `pin="18"` vs `gpio="$gpio18"` on an `<led>`.
+  attributes also check its kind or direction (a bus attribute needs a bus of
+  the declared type).
+* GPIOs are named directly as `gpioN` (for example `gpio6`), never as a bare
+  number and never as a `$` reference. Use `gpio="gpio18"` on an `<led>` and
+  `cs="gpio9"` on a device. A `<gpio id="gpioN" ... />` element in
+  `# peripherals` can declare the GPIO's direction and other options.
 
 ## Substitutions: `env:NAME`
 

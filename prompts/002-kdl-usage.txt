@@ -1,0 +1,110 @@
+before implementing Stage 2 (resolve) of the espforge compiler frontend 
+in crates/espforge-core, 
+ResolvedProject will need its facts about chips 
+and tags from kdl files. 
+
+we will start with chips.kdl and
+core.schema.kdl. 
+
+what is scope of core.schema.kdl? 
+core.schema.kdl should contain only the closed set of ESP32 
+silicon primitives, project/build configuration, 
+and core runtime services. 
+If a tag models an external chip 
+you wire onto GPIOs (ssd1306, bme280, ads1115), 
+it does not belong in core.schema.kdl.
+
+Also, core.schema.kdl contains 
+zero Rust code templates—only hardware contracts, 
+attributes, constraints, defaults, and examples.
+
+also remember to always refer to GPIOs by name, for example gpio2.
+
+possible core.schema.kdl design
+
+// ============================================================================
+// 1. SECTIONS (fixed 4-section grammar)
+// ============================================================================
+section "espforge"    { summary "Project settings: chip, runtime, console, logging, OTA, options" }
+section "peripherals" { summary "On-chip ESP32 silicon blocks and raw <reserve> escape hatch" }
+section "devices"     { summary "Hardware drivers attached to GPIOs or buses" }
+section "services"    { summary "Software services running over hardware or network stacks" }
+
+// ============================================================================
+// 2. # espforge (7 tags — project-wide configuration)
+// ============================================================================
+element "project" section="espforge" singleton=#true required=#true {
+    attr "name"        kind="ident" required=#true
+    attr "description" kind="str"
+    example "minimal" #"<project name="blink" />"#
+}
+
+element "chip" section="espforge" singleton=#true required=#true {
+    attr "type" kind="chip" required=#true // validated against chips.kdl
+    example "esp32c3" #"<chip type="esp32c3" />"#
+}
+
+element "runtime" section="espforge" singleton=#true required=#true {
+    attr "type" kind="choice" required=#true { choices "blocking" "embassy" }
+    example "blocking" #"<runtime type="blocking" />"#
+}
+
+element "console" section="espforge" singleton=#true {
+    attr "type" kind="choice" default="uart" { choices "uart" "jtag-serial" }
+    example "usb" #"<console type="jtag-serial" />"#
+}
+
+// ============================================================================
+// 3. # peripherals (10 tags — physical ESP32 silicon blocks + escape hatch)
+// ============================================================================
+
+element "i2c" section="peripherals" {
+    provides "i2c"
+    attr "id"        kind="ident"  required=#true
+    attr "sda"       kind="gpio"   required=#true
+    attr "scl"       kind="gpio"   required=#true
+    attr "frequency" kind="freq"   default="100kHz"
+    // Note: reconcile whether optional `bus="i2c0"` is allowed (see examples/06.Displays/ssd1306)
+    example "fast" #"<i2c id="i2c0" sda="gpio6" scl="gpio7" frequency="400kHz" />"#
+}
+
+element "spi" section="peripherals" {
+    provides "spi"
+    attr "id"        kind="ident" required=#true
+    attr "sclk"      kind="gpio"  required=#true
+    attr "mosi"      kind="gpio"  required=#true
+    attr "miso"      kind="gpio"
+    attr "cs"        kind="gpio"
+    attr "mode"      kind="u32"   default="0" range="0..=3"
+    attr "frequency" kind="freq"  default="1MHz"
+    example "display" #"<spi id="spi2" sclk="gpio8" mosi="gpio7" mode="0" frequency="40MHz" />"#
+}
+
+element "uart" section="peripherals" {
+    provides "uart"
+    attr "id"        kind="ident" required=#true
+    attr "uart"      kind="str"
+    attr "tx"        kind="gpio"  required=#true
+    attr "rx"        kind="gpio"  required=#true
+    attr "baud_rate" kind="u32"   default="115200"
+    attr "parity"    kind="choice" default="none" { choices "none" "even" "odd" }
+    attr "stop_bits" kind="choice" default="1"    { choices "1" "2" }
+    example "uart1" #"<uart id="uart1" tx="gpio20" rx="gpio21" baud_rate="9600" />"#
+}
+
+// ============================================================================
+// 4. # devices core primitives (2 tags — universal GPIO hello-world)
+// ============================================================================
+element "led" section="devices" {
+    attr "id"         kind="ident" required=#true
+    attr "gpio"       kind="gpio" required=#true
+    attr "active_low" kind="bool" default="false"
+    example "blink" #"<led id="red_led" gpio="gpio2" />"#
+}
+
+element "button" section="devices" {
+    attr "id"      kind="ident" required=#true
+    attr "gpio"    kind="gpio" required=#true
+    attr "pull_up" kind="bool" default="false"
+    example "btn" #"<button id="btn" gpio="gpio9" pull_up="true" />"#
+}
