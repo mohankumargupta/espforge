@@ -1,6 +1,6 @@
 use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
 
-use crate::Span;
+use super::ast::Span;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {

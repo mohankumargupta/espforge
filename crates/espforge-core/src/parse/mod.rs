@@ -1,6 +1,6 @@
 //! Stage 1 of the espforge compiler frontend.
 //!
-//! This crate parses `.espf.txt` source text into an untyped [`RawProject`].
+//! This module parses `.espf.txt` source text into an untyped [`RawProject`].
 //! It is purely syntactic: attribute order, duplicate keys, and raw string
 //! values are preserved for later stages.
 

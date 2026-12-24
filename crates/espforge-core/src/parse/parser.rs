@@ -3,8 +3,8 @@ use winnow::combinator::{alt, eof, opt};
 use winnow::stream::{LocatingSlice, Stream};
 use winnow::token::{literal, one_of, take_while};
 
-use crate::ast::{AttrOperator, RawAttribute, RawElement, RawProject, RawSection, SectionKind, Span};
-use crate::diagnostic::Diagnostic;
+use super::ast::{AttrOperator, RawAttribute, RawElement, RawProject, RawSection, SectionKind, Span};
+use super::diagnostic::Diagnostic;
 
 type Input<'i> = LocatingSlice<&'i str>;
 

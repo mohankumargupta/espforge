@@ -1,12 +1,12 @@
 use std::fs;
 use std::path::PathBuf;
 
-use espforge_parse::{
+use espforge_core::parse::{
     AttrOperator, RawProject, SectionKind, parse, render_plain, render_plain_with_path,
 };
 
 fn example(name: &str) -> String {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     fs::read_to_string(root.join("examples").join(name)).expect("example file must exist")
 }
 
