@@ -7,3 +7,7 @@ rust-version = "1.100"
 [dependencies]
 annotate-snippets = "0.12.18"
 winnow = "1.0.5"
+
+[dev-dependencies]
+insta = "1"
+proptest = "1"

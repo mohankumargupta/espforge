@@ -10,6 +10,14 @@ setup-environment-dev: binstall
     cargo 
     cargo binstall esp-generate
 
+check:
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+    cargo test -- --test-threads=1
+
+snap:
+    INSTA_UPDATE=no cargo test --test snapshots -- --test-threads=1
+
 # make sure these are the last recipes
 espgenerate:
     esp-generate version

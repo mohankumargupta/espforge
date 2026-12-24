@@ -1,0 +1,8 @@
+---
+source: crates/espforge-core/tests/snapshots.rs
+expression: render_broken(source)
+---
+error[E0105]: unknown section `# components`
+  |
+5 | # components
+  | ^^^^^^^^^^^^ expected espforge, peripherals, devices, or services

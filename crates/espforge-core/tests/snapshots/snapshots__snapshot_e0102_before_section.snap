@@ -1,0 +1,8 @@
+---
+source: crates/espforge-core/tests/snapshots.rs
+expression: render_broken(source)
+---
+error[E0102]: expected a section header
+  |
+1 |   <led />
+  | ^^^^^^^^^ expected `# espforge`, `# peripherals`, `# devices`, or `# services`

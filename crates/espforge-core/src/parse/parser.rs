@@ -3,7 +3,9 @@ use winnow::combinator::{alt, eof, opt};
 use winnow::stream::{LocatingSlice, Stream};
 use winnow::token::{literal, one_of, take_while};
 
-use super::ast::{AttrOperator, RawAttribute, RawElement, RawProject, RawSection, SectionKind, Span};
+use super::ast::{
+    AttrOperator, RawAttribute, RawElement, RawProject, RawSection, SectionKind, Span,
+};
 use super::diagnostic::Diagnostic;
 
 type Input<'i> = LocatingSlice<&'i str>;
@@ -17,7 +19,7 @@ pub fn parse(source: &str) -> Result<RawProject, Vec<Diagnostic>> {
     let mut builders: Vec<SectionBuilder> = Vec::new();
 
     loop {
-        skip_trivia(&mut input);
+        skip_trivia(&mut input, source)?;
 
         if input.eof_offset() == 0 {
             break;
@@ -68,7 +70,17 @@ pub fn parse(source: &str) -> Result<RawProject, Vec<Diagnostic>> {
                 }
             }
             Err(_) => {
-                let span = line_span_at(source, line_start);
+                let failure = source.len() - input.eof_offset();
+                let start_line = line_span_at(source, line_start);
+                let mut span = line_span_at(source, failure);
+                if span.is_empty() {
+                    span = start_line;
+                } else if span.start > start_line.start {
+                    let trimmed = source[span.clone()].trim_start();
+                    if trimmed.starts_with('#') || trimmed.starts_with('<') {
+                        span = start_line;
+                    }
+                }
                 return Err(vec![Diagnostic::new(
                     "E0101",
                     "invalid line inside section",
@@ -148,7 +160,13 @@ fn finish(builders: Vec<SectionBuilder>) -> Result<RawProject, Vec<Diagnostic>> 
         return Err(diagnostics);
     }
 
-    let [Some(espforge), Some(peripherals), Some(devices), Some(services)] = found else {
+    let [
+        Some(espforge),
+        Some(peripherals),
+        Some(devices),
+        Some(services),
+    ] = found
+    else {
         return Err(vec![Diagnostic::new(
             "E0104",
             "missing required section",
@@ -174,7 +192,7 @@ fn kind_index(kind: SectionKind) -> usize {
     }
 }
 
-fn skip_trivia(input: &mut Input<'_>) {
+fn skip_trivia(input: &mut Input<'_>, source: &str) -> Result<(), Vec<Diagnostic>> {
     loop {
         let checkpoint = input.checkpoint();
         if blank_line(input).is_ok() {
@@ -182,12 +200,25 @@ fn skip_trivia(input: &mut Input<'_>) {
         }
         input.reset(&checkpoint);
 
-        if comment_block(input).is_ok() {
-            continue;
+        let block_start = source.len() - input.eof_offset();
+        match comment_block(input) {
+            Ok(CommentEnd::Closed) => continue,
+            Ok(CommentEnd::Unclosed) => {
+                let span = line_span_at(source, block_start);
+                return Err(vec![Diagnostic::new(
+                    "E0106",
+                    "unclosed comment block",
+                    "add a closing line of `=` characters in column 1",
+                    span,
+                )]);
+            }
+            Err(_) => {
+                input.reset(&checkpoint);
+                break;
+            }
         }
-        input.reset(&checkpoint);
-        break;
     }
+    Ok(())
 }
 
 fn is_hspace(c: char) -> bool {
@@ -261,7 +292,12 @@ fn closing_line<'i>(input: &mut Input<'i>) -> winnow::ModalResult<()> {
     line_end(input)
 }
 
-fn comment_block<'i>(input: &mut Input<'i>) -> winnow::ModalResult<()> {
+enum CommentEnd {
+    Closed,
+    Unclosed,
+}
+
+fn comment_block<'i>(input: &mut Input<'i>) -> winnow::ModalResult<CommentEnd> {
     hspace(input)?;
     literal("=").void().parse_next(input)?;
     rest_of_line(input)?;
@@ -269,29 +305,25 @@ fn comment_block<'i>(input: &mut Input<'i>) -> winnow::ModalResult<()> {
 
     loop {
         if input.eof_offset() == 0 {
-            break;
+            return Ok(CommentEnd::Unclosed);
         }
 
         let checkpoint = input.checkpoint();
         if closing_line(input).is_ok() {
-            break;
+            return Ok(CommentEnd::Closed);
         }
         input.reset(&checkpoint);
 
         rest_of_line(input)?;
         line_end(input)?;
     }
-
-    Ok(())
 }
 
 fn identifier<'i>(input: &mut Input<'i>) -> winnow::ModalResult<String> {
-    let first = one_of(is_alpha_num).parse_next(input)?;
-    let rest = take_while(0.., is_ident_continue).parse_next(input)?;
-    let mut name = String::with_capacity(first.len_utf8() + rest.len());
-    name.push(first);
-    name.push_str(rest);
-    Ok(name)
+    (one_of(is_alpha_num), take_while(0.., is_ident_continue))
+        .take()
+        .map(str::to_owned)
+        .parse_next(input)
 }
 
 fn dot<'i>(input: &mut Input<'i>) -> winnow::ModalResult<()> {
@@ -346,11 +378,7 @@ fn attribute<'i>(input: &mut Input<'i>) -> winnow::ModalResult<RawAttribute> {
 
 fn section_header_line<'i>(input: &mut Input<'i>) -> winnow::ModalResult<ParsedHeader> {
     hspace(input)?;
-    let ((_, _, (name, _)), header_span) = (
-        literal("#"),
-        hspace,
-        identifier.with_span(),
-    )
+    let ((_, _, name), header_span) = (literal("#"), hspace, identifier)
         .with_span()
         .parse_next(input)?;
     line_end(input)?;

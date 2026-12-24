@@ -1,0 +1,8 @@
+---
+source: crates/espforge-core/tests/snapshots.rs
+expression: render_broken(source)
+---
+error[E0104]: missing required section `# services`
+  |
+1 | # espforge
+  | ^ add this section; it may be empty

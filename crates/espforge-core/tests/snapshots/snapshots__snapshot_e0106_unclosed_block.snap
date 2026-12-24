@@ -1,0 +1,8 @@
+---
+source: crates/espforge-core/tests/snapshots.rs
+expression: render_broken(source)
+---
+error[E0106]: unclosed comment block
+  |
+1 | ====
+  | ^^^^ add a closing line of `=` characters in column 1

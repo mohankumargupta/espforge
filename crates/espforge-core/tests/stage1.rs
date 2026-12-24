@@ -141,11 +141,11 @@ fn accepts_multiline_tags_comments_and_crlf() {
 
     let wifi = &project.devices.elements[0];
     assert_eq!(wifi.attributes.len(), 5);
-    assert_eq!(&source[wifi.attributes[2].key_span.clone()], "network1.password");
     assert_eq!(
-        &source[wifi.attributes[2].value_span.clone()],
-        "123"
+        &source[wifi.attributes[2].key_span.clone()],
+        "network1.password"
     );
+    assert_eq!(&source[wifi.attributes[2].value_span.clone()], "123");
 }
 
 #[test]
@@ -165,11 +165,17 @@ fn reports_broken_syntax_with_plain_diagnostics() {
     let diagnostics = parse(source).expect_err("broken tag must fail");
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].code, "E0101");
-    assert_eq!(&source[diagnostics[0].span.clone()].to_owned(), "  <led pin=\"2\" >");
+    assert_eq!(
+        &source[diagnostics[0].span.clone()].to_owned(),
+        "  <led pin=\"2\" >"
+    );
 
     let rendered = render_plain(source, &diagnostics);
     assert!(rendered.contains("error[E0101]"), "{rendered}");
-    assert!(rendered.contains("invalid line inside section"), "{rendered}");
+    assert!(
+        rendered.contains("invalid line inside section"),
+        "{rendered}"
+    );
     assert!(rendered.contains("<led pin="), "{rendered}");
 
     let with_path = render_plain_with_path(source, &diagnostics, Some("broken.espf.txt"));

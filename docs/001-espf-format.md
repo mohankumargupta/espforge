@@ -156,8 +156,8 @@ Connects to Wi-Fi, then synchronises the clock.
   the `=`s is a title, so `==== BLINK ====` opens a block.
 * The closing line begins in column 1 and contains only `=` characters
   (trailing spaces/tabs are allowed).
-* Blank lines are allowed inside the block. An unterminated block runs to the
-  end of the file and is accepted.
+* Blank lines are allowed inside the block. An unterminated block is an error
+  (`E0106`), reported at the opening line.
 * The parser treats a block as trivia wherever a blank line is allowed — before
   a section, between elements, even between a header and its first element. By
   convention, put it directly above the section (or group of elements) it
@@ -267,6 +267,10 @@ dropped.
 | `E0103` | The same section appears twice; the first is kept. |
 | `E0104` | A required section is missing (it may still be empty). |
 | `E0105` | A section outside the four-section grammar, such as `# components`. |
+| `E0106` | A comment block that is never closed. |
+
+Syntax errors (`E0101`, `E0102`, `E0106`) stop at the first one. Section-structure
+errors (`E0103`–`E0105`) are collected and reported together.
 
 Unknown tags (`E0201`), unknown attributes (`E0316`), wrong value types
 (`E0311`–`E0313`) and duplicate or conflicting keys (`E0314`) are reported by
@@ -276,6 +280,8 @@ the schema and value layers after parsing.
 
 `format.espf.txt` and `espf.ebnf` at the repository root predate parts of the
 current parser; this page is the up-to-date description. In particular:
+
+* an unterminated comment block is an error, matching the grammar above;
 
 * there are four sections, and `# components` is rejected — devices refer
   straight to the bus declared in `# peripherals`;

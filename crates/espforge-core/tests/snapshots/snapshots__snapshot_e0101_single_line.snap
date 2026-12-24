@@ -1,0 +1,8 @@
+---
+source: crates/espforge-core/tests/snapshots.rs
+expression: render_broken(source)
+---
+error[E0101]: invalid line inside section
+  |
+4 |   <led pin="2" >
+  | ^^^^^^^^^^^^^^^^ expected a self-closing element or a section header
